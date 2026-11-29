@@ -16,6 +16,7 @@ interface NostrSigner {
     suspend fun signEvent(kind: Int, content: String, tags: List<List<String>> = emptyList(), createdAt: Long = System.currentTimeMillis() / 1000): NostrEvent
     suspend fun nip44Encrypt(plaintext: String, peerPubkeyHex: String): String
     suspend fun nip44Decrypt(ciphertext: String, peerPubkeyHex: String): String
+    suspend fun nip04Decrypt(ciphertext: String, peerPubkeyHex: String): String? = null
 }
 
 /**
@@ -46,6 +47,11 @@ class LocalSigner(
     override suspend fun nip44Decrypt(ciphertext: String, peerPubkeyHex: String): String {
         val convKey = Nip44.getConversationKey(privkey, peerPubkeyHex.hexToByteArray())
         return Nip44.decrypt(ciphertext, convKey)
+    }
+
+    override suspend fun nip04Decrypt(ciphertext: String, peerPubkeyHex: String): String {
+        val shared = Nip04.computeSharedSecret(privkey, peerPubkeyHex.hexToByteArray())
+        return Nip04.decrypt(ciphertext, shared)
     }
 }
 
@@ -88,6 +94,10 @@ class RemoteSigner(
     override suspend fun nip44Decrypt(ciphertext: String, peerPubkeyHex: String): String {
         return tryContentResolver("NIP44_DECRYPT", ciphertext, peerPubkeyHex)
             ?: nip44ViaIntent("nip44_decrypt", ciphertext, peerPubkeyHex)
+    }
+
+    override suspend fun nip04Decrypt(ciphertext: String, peerPubkeyHex: String): String? {
+        return tryContentResolver("NIP04_DECRYPT", ciphertext, peerPubkeyHex)
     }
 
     // --- ContentResolver (silent mode) ---
@@ -240,7 +250,7 @@ data class InstalledSignerApp(
  */
 object RemoteSignerBridge {
     const val DEFAULT_PERMISSIONS =
-        """[{"type":"sign_event","kind":0},{"type":"sign_event","kind":1},{"type":"sign_event","kind":3},{"type":"sign_event","kind":5},{"type":"sign_event","kind":6},{"type":"sign_event","kind":7},{"type":"sign_event","kind":13},{"type":"sign_event","kind":16},{"type":"sign_event","kind":1111},{"type":"sign_event","kind":9734},{"type":"sign_event","kind":10000},{"type":"sign_event","kind":10001},{"type":"sign_event","kind":10002},{"type":"sign_event","kind":10003},{"type":"sign_event","kind":10030},{"type":"sign_event","kind":10050},{"type":"sign_event","kind":10063},{"type":"sign_event","kind":22242},{"type":"sign_event","kind":24242},{"type":"sign_event","kind":30000},{"type":"sign_event","kind":30003},{"type":"sign_event","kind":30030},{"type":"sign_event","kind":30078},{"type":"nip44_encrypt"},{"type":"nip44_decrypt"}]"""
+        """[{"type":"sign_event","kind":0},{"type":"sign_event","kind":1},{"type":"sign_event","kind":3},{"type":"sign_event","kind":5},{"type":"sign_event","kind":6},{"type":"sign_event","kind":7},{"type":"sign_event","kind":13},{"type":"sign_event","kind":16},{"type":"sign_event","kind":1111},{"type":"sign_event","kind":1311},{"type":"sign_event","kind":9734},{"type":"sign_event","kind":10000},{"type":"sign_event","kind":10001},{"type":"sign_event","kind":10002},{"type":"sign_event","kind":10003},{"type":"sign_event","kind":10030},{"type":"sign_event","kind":10050},{"type":"sign_event","kind":10063},{"type":"sign_event","kind":22242},{"type":"sign_event","kind":24242},{"type":"sign_event","kind":30000},{"type":"sign_event","kind":30003},{"type":"sign_event","kind":30030},{"type":"sign_event","kind":30078},{"type":"nip44_encrypt"},{"type":"nip44_decrypt"}]"""
 
     private fun queryScheme(
         context: Context,

@@ -140,6 +140,15 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         }
     }
 
+    fun removeChatMessage(aTagValue: String, messageId: String) {
+        seenChatIds.remove(messageId)
+        val msgs = chatMessages[aTagValue] ?: return
+        val removed = synchronized(msgs) { msgs.removeAll { it.id == messageId } }
+        if (removed && aTagValue == currentStreamKey) {
+            emitCurrentChat()
+        }
+    }
+
     fun addReaction(aTagValue: String, messageId: String, reactorPubkey: String, emoji: String) {
         val msgs = chatMessages[aTagValue] ?: return
         synchronized(msgs) {

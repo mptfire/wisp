@@ -99,10 +99,11 @@ enum class TrendingTimeframe(val slug: String, val label: String) {
     ALL("all", "All")
 }
 
-const val TRENDING_USERS_RELAY_URL = "wss://feeds.nostrarchives.com/users/upandcoming"
+const val TRENDING_NOTES_RELAY_URL = "wss://trending.relays.land"
+const val TRENDING_USERS_RELAY_URL = TRENDING_NOTES_RELAY_URL
 
 fun buildTrendingRelayUrl(metric: TrendingMetric, timeframe: TrendingTimeframe): String =
-    "wss://feeds.nostrarchives.com/notes/trending/${metric.slug}/${timeframe.slug}"
+    TRENDING_NOTES_RELAY_URL
 
 sealed interface RelayFeedStatus {
     data object Idle : RelayFeedStatus
@@ -162,6 +163,12 @@ class FeedViewModel @JvmOverloads constructor(
         signer = s
         zapSender.signer = s
         registerAuthSigner()
+        accountScope.launch(Dispatchers.Default) {
+            if (muteRepo.retryPendingDecrypt(s)) {
+                eventRepo.purgeAllMuted()
+                notifRepo.purgeMuted()
+            }
+        }
     }
 
     fun clearSigner() {
@@ -286,17 +293,29 @@ class FeedViewModel @JvmOverloads constructor(
     init {
         eventRepo.safetyPrefs = safetyPrefs
         eventRepo.extendedNetworkRepo = extendedNetworkRepo
+        eventRepo.spamAuthorCache = spamAuthorCache
         notifRepo.spamAuthorCache = spamAuthorCache
         notifRepo.safetyPrefs = safetyPrefs
         notifRepo.contactRepo = contactRepo
         notifRepo.extendedNetworkRepo = extendedNetworkRepo
-        // Re-apply the web of trust filter to notifications already accepted while
-        // the graph was missing (fail-open window) or before the user toggled it on.
+        // Re-apply the web of trust / spam filters to notifications and feeds
+        // already accepted while the graph/model were loading or before user toggled them.
         viewModelScope.launch(Dispatchers.Default) {
-            safetyPrefs.wotFilterEnabled.collect { notifRepo.refilterWot() }
+            safetyPrefs.wotFilterEnabled.collect {
+                notifRepo.refilterWot()
+                eventRepo.refilterSafety()
+            }
         }
         viewModelScope.launch(Dispatchers.Default) {
-            extendedNetworkRepo.cachedNetwork.collect { notifRepo.refilterWot() }
+            safetyPrefs.spamFilterEnabled.collect {
+                eventRepo.refilterSafety()
+            }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            extendedNetworkRepo.cachedNetwork.collect {
+                notifRepo.refilterWot()
+                eventRepo.refilterSafety()
+            }
         }
         viewModelScope.launch(Dispatchers.Default) {
             nspamClassifier = try {
@@ -306,7 +325,9 @@ class FeedViewModel @JvmOverloads constructor(
                 Log.e("FeedVM", "Failed to load nspam weights", e)
                 null
             }
+            eventRepo.spamClassifier = nspamClassifier
             notifRepo.spamClassifier = nspamClassifier
+            eventRepo.refilterSafety()
         }
     }
     val interfacePrefs = InterfacePreferences(app)
@@ -459,6 +480,7 @@ class FeedViewModel @JvmOverloads constructor(
     val feedType: StateFlow<FeedType> = feedSub.feedType
     val selectedRelay: StateFlow<String?> = feedSub.selectedRelay
     val selectedRelaySet: StateFlow<RelaySet?> = feedSub.selectedRelaySet
+    val relayFeedWotOnly: StateFlow<Boolean> = feedSub.relayFeedWotOnly
     val isRefreshing: StateFlow<Boolean> = feedSub.isRefreshing
     val relayFeedStatus: StateFlow<RelayFeedStatus> = feedSub.relayFeedStatus
     val loadingScreenComplete: StateFlow<Boolean> = feedSub.loadingScreenComplete
@@ -570,6 +592,7 @@ class FeedViewModel @JvmOverloads constructor(
     // -- Feed subscription delegates --
     fun setFeedType(type: FeedType) = feedSub.setFeedType(type)
     fun setSelectedRelay(url: String) = feedSub.setSelectedRelay(url)
+    fun setRelayFeedWotOnly(enabled: Boolean) = feedSub.setRelayFeedWotOnly(enabled)
     fun refreshFeed() = feedSub.refreshFeed()
     fun retryRelayFeed() = feedSub.retryRelayFeed()
     fun loadMore() = feedSub.loadMore()

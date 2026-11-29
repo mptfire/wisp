@@ -58,6 +58,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     var contactRepo: ContactRepository? = null
     var safetyPrefs: SafetyPreferences? = null
     var extendedNetworkRepo: ExtendedNetworkRepository? = null
+    var spamClassifier: com.wisp.app.ml.NSpamClassifier? = null
+    var spamAuthorCache: SpamAuthorCache? = null
+    @Volatile var relayFeedWotOnly: Boolean = false
     /** Late-bound for DIP-03 private zap decryption (recipient + self-attribution). */
     var keyRepo: KeyRepository? = null
     private val eventCache = ConcurrentHashMap<String, NostrEvent>()
@@ -147,6 +150,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     // Isolated relay feed state — completely separate from the main feed pipeline
     private val relayFeedList = mutableListOf<NostrEvent>()
     private val relayFeedIds = HashSet<String>()
+    private val trendingAuthorCounts = HashMap<String, Int>()
     private val _relayFeed = MutableStateFlow<List<NostrEvent>>(emptyList())
     val relayFeed: StateFlow<List<NostrEvent>> = _relayFeed
 
@@ -509,7 +513,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (event.kind in intArrayOf(20, 21, 22)) {
             Log.d("GALLERY", "[EventRepo] addEvent kind=${event.kind} id=${event.id.take(12)} pubkey=${event.pubkey.take(8)} alreadySeen=${event.id in seenEventIds}")
         }
-        if (!seenEventIds.add(event.id)) {
+        if (event.id in seenEventIds) {
             // A kind-6 repost may have entered seenEventIds through cacheEvent() or
             // another profile path before reaching this pipeline. Reconcile its
             // metadata even when the event itself is already deduplicated.
@@ -518,7 +522,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         }
         if (event.created_at > System.currentTimeMillis() / 1000 + 30) return  // reject future-dated notes (30s grace for clock skew)
         if (muteRepo?.isBlocked(event.pubkey) == true) return
-        if ((event.kind == 1 || event.kind == Nip22.KIND_COMMENT || event.kind == 30023 || event.kind == 20 || event.kind == 21 || event.kind == 22 || event.kind == Nip69.KIND_ZAP_POLL) && muteRepo?.isEventMuted(event) == true) return
+        if ((event.kind == 1 || event.kind == Nip22.KIND_COMMENT || event.kind == 30023 || event.kind == 20 || event.kind == 21 || event.kind == 22 || event.kind == Nip88.KIND_POLL || event.kind == Nip69.KIND_ZAP_POLL) && muteRepo?.isEventMuted(event) == true) return
         if (event.kind == 1 || event.kind == Nip22.KIND_COMMENT) {
             // NIP-22 replies-to-comments reference the thread root only via
             // uppercase E scope — prefer it over the lowercase-e parent.
@@ -527,6 +531,14 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         }
         if (deletedEventsRepo?.isDeleted(event.id) == true) return
         if (isWotFiltered(event.pubkey, event.kind)) return
+        if ((event.kind == 1 || event.kind == 20 || event.kind == 21 || event.kind == 22 ||
+            event.kind == 30023 || event.kind == Nip88.KIND_POLL || event.kind == Nip69.KIND_ZAP_POLL) &&
+            isFeedAuthorSpamFiltered(event)
+        ) return
+        if (!seenEventIds.add(event.id)) {
+            if (event.kind == 6) recordRepostIfEligible(event)
+            return
+        }
         // Track liveness: only count followed authors with recent active-content kinds,
         // so historical fetches, profile metadata, and strangers don't inflate the online count.
         if (event.kind == 1 || event.kind == 6 || event.kind == 7 || event.kind == Nip22.KIND_COMMENT || event.kind == 30023 || event.kind == 20 || event.kind == 21 || event.kind == 22) {
@@ -584,7 +596,18 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                         // be in seenEventIds because it was loaded from a profile/cache; use
                         // feedIds, not seenEventIds, to decide whether it has entered the feed.
                         val filter = _authorFilter.value
-                        val reposterIsFollowed = filter == null || event.pubkey in filter
+                        val reposterIsTrusted = if (filter != null) {
+                            event.pubkey in filter
+                        } else {
+                            val netRepo = extendedNetworkRepo
+                            if (netRepo != null && netRepo.hasCachedNetwork()) {
+                                event.pubkey == currentUserPubkey ||
+                                    contactRepo?.isFollowing(event.pubkey) == true ||
+                                    netRepo.isInQualifiedNetwork(event.pubkey)
+                            } else {
+                                true
+                            }
+                        }
                         val innerWasNew = seenEventIds.add(inner.id)
                         if (innerWasNew) {
                             eventCache[inner.id] = inner
@@ -592,7 +615,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                         }
                         if (!isReply) {
                             val alreadyInFeed = synchronized(feedList) { inner.id in feedIds }
-                            if (reposterIsFollowed) {
+                            if (reposterIsTrusted) {
                                 val previousSortTime = feedSortTime.get(inner.id) ?: inner.created_at
                                 if (!alreadyInFeed || event.created_at > previousSortTime) {
                                     feedSortTime.put(inner.id, event.created_at)
@@ -608,7 +631,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                                     eventCache[inner.id] = inner
                                     binaryInsert(inner, sortTime = event.created_at, fromFeed = true)
                                 }
-                            } else if (innerWasNew) {
+                            } else if (innerWasNew && filter != null) {
                                 binaryInsert(inner, sortTime = inner.created_at, fromFeed = true)
                             }
                         }
@@ -1244,6 +1267,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         for (event in events) {
             if (event.kind != 0 && event.kind != 1 && event.kind != Nip22.KIND_COMMENT && event.kind != 20 && event.kind != 21 && event.kind != 22 && event.kind != 1068 && event.kind != 6969 && event.kind != 30023) continue
             if (muteRepo?.isBlocked(event.pubkey) == true) continue
+            if (event.kind != 0 && muteRepo?.isEventMuted(event) == true) continue
             if (!seenEventIds.add(event.id)) continue
             eventCache[event.id] = event
             trackIncoming(event)
@@ -1772,10 +1796,11 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     fun searchNotes(query: String, limit: Int = 50): List<NostrEvent> {
         if (query.isBlank()) return emptyList()
-        // Search LRU cache first
+        // Search LRU cache first across standard notes, media posts, and long-form articles
+        val searchableKinds = setOf(1, 20, 30023)
         val cacheResults = eventCache.values
             .asSequence()
-            .filter { it.kind == 1 && it.content.contains(query, ignoreCase = true) }
+            .filter { it.kind in searchableKinds && it.content.contains(query, ignoreCase = true) }
             .sortedByDescending { it.created_at }
             .take(limit)
             .toList()
@@ -1784,6 +1809,17 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         val seenIds = cacheResults.mapTo(HashSet()) { it.id }
         val merged = cacheResults + dbResults.filter { it.id !in seenIds }
         return merged.sortedByDescending { it.created_at }.take(limit)
+    }
+
+    /** Recent cached feed/article/media notes for local operator/hashtag filtering without text terms. */
+    fun getRecentCachedNotes(limit: Int = 150): List<NostrEvent> {
+        val searchableKinds = setOf(1, 20, 21, 22, 1068, 6969, 30023)
+        return eventCache.values
+            .asSequence()
+            .filter { it.kind in searchableKinds }
+            .sortedByDescending { it.created_at }
+            .take(limit)
+            .toList()
     }
 
     /**
@@ -1826,6 +1862,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             if (muteRepo?.isBlocked(event.pubkey) == true) continue
             if (deletedEventsRepo?.isDeleted(event.id) == true) continue
             if (isWotFiltered(event.pubkey, event.kind)) continue
+            if (isFeedAuthorSpamFiltered(event)) continue
             val threadRoot = Nip10.getRootId(event) ?: Nip10.getReplyTarget(event) ?: event.id
             if (muteRepo?.isThreadMuted(threadRoot) == true) continue
             val isReply = Nip10.isReply(event)
@@ -1836,6 +1873,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         }
         rebuildFilteredFeed()
         android.util.Log.d("RLC", "[EventRepo] rebuildFeedFromCache: $inserted events re-inserted from cache (since=$sinceTimestamp)")
+    }
+
+    /** Re-apply the active WoT toggle to already-displayed feed items (pruning non-WoT items when enabled, or restoring cached items when disabled). */
+    fun refilterFeedForWot() {
+        resetFeedDisplay()
+        rebuildFeedFromCache()
     }
 
     fun purgeThread(rootEventId: String) {
@@ -1861,22 +1904,59 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (removed.isNotEmpty()) feedInserted.trySend(Unit)
     }
 
-    /**
-     * Drop events from the current feed that now match a muted word/hashtag —
-     * e.g. after the user adds one in Safety settings.
-     */
-    fun purgeMutedWords() {
-        val repo = muteRepo ?: return
+    fun isFeedAuthorSpamFiltered(event: NostrEvent, threshold: Float = 0.7f): Boolean {
+        if (safetyPrefs?.spamFilterEnabled?.value != true) return false
+        val classifier = spamClassifier ?: return false
+        if (event.pubkey == currentUserPubkey) return false
+        if (contactRepo?.isFollowing(event.pubkey) == true) return false
+        if (safetyPrefs?.isSpamSafelisted(event.pubkey) == true) return false
+        val notes = (
+            getCachedEventsByAuthor(event.pubkey, 1, 10) +
+                getCachedEventsByAuthor(event.pubkey, Nip22.KIND_COMMENT, 10) +
+                event
+            ).distinctBy { it.id }.take(10)
+        val cached = spamAuthorCache?.get(event.pubkey, notes.size)
+        if (cached != null) return cached >= threshold
+        val inputs = notes.map { e -> com.wisp.app.ml.NoteInput(e.content, e.tags, e.created_at) }
+        val score = classifier.score(inputs) ?: return false
+        spamAuthorCache?.put(event.pubkey, score, inputs.size)
+        return score >= threshold
+    }
+
+    private fun isStrangerHashtagSpam(event: NostrEvent): Boolean {
+        if (event.pubkey == currentUserPubkey) return false
+        if (contactRepo?.isFollowing(event.pubkey) == true) return false
+        return event.tags.count { it.size >= 2 && it[0] == "t" } > 5
+    }
+
+    private fun isRelayEventSpamOrWotFiltered(event: NostrEvent): Boolean {
+        val netRepo = extendedNetworkRepo
+        if (relayFeedWotOnly && netRepo != null && netRepo.hasCachedNetwork()) {
+            if (event.pubkey != currentUserPubkey && !netRepo.isInQualifiedNetwork(event.pubkey)) {
+                return true
+            }
+        }
+        if (isWotFiltered(event.pubkey, event.kind)) return true
+        if (isStrangerHashtagSpam(event)) return true
+        val outOfWot = netRepo?.let {
+            it.hasCachedNetwork() && !it.isInQualifiedNetwork(event.pubkey)
+        } == true
+        return isFeedAuthorSpamFiltered(event, threshold = if (outOfWot) 0.5f else 0.7f)
+    }
+
+    fun refilterSafety() {
         val removed = mutableListOf<String>()
         synchronized(feedList) {
             val iter = feedList.iterator()
             while (iter.hasNext()) {
                 val e = iter.next()
-                if (e.kind == 1 || e.kind == Nip22.KIND_COMMENT || e.kind == 30023 || e.kind == 20 || e.kind == 21 || e.kind == 22 || e.kind == Nip69.KIND_ZAP_POLL) {
-                    if (repo.isEventMuted(e)) {
-                        removed.add(e.id)
-                        iter.remove()
-                    }
+                val drop = isWotFiltered(e.pubkey, e.kind) ||
+                    ((e.kind == 1 || e.kind == 20 || e.kind == 21 || e.kind == 22 ||
+                        e.kind == 30023 || e.kind == Nip88.KIND_POLL || e.kind == Nip69.KIND_ZAP_POLL) &&
+                        isFeedAuthorSpamFiltered(e))
+                if (drop) {
+                    removed.add(e.id)
+                    iter.remove()
                 }
             }
             if (removed.isNotEmpty()) {
@@ -1886,7 +1966,80 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 filteredFeed.removeAll { it.id in removedSet }
             }
         }
-        if (removed.isNotEmpty()) feedInserted.trySend(Unit)
+        if (removed.isNotEmpty()) feedDirty.trySend(Unit)
+
+        synchronized(relayFeedList) {
+            val relayRemoved = relayFeedList.filter { isRelayEventSpamOrWotFiltered(it) }
+            if (relayRemoved.isNotEmpty()) {
+                val removedSet = relayRemoved.mapTo(HashSet()) { it.id }
+                relayFeedList.removeAll { it.id in removedSet }
+                relayFeedIds.removeAll(removedSet)
+                _relayFeed.value = relayFeedList.toList()
+            }
+        }
+    }
+
+    private fun isEventHiddenByMute(e: NostrEvent, repo: MuteRepository): Boolean {
+        if (repo.isBlocked(e.pubkey)) return true
+        if ((e.kind == 1 || e.kind == Nip22.KIND_COMMENT || e.kind == 30023 || e.kind == 20 ||
+            e.kind == 21 || e.kind == 22 || e.kind == Nip88.KIND_POLL || e.kind == Nip69.KIND_ZAP_POLL) &&
+            repo.isEventMuted(e)
+        ) {
+            return true
+        }
+        if (e.kind == 1 || e.kind == Nip22.KIND_COMMENT) {
+            val root = Nip22.getRootScopeId(e) ?: Nip10.getRootId(e) ?: Nip10.getReplyTarget(e) ?: e.id
+            if (repo.isThreadMuted(root)) return true
+        }
+        return false
+    }
+
+    /**
+     * Drop events from active feeds and cache that match any active mute rule
+     * (blocked pubkeys, muted words/hashtags, or muted threads).
+     */
+    fun purgeAllMuted() {
+        val repo = muteRepo ?: return
+        val removed = mutableListOf<String>()
+        synchronized(feedList) {
+            val iter = feedList.iterator()
+            while (iter.hasNext()) {
+                val e = iter.next()
+                if (isEventHiddenByMute(e, repo)) {
+                    removed.add(e.id)
+                    iter.remove()
+                }
+            }
+            if (removed.isNotEmpty()) {
+                val removedSet = removed.toSet()
+                feedIds.removeAll(removedSet)
+                filteredFeedIds.removeAll(removedSet)
+                filteredFeed.removeAll { it.id in removedSet }
+            }
+        }
+        synchronized(relayFeedList) {
+            val relayRemoved = relayFeedList.filter { isEventHiddenByMute(it, repo) }
+            if (relayRemoved.isNotEmpty()) {
+                relayFeedList.removeAll { isEventHiddenByMute(it, repo) }
+                relayRemoved.forEach { relayFeedIds.remove(it.id) }
+                _relayFeed.value = relayFeedList.toList()
+            }
+        }
+        for ((id, ev) in eventCache) {
+            if (isEventHiddenByMute(ev, repo)) {
+                eventCache.remove(id)
+                seenEventIds.remove(id)
+            }
+        }
+        if (removed.isNotEmpty()) feedDirty.trySend(Unit)
+    }
+
+    /**
+     * Drop events from the current feed that now match a muted word/hashtag —
+     * e.g. after the user adds one in Safety settings.
+     */
+    fun purgeMutedWords() {
+        purgeAllMuted()
     }
 
     // -- Isolated relay feed methods --
@@ -1895,6 +2048,11 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (event.created_at > System.currentTimeMillis() / 1000 + 30) return
         if (muteRepo?.isBlocked(event.pubkey) == true) return
         if (deletedEventsRepo?.isDeleted(event.id) == true) return
+        if (isWotFiltered(event.pubkey, event.kind)) return
+        if (event.kind != 6) {
+            if (muteRepo?.isEventMuted(event) == true) return
+            if (isRelayEventSpamOrWotFiltered(event)) return
+        }
 
         when (event.kind) {
             1 -> {
@@ -1928,6 +2086,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                         val inner = NostrEvent.fromJson(event.content)
                         if (muteRepo?.isBlocked(inner.pubkey) == true) return
                         if (muteRepo?.isEventMuted(inner) == true) return
+                        val innerRoot = Nip10.getRootId(inner) ?: Nip10.getReplyTarget(inner) ?: inner.id
+                        if (muteRepo?.isThreadMuted(innerRoot) == true) return
+                        if (isRelayEventSpamOrWotFiltered(inner)) return
                         // Track repost metadata for badges
                         recordRepost(event, inner)
                         val isReply = Nip10.isReply(inner)
@@ -1947,6 +2108,15 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (event.created_at > System.currentTimeMillis() / 1000 + 30) return
         if (muteRepo?.isBlocked(event.pubkey) == true) return
         if (deletedEventsRepo?.isDeleted(event.id) == true) return
+        if (isWotFiltered(event.pubkey, event.kind)) return
+        if (event.kind != 6) {
+            if (muteRepo?.isEventMuted(event) == true) return
+            if (event.tags.count { it.size >= 2 && it[0] == "t" } > 5) return
+            val outOfWot = extendedNetworkRepo?.let {
+                it.hasCachedNetwork() && !it.isInQualifiedNetwork(event.pubkey)
+            } == true
+            if (isFeedAuthorSpamFiltered(event, threshold = if (outOfWot) 0.5f else 0.7f)) return
+        }
 
         when (event.kind) {
             1 -> {
@@ -1980,6 +2150,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                         val inner = NostrEvent.fromJson(event.content)
                         if (muteRepo?.isBlocked(inner.pubkey) == true) return
                         if (muteRepo?.isEventMuted(inner) == true) return
+                        if (isWotFiltered(inner.pubkey, inner.kind)) return
+                        if (inner.tags.count { it.size >= 2 && it[0] == "t" } > 5) return
+                        val innerOutOfWot = extendedNetworkRepo?.let {
+                            it.hasCachedNetwork() && !it.isInQualifiedNetwork(inner.pubkey)
+                        } == true
+                        if (isFeedAuthorSpamFiltered(inner, threshold = if (innerOutOfWot) 0.5f else 0.7f)) return
                         recordRepost(event, inner)
                         val isReply = Nip10.isReply(inner)
                         if (!isReply) {
@@ -1996,15 +2172,48 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     private fun trendingFeedAppend(event: NostrEvent) {
         synchronized(relayFeedList) {
+            val count = trendingAuthorCounts[event.pubkey] ?: 0
+            if (count >= 2) return
             if (!relayFeedIds.add(event.id)) return
+            trendingAuthorCounts[event.pubkey] = count + 1
             relayFeedList.add(event)  // append to end — preserves relay ordering
         }
         trackIncoming(event)
         relayFeedInserted.trySend(Unit)
     }
 
+    fun rerankTrendingFeed(metric: com.wisp.app.viewmodel.TrendingMetric) {
+        val snapshot = synchronized(relayFeedList) {
+            if (relayFeedList.size <= 1) return
+            fun scoreOf(e: NostrEvent): Long = when (metric) {
+                com.wisp.app.viewmodel.TrendingMetric.REACTIONS -> getReactionCount(e.id).toLong()
+                com.wisp.app.viewmodel.TrendingMetric.REPLIES -> getReplyCount(e.id).toLong()
+                com.wisp.app.viewmodel.TrendingMetric.REPOSTS -> getRepostCount(e.id).toLong()
+                com.wisp.app.viewmodel.TrendingMetric.ZAPS -> getZapSats(e.id)
+            }
+            fun wotBoost(pubkey: String): Int = when {
+                contactRepo?.isFollowing(pubkey) == true -> 2
+                extendedNetworkRepo?.let { it.hasCachedNetwork() && it.isInQualifiedNetwork(pubkey) } == true -> 1
+                else -> 0
+            }
+            val anyPositive = relayFeedList.any { scoreOf(it) > 0L }
+            if (!anyPositive) return
+            relayFeedList.sortWith(
+                compareByDescending<NostrEvent> { scoreOf(it) }
+                    .thenByDescending { wotBoost(it.pubkey) }
+                    .thenByDescending { it.created_at }
+            )
+            relayFeedList.toList()
+        }
+        _relayFeed.value = snapshot
+    }
+
     private fun relayFeedBinaryInsert(event: NostrEvent, sortTime: Long = event.created_at) {
         synchronized(relayFeedList) {
+            val isTrustedAuthor = event.pubkey == currentUserPubkey ||
+                contactRepo?.isFollowing(event.pubkey) == true ||
+                extendedNetworkRepo?.let { it.hasCachedNetwork() && it.isInQualifiedNetwork(event.pubkey) } == true
+            if (!isTrustedAuthor && relayFeedList.count { it.pubkey == event.pubkey } >= 2) return
             if (!relayFeedIds.add(event.id)) return
             var low = 0
             var high = relayFeedList.size
@@ -2018,10 +2227,14 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         relayFeedInserted.trySend(Unit)
     }
 
+    internal fun relayFeedSnapshot(): List<NostrEvent> =
+        synchronized(relayFeedList) { relayFeedList.toList() }
+
     fun clearRelayFeed() {
         synchronized(relayFeedList) {
             relayFeedList.clear()
             relayFeedIds.clear()
+            trendingAuthorCounts.clear()
         }
         _relayFeed.value = emptyList()
     }

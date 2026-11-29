@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -214,6 +215,9 @@ fun FeedScreen(
     val contentFilter by viewModel.feedContentFilter.collectAsState()
     val selectedRelay by viewModel.selectedRelay.collectAsState()
     val selectedRelaySet by viewModel.selectedRelaySet.collectAsState()
+    val relayFeedWotOnly by viewModel.relayFeedWotOnly.collectAsState()
+    val cachedNetwork by viewModel.extendedNetworkRepo.cachedNetwork.collectAsState()
+    val hasWotCache = cachedNetwork != null
     // Engagement/profile/metadata versions are collected per feed item (against the
     // specific event/author), NOT here — collecting global counters at screen level
     // recomposes every visible card on every reaction, zap, or profile event.
@@ -1092,11 +1096,15 @@ fun FeedScreen(
             ) {
             // Relay feed header bar
             if (feedType == FeedType.RELAY && selectedRelay != null) {
+                val isLocalRelay = com.wisp.app.relay.RelayConfig.isLocalRelayUrl(selectedRelay!!)
                 RelayFeedBar(
                     relayUrl = selectedRelay!!,
                     relayInfoRepo = viewModel.relayInfoRepo,
                     relayFeedStatus = relayFeedStatus,
                     isFavorite = selectedRelay!! in favoriteRelays,
+                    wotOnly = relayFeedWotOnly && !isLocalRelay,
+                    showWotToggle = hasWotCache && !isLocalRelay,
+                    onToggleWot = { viewModel.setRelayFeedWotOnly(!relayFeedWotOnly) },
                     relaySets = ownRelaySets,
                     onViewDetails = { onRelayDetail(selectedRelay!!) },
                     onToggleFavorite = { viewModel.toggleFavoriteRelay(selectedRelay!!) },
@@ -1107,7 +1115,10 @@ fun FeedScreen(
             if (feedType == FeedType.RELAY && selectedRelaySet != null && selectedRelay == null) {
                 RelaySetFeedBar(
                     relaySet = selectedRelaySet!!,
-                    relayFeedStatus = relayFeedStatus
+                    relayFeedStatus = relayFeedStatus,
+                    wotOnly = relayFeedWotOnly,
+                    showWotToggle = hasWotCache,
+                    onToggleWot = { viewModel.setRelayFeedWotOnly(!relayFeedWotOnly) }
                 )
             }
             if (feedType == FeedType.TRENDING) {
@@ -2765,6 +2776,9 @@ private fun RelayFeedBar(
     relayInfoRepo: RelayInfoRepository,
     relayFeedStatus: RelayFeedStatus,
     isFavorite: Boolean = false,
+    wotOnly: Boolean = false,
+    showWotToggle: Boolean = false,
+    onToggleWot: () -> Unit = {},
     relaySets: List<RelaySet> = emptyList(),
     onViewDetails: () -> Unit,
     onToggleFavorite: () -> Unit = {},
@@ -2836,6 +2850,24 @@ private fun RelayFeedBar(
                     }
                 }
                 Spacer(Modifier.width(6.dp))
+                if (showWotToggle) {
+                    Surface(
+                        onClick = onToggleWot,
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (wotOnly) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                        border = if (wotOnly) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+                    ) {
+                        Text(
+                            "WoT",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (wotOnly) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 // Favorite star
                 Surface(
                     onClick = onToggleFavorite,
@@ -2956,7 +2988,10 @@ private fun RelayFeedBar(
 @Composable
 private fun RelaySetFeedBar(
     relaySet: RelaySet,
-    relayFeedStatus: RelayFeedStatus
+    relayFeedStatus: RelayFeedStatus,
+    wotOnly: Boolean = false,
+    showWotToggle: Boolean = false,
+    onToggleWot: () -> Unit = {}
 ) {
     val statusColor = when (relayFeedStatus) {
         is RelayFeedStatus.Streaming -> WispThemeColors.repostColor
@@ -2998,6 +3033,24 @@ private fun RelaySetFeedBar(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (showWotToggle) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        onClick = onToggleWot,
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (wotOnly) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                        border = if (wotOnly) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+                    ) {
+                        Text(
+                            "WoT",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (wotOnly) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))

@@ -130,6 +130,7 @@ fun LiveStreamScreen(
     val messages by viewModel.messages.collectAsState()
     val messageText by viewModel.messageText.collectAsState()
     val sending by viewModel.sending.collectAsState()
+    val sendError by viewModel.sendError.collectAsState()
     val replyTarget by viewModel.replyTarget.collectAsState()
     val mentionCandidates by viewModel.mentionCandidates.collectAsState()
     var tfv by remember { mutableStateOf(TextFieldValue()) }
@@ -283,6 +284,41 @@ fun LiveStreamScreen(
             }
         }
 
+        // Chat send error banner (shown when 0 stream relays accept kind 1311 or signing fails)
+        AnimatedVisibility(visible = sendError != null) {
+            sendError?.let { errorMsg ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = errorMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = { viewModel.clearSendError() },
+                            modifier = Modifier.size(20.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Dismiss error",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Reply quote bar
         AnimatedVisibility(visible = replyTarget != null) {
             replyTarget?.let { reply ->
@@ -367,7 +403,12 @@ fun LiveStreamScreen(
         ) {
             BasicTextField(
                 value = tfv,
-                onValueChange = { new -> tfv = new; viewModel.updateText(new.text) },
+                onValueChange = { new ->
+                    if (!com.wisp.app.ui.component.NsecPasteGuard.blockIfNsec(tfv.text, new.text)) {
+                        tfv = new
+                        viewModel.updateText(new.text)
+                    }
+                },
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 40.dp, max = 120.dp)

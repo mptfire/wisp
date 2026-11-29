@@ -12,15 +12,18 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountCircle
@@ -29,6 +32,8 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -38,9 +43,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
@@ -65,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,6 +86,7 @@ import com.wisp.app.nostr.Nip69
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.ProfileData
 import com.wisp.app.R
+import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
 import com.wisp.app.repo.ContactRepository
 import com.wisp.app.repo.EventRepository
@@ -93,6 +102,7 @@ import com.wisp.app.viewmodel.DirectMatch
 import com.wisp.app.viewmodel.DirectTarget
 import com.wisp.app.viewmodel.RelayOption
 import com.wisp.app.viewmodel.SearchFilter
+import com.wisp.app.viewmodel.SearchStatus
 import com.wisp.app.viewmodel.SearchViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -136,6 +146,9 @@ fun SearchScreen(
     val users by viewModel.users.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val isSearching by viewModel.isSearching.collectAsState()
+    val searchStatus by viewModel.searchStatus.collectAsState()
+    val wotOnly by viewModel.wotOnly.collectAsState()
+    val useWotSearch by viewModel.useWotSearch.collectAsState()
     val selectedRelayOption by viewModel.selectedRelayOption.collectAsState()
     val selectedRelayUrl by viewModel.selectedRelayUrl.collectAsState()
     val searchRelays by viewModel.searchRelays.collectAsState()
@@ -144,8 +157,9 @@ fun SearchScreen(
     val isAuthorSearching by viewModel.isAuthorSearching.collectAsState()
     val directMatch by viewModel.directMatch.collectAsState()
     val searchedQuery by viewModel.searchedQuery.collectAsState()
-    val filtersActive = selectedRelayOption != RelayOption.DEFAULT || authorFilter != null
+    val filtersActive = selectedRelayOption != RelayOption.DEFAULT || authorFilter != null || wotOnly
 
+    val profileVersion by eventRepo.profileVersion.collectAsState()
     val reactionVersion by eventRepo.reactionVersion.collectAsState()
     val repostVersion by eventRepo.repostVersion.collectAsState()
     val zapVersion by eventRepo.zapVersion.collectAsState()
@@ -167,13 +181,16 @@ fun SearchScreen(
         )
     }
 
-    var advancedExpanded by remember { mutableStateOf(authorFilter != null) }
+    var advancedExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         try { focusRequester.requestFocus() } catch (_: IllegalStateException) {}
         // Seed search refs so debounced auto-search works before first manual search
         viewModel.initSearchRefs(relayPool, eventRepo, muteRepo)
+        if (authorFilter != null && notes.isEmpty() && !isSearching) {
+            viewModel.search(query, relayPool, eventRepo, muteRepo)
+        }
     }
 
     Scaffold(
@@ -190,22 +207,37 @@ fun SearchScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Segmented tab: People | Notes
+                    // Segmented tab: All | Profiles (N) | Notes (M)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50))
                             .padding(4.dp)
                     ) {
+                        val allLabel = stringResource(R.string.tab_all)
+                        val peopleLabel = if (users.isNotEmpty()) {
+                            "${stringResource(R.string.tab_people)} (${users.size})"
+                        } else stringResource(R.string.tab_people)
+                        val notesLabel = if (notes.isNotEmpty()) {
+                            "${stringResource(R.string.tab_notes)} (${notes.size})"
+                        } else stringResource(R.string.tab_notes)
+
                         SearchTab(
-                            label = stringResource(R.string.tab_people),
+                            label = allLabel,
+                            icon = Icons.Default.Search,
+                            selected = filter == SearchFilter.ALL,
+                            onClick = { viewModel.selectFilter(SearchFilter.ALL) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SearchTab(
+                            label = peopleLabel,
                             icon = Icons.Default.AccountCircle,
                             selected = filter == SearchFilter.PEOPLE,
                             onClick = { viewModel.selectFilter(SearchFilter.PEOPLE) },
                             modifier = Modifier.weight(1f)
                         )
                         SearchTab(
-                            label = stringResource(R.string.tab_notes),
+                            label = notesLabel,
                             icon = Icons.Default.Forum,
                             selected = filter == SearchFilter.NOTES,
                             onClick = { viewModel.selectFilter(SearchFilter.NOTES) },
@@ -243,10 +275,13 @@ fun SearchScreen(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
-                                    // Enter on a pasted identifier opens it; otherwise run the text search.
-                                    val route = directMatch?.route
-                                    if (route != null) onOpenRoute(route)
-                                    else viewModel.search(query, relayPool, eventRepo, muteRepo)
+                                    val match = directMatch
+                                    val route = match?.route
+                                    if (route != null && match.target !is DirectTarget.Hashtag) {
+                                        onOpenRoute(route)
+                                    } else {
+                                        viewModel.search(query, relayPool, eventRepo, muteRepo)
+                                    }
                                 }
                             ),
                             modifier = Modifier
@@ -260,6 +295,50 @@ fun SearchScreen(
                                     contentDescription = stringResource(R.string.cd_search_filters),
                                     tint = if (advancedExpanded || filtersActive) MaterialTheme.colorScheme.primary
                                            else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // Quick filter row: WoT-only chip + always-visible active Author chip
+                    if (userPubkey != null || authorFilter != null || wotOnly) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (userPubkey != null) {
+                                FilterChip(
+                                    selected = wotOnly,
+                                    onClick = { viewModel.toggleWotOnly() },
+                                    label = { Text(stringResource(R.string.search_wot_only)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Shield,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                )
+                            }
+                            authorFilter?.let { author ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = { viewModel.clearAuthorFilter() },
+                                    label = {
+                                        Text(
+                                            author.displayString,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.cd_clear_author),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -285,12 +364,32 @@ fun SearchScreen(
                         onAddRelay = { viewModel.addSearchRelay(it) },
                         onRemoveRelay = { viewModel.removeSearchRelay(it) }
                     )
-                    if (filter == SearchFilter.NOTES) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                    if (userPubkey != null) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = useWotSearch,
+                                onClick = { viewModel.toggleUseWotSearch() },
+                                label = { Text(stringResource(R.string.search_wot_brainstorm)) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Shield,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    if (filter != SearchFilter.PEOPLE) {
+                        Spacer(modifier = Modifier.height(6.dp))
                         AuthorFilter(
                             authorFilter = authorFilter,
                             authorSearchResults = authorSearchResults,
                             isAuthorSearching = isAuthorSearching,
+                            onQueryAuthors = { viewModel.searchAuthorsDebounced(it, relayPool, eventRepo) },
                             onSearchAuthors = { viewModel.searchAuthors(it, relayPool, eventRepo) },
                             onSelectAuthor = { viewModel.setAuthorFilter(it) },
                             onClearAuthor = { viewModel.clearAuthorFilter() }
@@ -300,8 +399,63 @@ fun SearchScreen(
                 }
             }
 
+            // Status / Error banner when relays failed or local-only results shown
+            when (val status = searchStatus) {
+                is SearchStatus.Error -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = status.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { viewModel.retrySearch() }) {
+                                Text(stringResource(R.string.search_retry))
+                            }
+                        }
+                    }
+                }
+                is SearchStatus.Ready -> if (status.note != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = status.note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { viewModel.retrySearch() }) {
+                                Text(stringResource(R.string.search_retry))
+                            }
+                        }
+                    }
+                }
+                else -> {}
+            }
+
             // Results
-            val hasResults = users.isNotEmpty() || notes.isNotEmpty() || directMatch != null
+            val visibleUsers = if (filter == SearchFilter.NOTES) emptyList() else users
+            val visibleNotes = if (filter == SearchFilter.PEOPLE) emptyList() else notes
+            val hasResults = visibleUsers.isNotEmpty() || visibleNotes.isNotEmpty() || directMatch != null
+            val hasSearchedCurrent = searchedQuery == query.trim() && (searchedQuery.isNotEmpty() || authorFilter != null)
+
             when {
                 !hasResults && isSearching -> {
                     Box(
@@ -312,30 +466,135 @@ fun SearchScreen(
                     }
                 }
 
-                !hasResults && query.isNotBlank() && searchedQuery == query.trim() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                !hasResults && hasSearchedCurrent && !isSearching -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 32.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
                             stringResource(R.string.error_no_results_found),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(onClick = { viewModel.retrySearch() }) {
+                            Text(stringResource(R.string.search_retry))
+                        }
                     }
                 }
 
                 !hasResults -> {
-                    Box(
+                    val activeRelaysCount = searchRelays.ifEmpty { RelayConfig.DEFAULT_SEARCH_RELAYS }.size
+                    val reachLabel = when (selectedRelayOption) {
+                        RelayOption.DEFAULT -> stringResource(R.string.search_status_default_relays, activeRelaysCount)
+                        RelayOption.ALL_RELAYS -> stringResource(R.string.search_status_all_relays)
+                        RelayOption.INDIVIDUAL -> selectedRelayUrl?.removePrefix("wss://")
+                            ?: stringResource(R.string.search_status_default_relays, activeRelaysCount)
+                    }
+                    val statusSummary = if (userPubkey != null && useWotSearch) {
+                        "$reachLabel · ${stringResource(R.string.search_status_wot_active)}"
+                    } else {
+                        reachLabel
+                    }
+
+                    val quickTips = listOf(
+                        Triple("#bitcoin", "#bitcoin ", stringResource(R.string.search_tip_hashtag)),
+                        Triple("from:@", "from:@", stringResource(R.string.search_tip_from)),
+                        Triple("\"phrase\"", "\"", stringResource(R.string.search_tip_phrase)),
+                        Triple("-word", "-", stringResource(R.string.search_tip_exclude)),
+                        Triple("kind:article", "kind:article ", stringResource(R.string.search_tip_kind)),
+                        Triple("since:7d", "since:7d ", stringResource(R.string.search_tip_since))
+                    )
+
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 32.dp),
-                        contentAlignment = Alignment.Center
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = statusSummary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.search_status_filters_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.search_tips_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                quickTips.forEach { (pill, insertText, hint) ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                viewModel.updateQuery(insertText)
+                                                try { focusRequester.requestFocus() } catch (_: IllegalStateException) {}
+                                            }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = pill,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = hint,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Text(
-                            stringResource(R.string.search_hint_direct),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center
+                            text = stringResource(R.string.search_hint_direct),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -344,8 +603,8 @@ fun SearchScreen(
                     val translationVersion by translationRepo?.version?.collectAsState()
                         ?: remember { androidx.compose.runtime.mutableIntStateOf(0) }
                     val pollVoteVersion by eventRepo.pollVoteVersion.collectAsState()
-                    val sortedUsers = remember(users) {
-                        users.sortedByDescending { contactRepo?.isFollowing(it.pubkey) == true }
+                    val sortedUsers = remember(visibleUsers, followList) {
+                        visibleUsers.sortedByDescending { contactRepo?.isFollowing(it.pubkey) == true }
                     }
                     val noteResult: @Composable (NostrEvent) -> Unit = { event ->
                         val translationState = remember(translationVersion, event.id) {
@@ -372,6 +631,7 @@ fun SearchScreen(
                         SearchNoteItem(
                             event = event,
                             eventRepo = eventRepo,
+                            profileVersion = profileVersion,
                             reactionVersion = reactionVersion,
                             repostVersion = repostVersion,
                             zapVersion = zapVersion,
@@ -435,8 +695,41 @@ fun SearchScreen(
                                         onToggleFollow = { onToggleFollow(profile.pubkey) }
                                     )
                                 }
+                            } else if (filter == SearchFilter.NOTES) {
+                                items(visibleNotes, key = { it.id }, contentType = { "post" }) { event ->
+                                    noteResult(event)
+                                }
                             } else {
-                                items(notes, key = { it.id }, contentType = { "post" }) { event ->
+                                // SearchFilter.ALL: top Profiles preview + Notes below
+                                if (sortedUsers.isNotEmpty()) {
+                                    val previewUsers = sortedUsers.take(5)
+                                    items(previewUsers, key = { "u-${it.pubkey}" }, contentType = { "user" }) { profile ->
+                                        UserResultItem(
+                                            profile = profile,
+                                            isFollowing = followList.any { it.pubkey == profile.pubkey },
+                                            onClick = { onProfileClick(profile.pubkey) },
+                                            onToggleFollow = { onToggleFollow(profile.pubkey) }
+                                        )
+                                    }
+                                    if (sortedUsers.size > previewUsers.size) {
+                                        item(key = "more-users", contentType = "action") {
+                                            TextButton(
+                                                onClick = { viewModel.selectFilter(SearchFilter.PEOPLE) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp)
+                                            ) {
+                                                Text("${stringResource(R.string.tab_people)} (${sortedUsers.size})")
+                                            }
+                                        }
+                                    }
+                                    if (visibleNotes.isNotEmpty()) {
+                                        item(key = "all-divider", contentType = "divider") {
+                                            HorizontalDivider()
+                                        }
+                                    }
+                                }
+                                items(visibleNotes, key = { it.id }, contentType = { "post" }) { event ->
                                     noteResult(event)
                                 }
                             }
@@ -466,6 +759,33 @@ private fun DirectMatchItem(
     val route = match.route
     val isProfileRoute = route?.startsWith("profile/") == true
     when {
+        match.target is DirectTarget.Hashtag && route != null -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenRoute(route) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Tag,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    stringResource(R.string.search_open_hashtag_feed, match.target.tag),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         event != null && event.kind == 1 -> noteResult(event)
         isProfileRoute && pubkey != null && match.profile != null -> UserResultItem(
             profile = match.profile,
@@ -593,6 +913,7 @@ private fun SearchTab(
 private fun SearchNoteItem(
     event: NostrEvent,
     eventRepo: EventRepository,
+    profileVersion: Int,
     reactionVersion: Int,
     repostVersion: Int,
     zapVersion: Int,
@@ -628,7 +949,7 @@ private fun SearchNoteItem(
     userZapPollVote: Int? = null,
     onZapPollVote: (Int) -> Unit = {},
 ) {
-    val profile = eventRepo.getProfileData(event.pubkey)
+    val profile = remember(profileVersion, event.pubkey) { eventRepo.getProfileData(event.pubkey) }
     val likeCount = remember(reactionVersion, event.id) { eventRepo.getReactionCount(event.id) }
     val userEmojis = remember(reactionVersion, event.id, userPubkey) {
         userPubkey?.let { eventRepo.getUserReactionEmojis(event.id, it) } ?: emptySet()
@@ -698,8 +1019,9 @@ private fun RelaySelector(
     var expanded by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
 
+    val defaultLabel = stringResource(R.string.search_default_relays_label)
     val displayText = when (selectedOption) {
-        RelayOption.DEFAULT -> SearchViewModel.DEFAULT_SEARCH_RELAY.removePrefix("wss://")
+        RelayOption.DEFAULT -> "$defaultLabel (${RelayConfig.DEFAULT_SEARCH_RELAYS.size})"
         RelayOption.ALL_RELAYS -> stringResource(R.string.tab_all_relays)
         RelayOption.INDIVIDUAL -> selectedRelayUrl?.removePrefix("wss://") ?: ""
     }
@@ -724,9 +1046,9 @@ private fun RelaySelector(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {
-            // Default search relay
+            // Multi-relay defaults
             DropdownMenuItem(
-                text = { Text(SearchViewModel.DEFAULT_SEARCH_RELAY.removePrefix("wss://")) },
+                text = { Text("$defaultLabel (${RelayConfig.DEFAULT_SEARCH_RELAYS.size})") },
                 onClick = {
                     onSelectDefault()
                     expanded = false
@@ -737,8 +1059,8 @@ private fun RelaySelector(
                 HorizontalDivider()
             }
 
-            // User's search relays
-            searchRelays.forEach { url ->
+            // User's kind-10007 search relays
+            searchRelays.distinct().forEach { url ->
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -795,9 +1117,9 @@ private fun RelaySelector(
         AddRelayDialog(
             onDismiss = { showAddDialog = false },
             onAdd = { url ->
-                if (onAddRelay(url)) {
-                    showAddDialog = false
-                }
+                val ok = onAddRelay(url)
+                if (ok) showAddDialog = false
+                ok
             }
         )
     }
@@ -806,30 +1128,51 @@ private fun RelaySelector(
 @Composable
 private fun AddRelayDialog(
     onDismiss: () -> Unit,
-    onAdd: (String) -> Unit
+    onAdd: (String) -> Boolean
 ) {
     var url by remember { mutableStateOf("wss://") }
+    var showError by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.menu_add_search_relay)) },
         text = {
-            OutlinedTextField(
-                value = url,
-                onValueChange = { new -> if (!NsecPasteGuard.blockIfNsec(url, new)) url = new },
-                placeholder = { Text(stringResource(R.string.placeholder_add_relay)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(onDone = { onAdd(url) })
-            )
+            Column {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { new ->
+                        if (!NsecPasteGuard.blockIfNsec(url, new)) {
+                            url = new
+                            showError = false
+                        }
+                    },
+                    placeholder = { Text(stringResource(R.string.placeholder_add_relay)) },
+                    singleLine = true,
+                    isError = showError,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (!onAdd(url)) showError = true
+                    })
+                )
+                if (showError) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        stringResource(R.string.search_invalid_relay_error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
         },
         confirmButton = {
-            TextButton(onClick = { onAdd(url) }) {
+            TextButton(onClick = {
+                if (!onAdd(url)) showError = true
+            }) {
                 Text(stringResource(R.string.btn_add))
             }
         },
@@ -846,6 +1189,7 @@ private fun AuthorFilter(
     authorFilter: ProfileData?,
     authorSearchResults: List<ProfileData>,
     isAuthorSearching: Boolean,
+    onQueryAuthors: (String) -> Unit,
     onSearchAuthors: (String) -> Unit,
     onSelectAuthor: (ProfileData) -> Unit,
     onClearAuthor: () -> Unit
@@ -887,14 +1231,19 @@ private fun AuthorFilter(
                 }
             }
         } else {
-            // Author search input
+            // Author search input (debounced local-first + remote search)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
                     value = authorQuery,
-                    onValueChange = { new -> if (!NsecPasteGuard.blockIfNsec(authorQuery, new)) authorQuery = new },
+                    onValueChange = { new ->
+                        if (!NsecPasteGuard.blockIfNsec(authorQuery, new)) {
+                            authorQuery = new
+                            onQueryAuthors(new)
+                        }
+                    },
                     placeholder = { Text(stringResource(R.string.search_author_placeholder)) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -924,34 +1273,43 @@ private fun AuthorFilter(
                 }
             }
 
-            authorSearchResults.forEach { profile ->
-                Row(
+            if (authorSearchResults.isNotEmpty()) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            onSelectAuthor(profile)
-                            authorQuery = ""
-                        }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .heightIn(max = 200.dp)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    ProfilePicture(url = profile.picture, size = 32)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = profile.displayString,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!profile.nip05.isNullOrBlank()) {
-                            Text(
-                                text = Nip05.formatForDisplay(profile.nip05),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    authorSearchResults.forEach { profile ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectAuthor(profile)
+                                    authorQuery = ""
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ProfilePicture(url = profile.picture, size = 32)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = profile.displayString,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!profile.nip05.isNullOrBlank()) {
+                                    Text(
+                                        text = Nip05.formatForDisplay(profile.nip05),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -189,8 +189,14 @@ object Routes {
 fun NostrUriData.toRoute(): String? = when (this) {
     is NostrUriData.ProfileRef -> "profile/$pubkey"
     is NostrUriData.NoteRef -> "thread/$eventId"
-    is NostrUriData.AddressRef ->
-        if (kind == 30023 && author != null) "article/$kind/$author/$dTag" else null
+    is NostrUriData.AddressRef -> when {
+        kind == 30023 && author != null -> "article/$kind/$author/${android.net.Uri.encode(dTag)}"
+        kind == com.wisp.app.nostr.Nip53.KIND_LIVE_ACTIVITY && author != null -> buildString {
+            append("live_stream/$author/${android.net.Uri.encode(dTag)}")
+            relays.firstOrNull()?.let { append("?relayHint=${android.net.Uri.encode(it)}") }
+        }
+        else -> null
+    }
 }
 
 @Composable
@@ -324,6 +330,7 @@ fun WispNavHost(
             swapKey = { authViewModel.switchAccount(pubkeyHex) }
         ) {
             relayViewModel.reload()
+            searchViewModel.reload()
             blossomServersViewModel.reload()
             composeViewModel.reloadBlossomRepo()
             walletViewModel.refreshState()
@@ -747,6 +754,7 @@ fun WispNavHost(
                     authViewModel.isAddingAccount = false
                     feedViewModel.reloadForNewAccount()
                     relayViewModel.reload()
+                    searchViewModel.reload()
                     blossomServersViewModel.reload()
                     composeViewModel.reloadBlossomRepo()
                     feedViewModel.initRelays()
@@ -788,6 +796,7 @@ fun WispNavHost(
                         // Adding an existing account that already completed onboarding — skip straight to loading
                         feedViewModel.reloadForNewAccount()
                         relayViewModel.reload()
+                        searchViewModel.reload()
                         blossomServersViewModel.reload()
                         composeViewModel.reloadBlossomRepo()
                         feedViewModel.initRelays()
@@ -798,6 +807,7 @@ fun WispNavHost(
                     } else if (authViewModel.keyRepo.isReadOnly()) {
                         feedViewModel.reloadForNewAccount()
                         relayViewModel.reload()
+                        searchViewModel.reload()
                         feedViewModel.initRelays()
                         authViewModel.keyRepo.markOnboardingComplete()
                         navController.navigate(Routes.WATCH_ONLY_ONBOARDING) {
@@ -806,6 +816,7 @@ fun WispNavHost(
                     } else {
                         feedViewModel.reloadForNewAccount()
                         relayViewModel.reload()
+                        searchViewModel.reload()
                         blossomServersViewModel.reload()
                         composeViewModel.reloadBlossomRepo()
                         // Start relay connections immediately so TCP/TLS handshakes
@@ -974,6 +985,7 @@ fun WispNavHost(
                     groupListInitKey++
                     if (hasRemaining) {
                         relayViewModel.reload()
+                        searchViewModel.reload()
                         blossomServersViewModel.reload()
                         composeViewModel.reloadBlossomRepo()
                         walletViewModel.refreshState()
@@ -2808,7 +2820,7 @@ fun WispNavHost(
                 cachedNetwork = feedViewModel.extendedNetworkRepo.cachedNetwork,
                 isNetworkReady = { feedViewModel.extendedNetworkRepo.isNetworkReady() },
                 onNavigateToSocialGraph = { navController.navigate(Routes.SOCIAL_GRAPH) },
-                onWotToggled = { feedViewModel.eventRepo.rebuildFeedFromCache() }
+                onWotToggled = { feedViewModel.eventRepo.refilterFeedForWot() }
             )
         }
 
@@ -3158,6 +3170,7 @@ fun WispNavHost(
                         feedViewModel.setFeedType(FeedType.FOLLOWS)
                         feedViewModel.reloadForNewAccount()
                         relayViewModel.reload()
+                        searchViewModel.reload()
                         blossomServersViewModel.reload()
                         composeViewModel.reloadBlossomRepo()
                         walletViewModel.refreshState()
@@ -3179,6 +3192,7 @@ fun WispNavHost(
                         feedViewModel.setFeedType(FeedType.EXTENDED_FOLLOWS)
                         feedViewModel.reloadForNewAccount()
                         relayViewModel.reload()
+                        searchViewModel.reload()
                         blossomServersViewModel.reload()
                         composeViewModel.reloadBlossomRepo()
                         walletViewModel.refreshState()

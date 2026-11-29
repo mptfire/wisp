@@ -183,7 +183,7 @@ class DmPersistence {
                     dto.fileUrl, dto.mimeType, dto.algorithm, dto.keyHex, dto.nonceHex,
                     dto.encryptedHash, dto.originalHash, dto.size, dto.dimensions, dto.thumbhash, dto.blurhash
                 )
-            }
+            } ?: EncryptedMedia.parseEncryptedMediaFromRumorJson(debugRumorJson)
             DmMessage(
                 id = msgId,
                 senderPubkey = senderPubkey,

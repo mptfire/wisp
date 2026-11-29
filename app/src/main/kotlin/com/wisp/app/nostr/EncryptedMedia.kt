@@ -1,14 +1,20 @@
 package com.wisp.app.nostr
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * AES-256-GCM file encryption for NIP-17 Kind 15 encrypted file messages.
- * Interoperable with Amethyst's implementation.
+ * AES-256-GCM file encryption for NIP-17 Kind 15 encrypted file messages
+ * and Kind 14 encrypted `imeta` payloads.
  */
 object EncryptedMedia {
     private const val AES_GCM = "AES/GCM/NoPadding"
@@ -18,6 +24,7 @@ object EncryptedMedia {
     const val ALGORITHM = "aes-gcm"
 
     private val random = SecureRandom()
+    private val rumorJsonParser = Json { ignoreUnknownKeys = true }
 
     data class EncryptedFileResult(
         val encryptedBytes: ByteArray,
@@ -68,9 +75,46 @@ object EncryptedMedia {
         return result
     }
 
+    internal fun decodeKeyOrNonce(raw: String, allowedByteLengths: IntArray): ByteArray {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("Invalid key/nonce encoding or length")
+        }
+        if (trimmed.length % 2 == 0 && trimmed.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            val bytes = trimmed.hexToByteArray()
+            if (bytes.size in allowedByteLengths) return bytes
+            bytes.fill(0)
+        }
+        val stdDecoded = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull()
+        if (stdDecoded != null) {
+            if (stdDecoded.size in allowedByteLengths) return stdDecoded
+            stdDecoded.fill(0)
+        }
+        val urlDecoded = runCatching { Base64.getUrlDecoder().decode(trimmed) }.getOrNull()
+        if (urlDecoded != null) {
+            if (urlDecoded.size in allowedByteLengths) return urlDecoded
+            urlDecoded.fill(0)
+        }
+        throw IllegalArgumentException("Invalid key/nonce encoding or length")
+    }
+
+    internal fun computeImageSampleSize(
+        width: Int,
+        height: Int,
+        maxDim: Int = 16_384,
+        maxPixels: Long = 16L * 1024 * 1024
+    ): Int {
+        if (width <= 0 || height <= 0 || width > maxDim || height > maxDim) return -1
+        var sample = 1
+        while ((width.toLong() / sample) * (height.toLong() / sample) > maxPixels) {
+            sample *= 2
+        }
+        return sample
+    }
+
     fun decryptFile(encryptedBytes: ByteArray, keyHex: String, nonceHex: String): ByteArray {
-        val key = keyHex.hexToByteArray()
-        val nonce = nonceHex.hexToByteArray()
+        val key = decodeKeyOrNonce(keyHex, intArrayOf(16, 24, 32))
+        val nonce = decodeKeyOrNonce(nonceHex, intArrayOf(12, 16))
 
         try {
             val cipher = Cipher.getInstance(AES_GCM)
@@ -78,6 +122,7 @@ object EncryptedMedia {
             return cipher.doFinal(encryptedBytes)
         } finally {
             key.fill(0)
+            nonce.fill(0)
         }
     }
 
@@ -104,18 +149,23 @@ object EncryptedMedia {
     }
 
     fun parseKind15Tags(tags: List<List<String>>, fileUrl: String): EncryptedFileMetadata? {
+        val trimmedUrl = fileUrl.trim()
+        if (trimmedUrl.isEmpty()) return null
+
         val tagMap = mutableMapOf<String, String>()
         for (tag in tags) {
-            if (tag.size >= 2) tagMap[tag[0]] = tag[1]
+            if (tag.size >= 2) tagMap[tag[0].trim()] = tag[1].trim()
         }
 
-        val mimeType = tagMap["file-type"] ?: return null
-        val algorithm = tagMap["encryption-algorithm"] ?: return null
-        val keyHex = tagMap["decryption-key"] ?: return null
-        val nonceHex = tagMap["decryption-nonce"] ?: return null
+        val mimeType = tagMap["file-type"]?.ifBlank { null }
+            ?: tagMap["m"]?.ifBlank { null }
+            ?: return null
+        val algorithm = tagMap["encryption-algorithm"]?.ifBlank { null } ?: return null
+        val keyHex = tagMap["decryption-key"]?.ifBlank { null } ?: return null
+        val nonceHex = tagMap["decryption-nonce"]?.ifBlank { null } ?: return null
 
         return EncryptedFileMetadata(
-            fileUrl = fileUrl,
+            fileUrl = trimmedUrl,
             mimeType = mimeType,
             algorithm = algorithm,
             keyHex = keyHex,
@@ -127,5 +177,85 @@ object EncryptedMedia {
             thumbhash = tagMap["thumbhash"],
             blurhash = tagMap["blurhash"]
         )
+    }
+
+    private fun inferMimeFromUrl(url: String): String? {
+        val clean = url.substringBefore('?').substringBefore('#')
+        val ext = clean.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic", "heif" -> "image/heic"
+            "mp4" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            else -> null
+        }
+    }
+
+    fun parseEncryptedImetaTags(
+        tags: List<List<String>>,
+        fallbackUrl: String = ""
+    ): EncryptedFileMetadata? {
+        for (tag in tags) {
+            if (tag.size < 2 || tag[0].trim() != "imeta") continue
+            val fields = mutableMapOf<String, String>()
+            for (entry in tag.drop(1)) {
+                val idx = entry.indexOf(' ')
+                if (idx > 0) {
+                    fields[entry.substring(0, idx).trim()] = entry.substring(idx + 1).trim()
+                }
+            }
+            val algorithm = fields["encryption-algorithm"]?.ifBlank { null } ?: continue
+            val keyHex = fields["decryption-key"]?.ifBlank { null } ?: continue
+            val nonceHex = fields["decryption-nonce"]?.ifBlank { null } ?: continue
+            val fileUrl = fields["url"]?.ifBlank { null }
+                ?: fallbackUrl.trim().ifBlank { null }
+                ?: continue
+            val mimeType = fields["m"]?.ifBlank { null }
+                ?: fields["file-type"]?.ifBlank { null }
+                ?: inferMimeFromUrl(fileUrl)
+                ?: continue
+
+            return EncryptedFileMetadata(
+                fileUrl = fileUrl,
+                mimeType = mimeType,
+                algorithm = algorithm,
+                keyHex = keyHex,
+                nonceHex = nonceHex,
+                encryptedHash = fields["x"] ?: "",
+                originalHash = fields["ox"] ?: "",
+                size = fields["size"]?.toLongOrNull(),
+                dimensions = fields["dim"],
+                thumbhash = fields["thumbhash"],
+                blurhash = fields["blurhash"]
+            )
+        }
+        return null
+    }
+
+    fun parseEncryptedMediaFromRumor(
+        kind: Int,
+        tags: List<List<String>>,
+        content: String
+    ): EncryptedFileMetadata? = if (kind == 15) {
+        parseKind15Tags(tags, content) ?: parseEncryptedImetaTags(tags, content)
+    } else {
+        parseEncryptedImetaTags(tags, content)
+    }
+
+    fun parseEncryptedMediaFromRumorJson(rumorJson: String?): EncryptedFileMetadata? {
+        if (rumorJson.isNullOrBlank()) return null
+        return runCatching {
+            val obj = rumorJsonParser.parseToJsonElement(rumorJson).jsonObject
+            val kind = obj["kind"]?.jsonPrimitive?.intOrNull ?: return null
+            val content = obj["content"]?.jsonPrimitive?.content ?: ""
+            val tags = obj["tags"]?.jsonArray?.map { arr ->
+                arr.jsonArray.map { it.jsonPrimitive.content }
+            } ?: emptyList()
+            parseEncryptedMediaFromRumor(kind, tags, content)
+        }.getOrNull()
     }
 }

@@ -4,10 +4,12 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.Filter
+import com.wisp.app.nostr.Nip10
 import com.wisp.app.nostr.Nip22
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.ProfileData
 import com.wisp.app.relay.ConsoleLogType
+import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.OutboxRouter
 import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayHealthTracker
@@ -73,6 +75,38 @@ class FeedSubscriptionManager(
         private const val KEY_LAST_LIST_PUBKEY = "last_list_pubkey"
         private const val KEY_LAST_LIST_DTAG = "last_list_dtag"
         private const val HASHTAG_BATCH_SIZE = 10
+        internal const val FOR_YOU_SUPPLEMENT_COOLDOWN_MS = 5 * 60 * 1000L
+
+        internal fun shouldAcceptForYouSupplement(
+            ev: NostrEvent,
+            isOwnOrFollow: Boolean,
+            hasWotCache: Boolean,
+            inQualifiedWot: Boolean,
+            isBlockedOrMuted: Boolean,
+            isWotFiltered: Boolean,
+            isSpamFiltered: (Float) -> Boolean,
+            incrementNonFollowAuthorCount: () -> Int,
+            maxTagsWithoutWot: Int = 3
+        ): Boolean {
+            if (Nip10.isReply(ev)) return false
+            if (isBlockedOrMuted) return false
+            if (isWotFiltered) return false
+
+            val inWot = isOwnOrFollow || (hasWotCache && inQualifiedWot)
+            if (hasWotCache && !inWot) return false
+
+            val tTagCount = ev.tags.count { it.size >= 2 && it[0] == "t" }
+            if (!hasWotCache && !isOwnOrFollow) {
+                if (tTagCount > maxTagsWithoutWot) return false
+                if (isSpamFiltered(0.45f)) return false
+            } else if (!isOwnOrFollow) {
+                if (tTagCount > 5) return false
+                if (isSpamFiltered(0.65f)) return false
+            }
+
+            if (!isOwnOrFollow && incrementNonFollowAuthorCount() > 2) return false
+            return true
+        }
     }
 
     /** Active account pubkey. Re-keyed on account switch (see [rekeyPubkey]) so
@@ -91,6 +125,36 @@ class FeedSubscriptionManager(
         relayPool.registerDedupBypass("trending-users-")
     }
 
+    private val _relayFeedWotOnly = MutableStateFlow(true)
+    val relayFeedWotOnly: StateFlow<Boolean> = _relayFeedWotOnly
+
+    private fun effectiveRelayWotOnly(): Boolean {
+        val isLocalSingleRelay = _selectedRelaySet.value == null &&
+            _selectedRelay.value?.let { RelayConfig.isLocalRelayUrl(it) } == true
+        return if (isLocalSingleRelay) false else _relayFeedWotOnly.value
+    }
+
+    private fun syncRelayWotFlag() {
+        eventRepo.relayFeedWotOnly = effectiveRelayWotOnly()
+    }
+
+    fun setRelayFeedWotOnly(enabled: Boolean) {
+        _relayFeedWotOnly.value = enabled
+        syncRelayWotFlag()
+        if (_feedType.value == FeedType.RELAY) {
+            if (enabled) {
+                eventRepo.refilterSafety()
+                if (eventRepo.relayFeed.value.size < 20) {
+                    eventRepo.clearRelayFeed()
+                    subscribeRelayFeed()
+                }
+            } else {
+                eventRepo.clearRelayFeed()
+                subscribeRelayFeed()
+            }
+        }
+    }
+
     private val _feedType = MutableStateFlow(FeedType.FOR_YOU)
     val feedType: StateFlow<FeedType> = _feedType
 
@@ -99,6 +163,10 @@ class FeedSubscriptionManager(
 
     private val _selectedRelaySet = MutableStateFlow<RelaySet?>(null)
     val selectedRelaySet: StateFlow<RelaySet?> = _selectedRelaySet
+
+    init {
+        syncRelayWotFlag()
+    }
 
     private val _trendingMetric = MutableStateFlow(TrendingMetric.REACTIONS)
     val trendingMetric: StateFlow<TrendingMetric> = _trendingMetric
@@ -174,6 +242,9 @@ class FeedSubscriptionManager(
     // For You supplementary fetches (trending + hashtags)
     private var forYouSupplementaryJob: Job? = null
     private var forYouGeneration = 0L
+    @Volatile private var lastForYouSupplementaryAtMs = 0L
+    private val forYouSupplementPerAuthor =
+        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
 
     fun markLoadingComplete() { _loadingScreenComplete.value = true }
 
@@ -194,8 +265,14 @@ class FeedSubscriptionManager(
                 val follows = contactRepo.getFollowList().map { it.pubkey }.toSet()
                 if (myPubkey != null) follows + myPubkey else follows
             }
+            FeedType.EXTENDED_FOLLOWS -> {
+                val follows = contactRepo.getFollowList().map { it.pubkey }.toSet()
+                val qualified = extendedNetworkRepo.cachedNetwork.value?.qualifiedPubkeys ?: emptySet()
+                val combined = follows + qualified
+                if (myPubkey != null) combined + myPubkey else combined
+            }
             FeedType.LIST -> listRepo.selectedList.value?.members
-            else -> null  // EXTENDED_FOLLOWS, RELAY, and TRENDING show everything
+            else -> null  // RELAY and TRENDING show everything
         })
     }
 
@@ -235,6 +312,7 @@ class FeedSubscriptionManager(
                 }
             }
             FeedType.RELAY -> {
+                syncRelayWotFlag()
                 // Skip if already in RELAY mode — setSelectedRelay() already triggered
                 // subscribeRelayFeed(). Double-subscribing causes a race where the second
                 // call finds the ephemeral relay still connecting and fails.
@@ -266,6 +344,7 @@ class FeedSubscriptionManager(
     fun setSelectedRelay(url: String) {
         _selectedRelaySet.value = null
         _selectedRelay.value = url
+        syncRelayWotFlag()
         if (_feedType.value == FeedType.RELAY) {
             prefs.edit()
                 .putString(KEY_LAST_RELAY_URL, url)
@@ -279,6 +358,7 @@ class FeedSubscriptionManager(
     fun setSelectedRelaySet(relaySet: RelaySet) {
         _selectedRelaySet.value = relaySet
         _selectedRelay.value = null
+        syncRelayWotFlag()
         if (_feedType.value == FeedType.RELAY) {
             prefs.edit()
                 .putString(KEY_LAST_RELAY_SET_NAME, relaySet.name)
@@ -312,8 +392,8 @@ class FeedSubscriptionManager(
             Log.d("RLC", "[FeedSub] subscribeFeed(refresh=false) keeping ${_feedType.value} feed as is")
             return
         }
-        resubscribeFeed(runSupplementaryFetches = refresh)
         if (_feedType.value == FeedType.RELAY) {
+            syncRelayWotFlag()
             eventRepo.clearRelayFeed()
             subscribeRelayFeed()
         } else if (_feedType.value == FeedType.TRENDING) {
@@ -323,6 +403,8 @@ class FeedSubscriptionManager(
             } else {
                 subscribeTrendingFeed()
             }
+        } else {
+            resubscribeFeed(runSupplementaryFetches = refresh)
         }
     }
 
@@ -530,9 +612,12 @@ class FeedSubscriptionManager(
             }
             FeedType.RELAY -> {
                 val oldest = eventRepo.getOldestRelayFeedTimestamp() ?: run { isLoadingMore = false; return }
+                val wotActive = (eventRepo.relayFeedWotOnly || eventRepo.safetyPrefs?.wotFilterEnabled?.value == true) &&
+                    extendedNetworkRepo.hasCachedNetwork()
+                val loadLimit = if (wotActive) 100 else 50
                 val relaySet = _selectedRelaySet.value
                 if (relaySet != null) {
-                    val filter = Filter(kinds = FEED_KINDS, until = oldest - 1, limit = 50)
+                    val filter = Filter(kinds = FEED_KINDS, until = oldest - 1, limit = loadLimit)
                     val msg = ClientMessage.req("relay-loadmore", filter)
                     for (setUrl in relaySet.relays) {
                         relayPool.sendToRelayOrEphemeral(setUrl, msg, skipBadCheck = true)
@@ -540,7 +625,7 @@ class FeedSubscriptionManager(
                 } else {
                     val url = _selectedRelay.value
                     if (url != null) {
-                        val filter = Filter(kinds = FEED_KINDS, until = oldest - 1, limit = 50)
+                        val filter = Filter(kinds = FEED_KINDS, until = oldest - 1, limit = loadLimit)
                         relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("relay-loadmore", filter), skipBadCheck = true)
                     } else { isLoadingMore = false; return }
                 }
@@ -683,10 +768,19 @@ class FeedSubscriptionManager(
         relayFeedEoseJob?.cancel()
         relayStatusMonitorJob?.cancel()
 
-        val url = buildTrendingRelayUrl(_trendingMetric.value, _trendingTimeframe.value)
+        val metric = _trendingMetric.value
+        val now = System.currentTimeMillis() / 1000
+        val since = when (_trendingTimeframe.value) {
+            TrendingTimeframe.TODAY -> now - 86_400L
+            TrendingTimeframe.WEEK -> now - 7L * 86_400L
+            TrendingTimeframe.MONTH -> now - 30L * 86_400L
+            TrendingTimeframe.YEAR -> now - 365L * 86_400L
+            TrendingTimeframe.ALL -> null
+        }
+        val url = buildTrendingRelayUrl(metric, _trendingTimeframe.value)
         _relayFeedStatus.value = RelayFeedStatus.Connecting
 
-        val filter = Filter(kinds = FEED_KINDS, limit = 100)
+        val filter = Filter(kinds = FEED_KINDS, since = since, limit = 100)
         val currentGen = relayFeedGeneration
         val subId = relayFeedSubId
 
@@ -726,6 +820,10 @@ class FeedSubscriptionManager(
             subManager.awaitEoseCount(subId, 1)
             onRelayFeedEose()
             subscribeEngagementForFeed()
+            delay(1_200L)
+            if (relayFeedGeneration == currentGen) {
+                eventRepo.rerankTrendingFeed(metric)
+            }
             withContext(processingContext) {
                 metadataFetcher.sweepMissingProfiles()
             }
@@ -746,70 +844,90 @@ class FeedSubscriptionManager(
         _trendingUsers.value = emptyList()
         _relayFeedStatus.value = RelayFeedStatus.Connecting
 
-        val filter = Filter(kinds = listOf(0), limit = 100)
+        val now = System.currentTimeMillis() / 1000
+        val noteFilter = Filter(kinds = listOf(1, 30023, 20, 21, 22), since = now - 7L * 86_400L, limit = 120)
         val currentGen = relayFeedGeneration
         val subId = relayFeedSubId
 
         relayFeedEoseJob = scope.launch {
-            var connected = false
-            for (attempt in 0..2) {
-                if (relayFeedGeneration != currentGen) return@launch
-                if (attempt > 0) {
-                    relayPool.disconnectRelay(url)
-                    delay(1500L)
-                }
-                val msg = ClientMessage.req(subId, filter)
-                relayPool.sendToRelayOrEphemeral(url, msg, skipBadCheck = true)
+            _relayFeedStatus.value = RelayFeedStatus.Subscribing
+            val noteCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+            val seenNoteIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val noteTimeout = if (HttpClientFactory.isTorActive()) 10_000L else 5_000L
 
-                val deadline = System.currentTimeMillis() + 5_000
-                while (System.currentTimeMillis() < deadline) {
-                    if (relayFeedGeneration != currentGen) return@launch
-                    if (relayPool.isRelayConnected(url)) {
-                        connected = true
-                        break
-                    }
-                    delay(200)
+            val res = relayPool.queryRelays(
+                urls = listOf(url),
+                subId = subId,
+                filters = listOf(noteFilter),
+                timeoutMs = noteTimeout
+            ) { re ->
+                if (relayFeedGeneration != currentGen) return@queryRelays
+                val ev = re.event
+                if (!seenNoteIds.add(ev.id)) return@queryRelays
+                if (Nip10.isReply(ev)) return@queryRelays
+                if (pubkeyHex != null && ev.pubkey == pubkeyHex) return@queryRelays
+                if (eventRepo.muteRepo?.isBlocked(ev.pubkey) == true) return@queryRelays
+                if (eventRepo.muteRepo?.isEventMuted(ev) == true) return@queryRelays
+                if (eventRepo.isWotFiltered(ev.pubkey, ev.kind)) return@queryRelays
+                if (ev.tags.count { it.size >= 2 && it[0] == "t" } > 5) return@queryRelays
+                val outOfWot = extendedNetworkRepo.hasCachedNetwork() &&
+                    !contactRepo.isFollowing(ev.pubkey) &&
+                    !extendedNetworkRepo.isInQualifiedNetwork(ev.pubkey)
+                if (eventRepo.isFeedAuthorSpamFiltered(ev, threshold = if (outOfWot) 0.5f else 0.7f)) {
+                    return@queryRelays
                 }
-                if (connected) break
+                noteCounts.merge(ev.pubkey, 1, Int::plus)
             }
-            if (!connected) {
-                _relayFeedStatus.value = RelayFeedStatus.ConnectionFailed("Failed to connect to trending users relay")
+
+            if (relayFeedGeneration != currentGen) return@launch
+            if (noteCounts.isEmpty()) {
+                _relayFeedStatus.value = if (res.failedCount > 0 && res.eoseCount == 0) {
+                    RelayFeedStatus.ConnectionFailed("Failed to connect to trending relay")
+                } else {
+                    RelayFeedStatus.NoEvents
+                }
                 _trendingUsersLoading.value = false
                 return@launch
             }
 
-            _relayFeedStatus.value = RelayFeedStatus.Subscribing
-
-            // Collect kind 0 events as they arrive
-            val collected = mutableListOf<ProfileData>()
-            val seenPubkeys = mutableSetOf<String>()
-            val collectJob = launch {
-                relayPool.relayEvents.collect { relayEvent ->
-                    if (relayEvent.subscriptionId != subId) return@collect
-                    if (relayFeedGeneration != currentGen) return@collect
-                    val event = relayEvent.event
-                    if (event.kind == 0 && seenPubkeys.add(event.pubkey)) {
-                        val profile = ProfileData.fromEvent(event)
-                        if (profile != null) {
-                            profileRepo.updateFromEvent(event)
-                            collected.add(profile)
-                            _trendingUsers.value = collected.toList()
-                            if (collected.size == 1) {
-                                _relayFeedStatus.value = RelayFeedStatus.Streaming
-                            }
-                        }
+            val topPubkeys = noteCounts.entries
+                .sortedByDescending { (pk, count) ->
+                    val wotBoost = when {
+                        contactRepo.isFollowing(pk) -> 20
+                        extendedNetworkRepo.hasCachedNetwork() && extendedNetworkRepo.isInQualifiedNetwork(pk) ->
+                            10 + extendedNetworkRepo.getFollowedBy(pk).size.coerceAtMost(20)
+                        else -> 0
                     }
+                    count * 10 + wotBoost
+                }
+                .take(40)
+                .map { it.key }
+
+            val seeded = topPubkeys.mapNotNull { pk -> profileRepo.get(pk) }
+            if (seeded.isNotEmpty()) {
+                _trendingUsers.value = seeded
+                _relayFeedStatus.value = RelayFeedStatus.Streaming
+            }
+
+            val missing = topPubkeys.filter { profileRepo.get(it) == null }
+            if (missing.isNotEmpty()) {
+                val profUrls = (relayPool.getReadRelayUrls().take(3) + RelayConfig.DEFAULT_INDEXER_RELAYS.take(3)).distinct()
+                val profTimeout = if (HttpClientFactory.isTorActive()) 8_000L else 4_000L
+                relayPool.queryRelays(
+                    urls = profUrls,
+                    subId = "$subId-prof",
+                    filters = listOf(Filter(kinds = listOf(0), authors = missing, limit = missing.size)),
+                    timeoutMs = profTimeout
+                ) { re ->
+                    if (relayFeedGeneration != currentGen) return@queryRelays
+                    if (re.event.kind == 0) profileRepo.updateFromEvent(re.event)
                 }
             }
 
-            subManager.awaitEoseCount(subId, 1)
-            collectJob.cancel()
-
-            if (collected.isEmpty()) {
-                _relayFeedStatus.value = RelayFeedStatus.NoEvents
-            } else {
-                _relayFeedStatus.value = RelayFeedStatus.Streaming
-            }
+            if (relayFeedGeneration != currentGen) return@launch
+            val resolved = topPubkeys.mapNotNull { pk -> profileRepo.get(pk) }
+            _trendingUsers.value = resolved
+            _relayFeedStatus.value = if (resolved.isEmpty()) RelayFeedStatus.NoEvents else RelayFeedStatus.Streaming
             _trendingUsersLoading.value = false
         }
     }
@@ -824,14 +942,17 @@ class FeedSubscriptionManager(
         relayPool.closeOnAllRelays(oldSubId)
         relayFeedEoseJob?.cancel()
 
-        // Always request the latest 100 notes per relay — no since timestamp.
+        // Always request the latest batch per relay — no since timestamp.
         // Using a since timestamp caused empty feeds on switch because RelayPool's
         // seen-event dedup interacts with the shared timestamp state.
+        val wotActive = (eventRepo.relayFeedWotOnly || eventRepo.safetyPrefs?.wotFilterEnabled?.value == true) &&
+            extendedNetworkRepo.hasCachedNetwork()
+        val fetchLimit = if (wotActive) 250 else 100
         val relaySet = _selectedRelaySet.value
         if (relaySet != null) {
             relayStatusMonitorJob?.cancel()
             _relayFeedStatus.value = RelayFeedStatus.Subscribing
-            val filter = Filter(kinds = FEED_KINDS, limit = 100)
+            val filter = Filter(kinds = FEED_KINDS, limit = fetchLimit)
             val msg = ClientMessage.req(relayFeedSubId, filter)
             val sentUrls = mutableSetOf<String>()
             for (setUrl in relaySet.relays) {
@@ -858,7 +979,7 @@ class FeedSubscriptionManager(
             if (status is RelayFeedStatus.Cooldown || status is RelayFeedStatus.BadRelay) {
                 return
             }
-            val filter = Filter(kinds = FEED_KINDS, limit = 100)
+            val filter = Filter(kinds = FEED_KINDS, limit = fetchLimit)
             val msg = ClientMessage.req(relayFeedSubId, filter)
             val sent = relayPool.sendToRelayOrEphemeral(url, msg, skipBadCheck = true)
             if (!sent) {
@@ -1256,6 +1377,8 @@ class FeedSubscriptionManager(
         forYouGeneration++
         forYouSupplementaryJob?.cancel()
         forYouSupplementaryJob = null
+        lastForYouSupplementaryAtMs = 0L
+        forYouSupplementPerAuthor.clear()
         feedGeneration++
         relayFeedGeneration++
         unsubscribeRelayFeed()
@@ -1280,6 +1403,8 @@ class FeedSubscriptionManager(
         _initLoadingState.value = InitLoadingState.SearchingProfile
         _selectedRelay.value = null
         _selectedRelaySet.value = null
+        _relayFeedWotOnly.value = true
+        syncRelayWotFlag()
         _trendingMetric.value = TrendingMetric.REACTIONS
         _trendingTimeframe.value = TrendingTimeframe.TODAY
         _trendingMode.value = TrendingMode.NOTES
@@ -1363,6 +1488,36 @@ class FeedSubscriptionManager(
         }
     }
 
+    internal fun shouldAcceptForYouSupplement(
+        ev: NostrEvent,
+        maxTagsWithoutWot: Int = 3
+    ): Boolean {
+        val mute = eventRepo.muteRepo
+        val root = Nip10.getRootId(ev) ?: Nip10.getReplyTarget(ev) ?: ev.id
+        val isBlockedOrMuted = mute?.isBlocked(ev.pubkey) == true ||
+            mute?.isEventMuted(ev) == true ||
+            mute?.isThreadMuted(root) == true
+        val isOwnOrFollow = ev.pubkey == pubkeyHex || contactRepo.isFollowing(ev.pubkey)
+        val hasWot = extendedNetworkRepo.hasCachedNetwork()
+        val inQualified = hasWot && extendedNetworkRepo.isInQualifiedNetwork(ev.pubkey)
+
+        return shouldAcceptForYouSupplement(
+            ev = ev,
+            isOwnOrFollow = isOwnOrFollow,
+            hasWotCache = hasWot,
+            inQualifiedWot = inQualified,
+            isBlockedOrMuted = isBlockedOrMuted,
+            isWotFiltered = eventRepo.isWotFiltered(ev.pubkey, ev.kind),
+            isSpamFiltered = { threshold -> eventRepo.isFeedAuthorSpamFiltered(ev, threshold = threshold) },
+            incrementNonFollowAuthorCount = {
+                forYouSupplementPerAuthor
+                    .computeIfAbsent(ev.pubkey) { java.util.concurrent.atomic.AtomicInteger(0) }
+                    .incrementAndGet()
+            },
+            maxTagsWithoutWot = maxTagsWithoutWot
+        )
+    }
+
     /**
      * Fires the two supplementary event sources that make FOR_YOU feel more diverse than the
      * plain follow/extended feed: (1) top-reactions and top-replies trending notes (fast), and
@@ -1370,11 +1525,22 @@ class FeedSubscriptionManager(
      * funnel through eventRepo.addEvent() so dedup + binary insert by created_at are free.
      */
     private fun startForYouSupplementaryFetches() {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastForYouSupplementaryAtMs < FOR_YOU_SUPPLEMENT_COOLDOWN_MS) {
+            Log.d("RLC", "[FeedSub] FOR_YOU supplementary: within cooldown, skipping")
+            return
+        }
+        lastForYouSupplementaryAtMs = nowMs
+
         forYouSupplementaryJob?.cancel()
         val gen = ++forYouGeneration
         forYouSupplementaryJob = scope.launch {
             launch { fetchTrendingForForYou(TrendingMetric.REACTIONS, gen) }
-            launch { fetchTrendingForForYou(TrendingMetric.REPLIES, gen) }
+            if (buildTrendingRelayUrl(TrendingMetric.REPLIES, TrendingTimeframe.TODAY) !=
+                buildTrendingRelayUrl(TrendingMetric.REACTIONS, TrendingTimeframe.TODAY)
+            ) {
+                launch { fetchTrendingForForYou(TrendingMetric.REPLIES, gen) }
+            }
 
             val hashtags = interestRepo.getAllHashtags().toList()
             if (hashtags.isEmpty()) {
@@ -1382,9 +1548,18 @@ class FeedSubscriptionManager(
                 return@launch
             }
             val since = System.currentTimeMillis() / 1000 - 24 * 3600
+            val sharedHashtagAccepted = java.util.concurrent.atomic.AtomicInteger(0)
             Log.d("RLC", "[FeedSub] FOR_YOU hashtag fetch: ${hashtags.size} tags in ${(hashtags.size + HASHTAG_BATCH_SIZE - 1) / HASHTAG_BATCH_SIZE} batches")
             hashtags.chunked(HASHTAG_BATCH_SIZE).forEachIndexed { idx, chunk ->
-                launch { fetchHashtagChunkForForYou(chunk, since, gen, idx) }
+                launch {
+                    fetchHashtagChunkForForYou(
+                        chunk = chunk,
+                        since = since,
+                        gen = gen,
+                        idx = idx,
+                        sharedAccepted = sharedHashtagAccepted
+                    )
+                }
             }
         }
     }
@@ -1392,13 +1567,17 @@ class FeedSubscriptionManager(
     private suspend fun fetchTrendingForForYou(metric: TrendingMetric, gen: Long) {
         val url = buildTrendingRelayUrl(metric, TrendingTimeframe.TODAY)
         val subId = "foryou-trending-${metric.slug}-$gen"
-        val filter = Filter(kinds = FEED_KINDS, limit = 100)
+        val filter = Filter(kinds = FEED_KINDS, limit = 35)
+        val acceptedCount = java.util.concurrent.atomic.AtomicInteger(0)
         val collector = scope.launch {
             relayPool.relayEvents.collect { re ->
-                if (re.subscriptionId == subId && gen == forYouGeneration) {
-                    eventRepo.addEvent(re.event)
-                    eventRepo.requestProfileIfMissing(re.event.pubkey)
-                }
+                if (re.subscriptionId != subId || gen != forYouGeneration) return@collect
+                if (acceptedCount.get() >= 15) return@collect
+                val ev = re.event
+                if (!shouldAcceptForYouSupplement(ev)) return@collect
+                if (acceptedCount.incrementAndGet() > 15) return@collect
+                eventRepo.addEvent(ev)
+                eventRepo.requestProfileIfMissing(ev.pubkey)
             }
         }
         try {
@@ -1411,22 +1590,36 @@ class FeedSubscriptionManager(
         }
     }
 
-    private suspend fun fetchHashtagChunkForForYou(chunk: List<String>, since: Long, gen: Long, idx: Int) {
+    private suspend fun fetchHashtagChunkForForYou(
+        chunk: List<String>,
+        since: Long,
+        gen: Long,
+        idx: Int,
+        sharedAccepted: java.util.concurrent.atomic.AtomicInteger
+    ) {
         val subId = "foryou-hashtags-$gen-$idx"
-        val filter = Filter(kinds = listOf(1), tTags = chunk, since = since, limit = 100)
+        val filter = Filter(kinds = listOf(1), tTags = chunk, since = since, limit = 20)
         val collector = scope.launch {
             relayPool.relayEvents.collect { re ->
-                if (re.subscriptionId == subId && gen == forYouGeneration && re.event.kind == 1) {
-                    eventRepo.addEvent(re.event)
-                    eventRepo.requestProfileIfMissing(re.event.pubkey)
-                }
+                if (re.subscriptionId != subId || gen != forYouGeneration || re.event.kind != 1) return@collect
+                if (sharedAccepted.get() >= 15) return@collect
+                val ev = re.event
+                if (!shouldAcceptForYouSupplement(ev)) return@collect
+                if (sharedAccepted.incrementAndGet() > 15) return@collect
+                eventRepo.addEvent(ev)
+                eventRepo.requestProfileIfMissing(ev.pubkey)
             }
         }
+        val targetRelays = (
+            relayPool.getReadRelayUrls().take(4) +
+                listOf(RelayConfig.CANONICAL_FIREWISP_RELAY) +
+                RelayConfig.DEFAULT_SEARCH_RELAYS.take(2)
+            ).distinct()
         try {
-            relayPool.sendToRelayOrEphemeral(
-                SearchViewModel.DEFAULT_SEARCH_RELAY,
-                ClientMessage.req(subId, filter)
-            )
+            val reqMsg = ClientMessage.req(subId, filter)
+            for (url in targetRelays) {
+                relayPool.sendToRelayOrEphemeral(url, reqMsg)
+            }
             subManager.awaitEoseWithTimeout(subId, timeoutMs = 15_000)
             delay(2_000)
         } finally {

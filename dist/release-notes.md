@@ -1,3 +1,21 @@
+## Fire Wisp 1.3.0-fork.5 (versionCode 96)
+
+- **Mobile Search Overhaul, Amethyst-Style Operators & WoT Search**:
+  - Replaced dead `nostrarchives.com` search/indexer relays with live NIP-50 defaults (`relay.snort.social`, `relay.ditto.pub`, `search.nos.today`) and added `wss://search.brainstorm.world` WoT-ranked search (`observer:<pubkey>`, toggleable in filters).
+  - Rebuilt search around instant local-first cache lookup + concurrent streaming `RelayPool.queryRelays` transport (EOSE/CLOSED/disconnect tracking and `finally` `CLOSE` cleanup), unified `All` / `Profiles` / `Notes` tabs without dropping results, and added Tor-aware timeouts.
+  - Added Amethyst-style operators (`from:`, `kind:`, `#tag`, `"phrase"`, `-exclude`, `since:`, `until:`), a `WoT only` client filter chip, persistent active author chip, status/error Retry banner, `kind 30311` `naddr` routing, and an interactive quick-start Search tips card on the empty screen.
+- **Live Stream Chat (`kind 1311`) Reliability (`zap.stream` Parity)**:
+  - Normalized plural `relays` and singular `relay`/`r` tags on `kind 30311`, added `"root"` marker on `a` tags and streamer `p` tags, and queried NIP-65 relays for both host and streamer.
+  - Added `kind 1311` to NIP-46 `RemoteSignerBridge.DEFAULT_PERMISSIONS`, waited for verified relay `OK true` with optimistic rollback and visible error banner on rejection/offline failure, protected live ephemeral sockets across reconnects, and added `NsecPasteGuard` to the live chat composer.
+- **Web of Trust, For You Spam Gating & NIP-51 Mute List Fixes**:
+  - Instant WoT feed/notification refiltering without poisoned `seenEventIds`, live 1st-degree follow check in WoT, `p`-tag deduplication & empty-fetch protection in `ExtendedNetworkRepository`.
+  - Wired `NSpamClassifier` + `SpamAuthorCache` into `EventRepository` and tightened `For You`, `Extended`, `Hashtags`, `Trending`, and `Relay` feeds (author-filtered `Extended`, NSpam + WoT + `>5`-tag bot filtering across `Relay`, `Trending` Notes, and live `Trending Users` discovery on `wss://trending.relays.land`, max 2 notes per untrusted author in `Relay` / `Trending`, live `refilterSafety()` on WoT/spam toggle, engagement/WoT re-ranking + timeframe filters).
+  - Hardened `For You` Home-tap refresh (5-minute cooldown, WoT-gated trending/hashtag extras, per-author cap, untrusted-repost leak closed) and added a default-on `WoT` pill for public Relay feeds.
+  - Hardened NIP-17 encrypted DM (`kind 15`) image viewing with Tor-safe HTTP client lookup, bounded high-res downsampling, hex/Base64 key/nonce decoding, tap-to-retry error cards, group participant `p` tags, and clean DM list previews.
+  - Fail-closed NIP-51 encrypted mute list loading with legacy NIP-04 decrypt fallback, public-mute union on decrypt failure, immediate feed/notification purge on mute sync, pubkey/word normalization, tag/title matching, hashtag (`t`), thread (`e`), unknown-tag preservation, invisible-char mute evasion stripping across feeds/threads/articles/polls/notifications, blocked DM reaction filtering, tiered `SpamAuthorCache` rescoring, and extended invisible/homoglyph normalization in `NSpamPreprocessor`.
+
+---
+
 ## Fire Wisp 1.3.0-fork.4 (versionCode 95)
 
 - **Zero-Google On-Device Inline Translation (`slimt` + Top-20 Mozilla Models)**:

@@ -1,18 +1,17 @@
 package com.wisp.app.repo
 
 import com.wisp.app.db.EventPersistence
-import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.Filter
 import com.wisp.app.nostr.ProfileData
+import com.wisp.app.relay.HttpClientFactory
+import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 data class MentionCandidate(
     val profile: ProfileData,
@@ -86,26 +85,22 @@ class MentionSearchRepository(
         relaySearchJob = scope.launch(Dispatchers.IO) {
             val subId = "mention-${System.nanoTime()}"
             val filter = Filter(kinds = listOf(0), search = query, limit = 10)
-            relayPool.sendToRelayOrEphemeral(SEARCH_RELAY, ClientMessage.req(subId, filter))
-
+            val targets = (keyRepo.getSearchRelays() + RelayConfig.DEFAULT_SEARCH_RELAYS).distinct()
             val relayResults = mutableListOf<MentionCandidate>()
-            val eventJob = launch {
-                relayPool.relayEvents.collect { ev ->
-                    if (ev.subscriptionId != subId) return@collect
-                    val profile = ProfileData.fromEvent(ev.event) ?: return@collect
-                    if (seenPubkeys.add(profile.pubkey)) {
+            val timeout = if (HttpClientFactory.isTorActive()) 8_000L else 3_500L
+            relayPool.queryRelays(
+                urls = targets,
+                subId = subId,
+                filters = listOf(filter),
+                timeoutMs = timeout
+            ) { ev ->
+                val profile = ProfileData.fromEvent(ev.event) ?: return@queryRelays
+                if (seenPubkeys.add(profile.pubkey)) {
+                    synchronized(relayResults) {
                         relayResults += MentionCandidate(profile, isContact = false)
-                        _candidates.value = capturedLocal + relayResults
+                        _candidates.value = capturedLocal + relayResults.toList()
                     }
                 }
-            }
-            try {
-                withTimeoutOrNull(3_000L) {
-                    relayPool.eoseSignals.first { it == subId }
-                }
-            } finally {
-                eventJob.cancel()
-                relayPool.closeOnAllRelays(subId)
             }
         }
     }
@@ -114,9 +109,5 @@ class MentionSearchRepository(
         relaySearchJob?.cancel()
         relaySearchJob = null
         _candidates.value = emptyList()
-    }
-
-    private companion object {
-        const val SEARCH_RELAY = "wss://search.nostrarchives.com"
     }
 }

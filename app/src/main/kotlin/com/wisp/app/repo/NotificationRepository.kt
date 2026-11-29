@@ -119,6 +119,7 @@ class NotificationRepository(
     fun addGroupChatReply(event: NostrEvent, myPubkey: String, replyToId: String, groupId: String) {
         if (event.pubkey == myPubkey) return
         if (muteRepo?.isBlocked(event.pubkey) == true) return
+        if (muteRepo?.isEventMuted(event) == true) return
         if (isWotFiltered(event)) return
         synchronized(lock) {
             if (seenEvents.get(event.id) != null) return
@@ -230,6 +231,7 @@ class NotificationRepository(
                 flatItems.removeAll { it.id in removedSet }
                 removedFlatIds.forEach { flatItemIds.remove(it) }
             }
+            _hasUnread.value = groupMap.values.any { it.latestTimestamp > lastReadTimestamp }
             scheduleRebuildSortedList()
         }
     }
@@ -247,9 +249,12 @@ class NotificationRepository(
             return
         }
         if (event.pubkey == myPubkey) return
-        // Defense-in-depth: reject events from blocked users even if the caller forgot to check.
+        // Defense-in-depth: reject events from blocked users or muted words/hashtags.
         // For zap receipts, event.pubkey is the lightning service — check the actual zapper too.
         if (muteRepo?.isBlocked(event.pubkey) == true) return
+        if (event.kind in intArrayOf(1, Nip22.KIND_COMMENT, 30023, 20, 21, 22, Nip88.KIND_POLL, Nip69.KIND_ZAP_POLL) &&
+            muteRepo?.isEventMuted(event) == true
+        ) return
         if (event.kind == 9735) {
             val zapperPubkey = eventRepo?.resolveZapSender(event)?.first
             if (zapperPubkey != null && muteRepo?.isBlocked(zapperPubkey) == true) return
@@ -461,6 +466,86 @@ class NotificationRepository(
         if (toRemove.isNotEmpty() || toUpdate.isNotEmpty()) {
             scheduleRebuildSortedList()
         }
+    }
+
+    fun purgeMuted() = synchronized(lock) {
+        val mRepo = muteRepo ?: return@synchronized
+        fun eventIsMuted(eventId: String?): Boolean {
+            if (eventId == null) return false
+            val ev = eventRepo?.getEvent(eventId) ?: return false
+            return mRepo.isBlocked(ev.pubkey) || mRepo.isEventMuted(ev)
+        }
+        val toRemove = mutableListOf<String>()
+        val toUpdate = mutableMapOf<String, NotificationGroup>()
+
+        for ((key, group) in groupMap) {
+            when (group) {
+                is NotificationGroup.ReactionGroup -> {
+                    val refRoot = eventRepo?.getEvent(group.referencedEventId)?.let { Nip10.getRootId(it) ?: it.id }
+                        ?: group.referencedEventId
+                    if (mRepo.isThreadMuted(refRoot) || eventIsMuted(group.referencedEventId)) {
+                        toRemove.add(key)
+                        continue
+                    }
+                    val filtered = group.reactions
+                        .mapValues { (_, pks) -> pks.filter { !mRepo.isBlocked(it) } }
+                        .filterValues { it.isNotEmpty() }
+                    val filteredZaps = group.zapEntries.filter { !mRepo.isBlocked(it.pubkey) }
+                    if (filtered.isEmpty() && filteredZaps.isEmpty()) {
+                        toRemove.add(key)
+                    } else if (filtered != group.reactions || filteredZaps.size != group.zapEntries.size) {
+                        toUpdate[key] = group.copy(
+                            reactions = filtered,
+                            reactionTimestamps = group.reactionTimestamps.filterKeys { !mRepo.isBlocked(it) },
+                            zapEntries = filteredZaps
+                        )
+                    }
+                }
+                is NotificationGroup.ReplyNotification -> {
+                    val replyEv = eventRepo?.getEvent(group.replyEventId)
+                    val root = replyEv?.let { Nip10.getRootId(it) ?: Nip10.getReplyTarget(it) ?: it.id }
+                        ?: group.referencedEventId ?: group.replyEventId
+                    if (mRepo.isBlocked(group.senderPubkey) || mRepo.isThreadMuted(root) || (replyEv != null && mRepo.isEventMuted(replyEv))) {
+                        toRemove.add(key)
+                    }
+                }
+                is NotificationGroup.QuoteNotification -> {
+                    val quoteEv = eventRepo?.getEvent(group.quoteEventId)
+                    val root = quoteEv?.let { Nip10.getRootId(it) ?: it.id }
+                    if (mRepo.isBlocked(group.senderPubkey) || (root != null && mRepo.isThreadMuted(root)) || (quoteEv != null && mRepo.isEventMuted(quoteEv))) {
+                        toRemove.add(key)
+                    }
+                }
+                is NotificationGroup.MentionNotification -> {
+                    val mentionEv = eventRepo?.getEvent(group.eventId)
+                    val root = mentionEv?.let { Nip10.getRootId(it) ?: it.id }
+                    if (mRepo.isBlocked(group.senderPubkey) || (root != null && mRepo.isThreadMuted(root)) || (mentionEv != null && mRepo.isEventMuted(mentionEv))) {
+                        toRemove.add(key)
+                    }
+                }
+            }
+        }
+
+        val removedFlatIds = flatItems.filter { item ->
+            if (mRepo.isBlocked(item.actorPubkey)) return@filter true
+            val evId = item.replyEventId ?: item.quoteEventId
+            if (evId != null && eventIsMuted(evId)) return@filter true
+            val refRoot = eventRepo?.getEvent(item.referencedEventId)?.let { Nip10.getRootId(it) ?: it.id }
+                ?: item.referencedEventId
+            mRepo.isThreadMuted(refRoot)
+        }.map { it.id }
+
+        if (toRemove.isEmpty() && toUpdate.isEmpty() && removedFlatIds.isEmpty()) return@synchronized
+        toRemove.forEach { groupMap.remove(it) }
+        toUpdate.forEach { (k, v) -> groupMap[k] = v }
+        zapEventIdsByGroup.keys.retainAll(groupMap.keys)
+        if (removedFlatIds.isNotEmpty()) {
+            val removedSet = removedFlatIds.toSet()
+            flatItems.removeAll { it.id in removedSet }
+            removedFlatIds.forEach { flatItemIds.remove(it) }
+        }
+        _hasUnread.value = groupMap.values.any { it.latestTimestamp > lastReadTimestamp }
+        scheduleRebuildSortedList()
     }
 
     fun refreshSplits() = synchronized(lock) {
@@ -763,8 +848,31 @@ class NotificationRepository(
         return mergeMention(event)
     }
 
+    private fun authorNotesForSpam(pubkey: String, currentEvent: NostrEvent? = null): List<NostrEvent> {
+        val repo = eventRepo ?: return listOfNotNull(currentEvent)
+        val combined = (repo.getCachedEventsByAuthor(pubkey, 1, 10) +
+            repo.getCachedEventsByAuthor(pubkey, Nip22.KIND_COMMENT, 10))
+            .distinctBy { it.id }
+            .toMutableList()
+        if (currentEvent != null && combined.none { it.id == currentEvent.id }) {
+            combined.add(currentEvent)
+        }
+        return combined.sortedByDescending { it.created_at }.take(10)
+    }
+
+    private fun isAuthorSpamFiltered(pubkey: String): Boolean {
+        if (safetyPrefs?.spamFilterEnabled?.value != true) return false
+        if (contactRepo?.isFollowing(pubkey) == true) return false
+        if (safetyPrefs?.isSpamSafelisted(pubkey) == true) return false
+        if (extendedNetworkRepo?.hasCachedNetwork() == true &&
+            extendedNetworkRepo?.isInQualifiedNetwork(pubkey) == true) return false
+        val noteCount = authorNotesForSpam(pubkey).size
+        val cached = spamAuthorCache?.get(pubkey, noteCount)
+        return cached != null && cached >= 0.7f
+    }
+
     /**
-     * Run the spam classifier for a reply author and cache the score.
+     * Run the spam classifier for a reply/quote/mention author and cache the score.
      * Called from addEvent before synchronized(lock) — classifier feature
      * extraction is regex-heavy and must never run while holding the lock,
      * or main-thread callers (markRead, getAllPostCardEventIds) block past
@@ -775,13 +883,11 @@ class NotificationRepository(
         if (safetyPrefs?.spamFilterEnabled?.value != true) return
         if (contactRepo?.isFollowing(event.pubkey) == true) return
         if (safetyPrefs?.isSpamSafelisted(event.pubkey) == true) return
-        // Only replies are spam-scored (see mergeReply); skip quotes/mentions
-        if (event.tags.any { it.size >= 2 && it[0] == "q" }) return
-        if (Nip10.getReplyTargetWithHint(event) == null) return
+        if (extendedNetworkRepo?.hasCachedNetwork() == true &&
+            extendedNetworkRepo?.isInQualifiedNetwork(event.pubkey) == true) return
         val classifier = spamClassifier ?: return
         val cache = spamAuthorCache ?: return
-        val repo = eventRepo ?: return
-        val notes = repo.getCachedEventsByAuthor(event.pubkey, 1, 10)
+        val notes = authorNotesForSpam(event.pubkey, event)
         if (notes.isEmpty()) return
         if (cache.get(event.pubkey, notes.size) != null) return
         val inputs = notes.map { e ->
@@ -792,15 +898,7 @@ class NotificationRepository(
     }
 
     private fun mergeReply(event: NostrEvent, replyTarget: String, replyTargetHint: String?): Boolean {
-        if (safetyPrefs?.spamFilterEnabled?.value == true &&
-            contactRepo?.isFollowing(event.pubkey) != true &&
-            safetyPrefs?.isSpamSafelisted(event.pubkey) != true
-        ) {
-            // Score was computed off-lock in warmSpamScore; only consult the cache here
-            val noteCount = eventRepo?.getCachedEventsByAuthor(event.pubkey, 1, 10)?.size ?: 0
-            val cached = spamAuthorCache?.get(event.pubkey, noteCount)
-            if (cached != null && cached >= 0.7f) return false
-        }
+        if (isAuthorSpamFiltered(event.pubkey)) return false
         val key = "reply:${event.id}"
         val hints = listOfNotNull(replyTargetHint)
         groupMap[key] = NotificationGroup.ReplyNotification(
@@ -831,6 +929,7 @@ class NotificationRepository(
     }
 
     private fun mergeQuote(event: NostrEvent, quotedEventId: String): Boolean {
+        if (isAuthorSpamFiltered(event.pubkey)) return false
         val key = "quote:${event.id}"
         val qTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "q" && it[1] == quotedEventId }
         val hint = qTag?.getOrNull(2)?.takeIf { it.startsWith("wss://") || it.startsWith("ws://") }
@@ -858,6 +957,7 @@ class NotificationRepository(
     }
 
     private fun mergeMention(event: NostrEvent): Boolean {
+        if (isAuthorSpamFiltered(event.pubkey)) return false
         val key = "mention:${event.id}"
         groupMap[key] = NotificationGroup.MentionNotification(
             groupId = key,

@@ -3,33 +3,42 @@ package com.wisp.app.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.Filter
 import com.wisp.app.nostr.Nip05
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.NostrUriData
 import com.wisp.app.nostr.ProfileData
 import com.wisp.app.relay.HttpClientFactory
+import com.wisp.app.relay.QueryRelaysResult
 import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
 import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.KeyRepository
 import com.wisp.app.repo.MuteRepository
 import com.wisp.app.toRoute
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import java.net.URLEncoder
 
-enum class SearchFilter { PEOPLE, NOTES }
+enum class SearchFilter { ALL, PEOPLE, NOTES }
+
+sealed interface SearchStatus {
+    data object Idle : SearchStatus
+    data object Searching : SearchStatus
+    data class Ready(val localOnly: Boolean = false, val note: String? = null) : SearchStatus
+    data class Error(val message: String) : SearchStatus
+}
 
 /**
- * Result of looking up a [DirectTarget] (pasted npub/nevent/naddr/hex/NIP-05).
+ * Result of looking up a [DirectTarget] (pasted npub/nevent/naddr/hex/NIP-05/hashtag).
  * [route] is where opening the match navigates; it can be known before the
  * event itself arrives (e.g. a nevent's id), or stay null if unresolved.
  */
@@ -54,7 +63,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query
 
-    private val _filter = MutableStateFlow(SearchFilter.PEOPLE)
+    private val _filter = MutableStateFlow(SearchFilter.ALL)
     val filter: StateFlow<SearchFilter> = _filter
 
     // Relay selection
@@ -64,9 +73,17 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     private val _selectedRelayUrl = MutableStateFlow<String?>(null)
     val selectedRelayUrl: StateFlow<String?> = _selectedRelayUrl
 
-    // User's search relays
-    private val _searchRelays = MutableStateFlow(keyRepo.getSearchRelays())
-    val searchRelays: StateFlow<List<String>> = _searchRelays
+    // User's kind-10007 search relays (live flow synced via SharedPreferences listener)
+    val searchRelays: StateFlow<List<String>> = keyRepo.searchRelaysFlow
+
+    private val _wotOnly = MutableStateFlow(false)
+    val wotOnly: StateFlow<Boolean> = _wotOnly
+
+    private val _useWotSearch = MutableStateFlow(true)
+    val useWotSearch: StateFlow<Boolean> = _useWotSearch
+
+    private val _searchStatus = MutableStateFlow<SearchStatus>(SearchStatus.Idle)
+    val searchStatus: StateFlow<SearchStatus> = _searchStatus
 
     // Author filter (for note search)
     private val _authorFilter = MutableStateFlow<ProfileData?>(null)
@@ -98,6 +115,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     private var searchJob: Job? = null
     private var directJob: Job? = null
     private var authorSearchJob: Job? = null
+    private var authorDebounceJob: Job? = null
     private var relayPool: RelayPool? = null
     private var eventRepoRef: EventRepository? = null
     private var muteRepoRef: MuteRepository? = null
@@ -105,23 +123,48 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     private var searchCounter = 0
 
     private var userSubId = "search-users-0"
+    private var brainstormUserSubId = "search-bs-users-0"
     private var noteSubId = "search-notes-0"
+    private var brainstormNoteSubId = "search-bs-notes-0"
+    private var authorFallbackSubId = "search-afallback-0"
     private var authorSubId = "search-author-0"
     private var metricsSubId = "engage-search-0"
     private var directSubId = "search-direct-0"
 
+    fun reload() {
+        keyRepo.reloadPrefs(keyRepo.getPubkeyHex())
+        clear()
+    }
+
+    /** Instant tab switch — both users and notes are fetched in parallel, so no wipe or re-query is needed. */
     fun selectFilter(filter: SearchFilter) {
         if (_filter.value == filter) return
         _filter.value = filter
-        // A direct match shows on both tabs, so only text searches need re-running.
-        if (SearchQueryParser.parse(_query.value) == null) rerunIfActive()
     }
 
-    /** Re-run the current query after a filter/relay change so results match what's shown. */
+    fun toggleWotOnly() {
+        _wotOnly.value = !_wotOnly.value
+        rerunIfActive()
+    }
+
+    fun toggleUseWotSearch() {
+        _useWotSearch.value = !_useWotSearch.value
+        rerunIfActive()
+    }
+
+    fun retrySearch() {
+        val pool = relayPool ?: return
+        val repo = eventRepoRef ?: return
+        if (_query.value.isNotBlank() || _authorFilter.value != null) {
+            search(_query.value, pool, repo, muteRepoRef)
+        }
+    }
+
+    /** Re-run the current query after a relay/filter change so results match what's shown. */
     private fun rerunIfActive() {
         val pool = relayPool ?: return
         val repo = eventRepoRef ?: return
-        if (_query.value.isBlank()) return
+        if (_query.value.isBlank() && _authorFilter.value == null) return
         search(_query.value, pool, repo, muteRepoRef)
     }
 
@@ -144,49 +187,65 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addSearchRelay(url: String): Boolean {
-        val trimmed = url.trim().trimEnd('/')
-        if (!RelayConfig.isValidUrl(trimmed)) return false
-        if (trimmed in _searchRelays.value) return false
-        val updated = _searchRelays.value + trimmed
+        val normalized = RelayConfig.publicationUrl(url.trim()) ?: url.trim().trimEnd('/')
+        if (!RelayConfig.isValidUrl(normalized)) return false
+        if (normalized in searchRelays.value) return false
+        val updated = searchRelays.value + normalized
         keyRepo.saveSearchRelays(updated)
-        _searchRelays.value = updated
         return true
     }
 
     fun removeSearchRelay(url: String) {
-        val updated = _searchRelays.value - url
+        val updated = searchRelays.value - url
         keyRepo.saveSearchRelays(updated)
-        _searchRelays.value = updated
         if (_selectedRelayOption.value == RelayOption.INDIVIDUAL && _selectedRelayUrl.value == url) {
             selectDefaultRelay()
         }
     }
 
     fun initSearchRefs(relayPool: RelayPool, eventRepo: EventRepository, muteRepo: MuteRepository?) {
-        if (this.relayPool == null) this.relayPool = relayPool
-        if (this.eventRepoRef == null) this.eventRepoRef = eventRepo
-        if (this.muteRepoRef == null) this.muteRepoRef = muteRepo
+        this.relayPool = relayPool
+        this.eventRepoRef = eventRepo
+        this.muteRepoRef = muteRepo
     }
 
     fun updateQuery(newQuery: String) {
         _query.value = newQuery
-        // Debounced auto-search: trigger after 500ms of no typing
         autoSearchJob?.cancel()
         val pool = relayPool ?: return
         val repo = eventRepoRef ?: return
         val trimmed = newQuery.trim().removePrefix("nostr:")
         if (trimmed.isEmpty()) {
-            resetResults()
+            if (_authorFilter.value == null) {
+                resetResults()
+            } else {
+                search("", pool, repo, muteRepoRef)
+            }
             return
         }
         val direct = SearchQueryParser.parse(newQuery)
-        // Drop a match that no longer belongs to the query so Enter can't open it.
         if (direct != _directMatch.value?.target) _directMatch.value = null
-        if (direct == null && trimmed.length < 2) return
-        // Pasted keys and ids resolve immediately; text and NIP-05 wait for typing to settle.
-        val immediate = direct is DirectTarget.Entity || direct is DirectTarget.Hex
+
+        val parsed = SearchOperatorParser.parse(newQuery)
+        val hasStructuredFilter = parsed.hashtags.isNotEmpty() || parsed.fromAuthors.isNotEmpty() ||
+            parsed.fromHandles.isNotEmpty() || parsed.kinds.isNotEmpty() ||
+            parsed.since != null || parsed.until != null
+        if (direct == null && !hasStructuredFilter && trimmed.length < 2) {
+            // Backspacing down to 1 char cancels active searches and clears stale results cleanly.
+            searchJob?.cancel()
+            directJob?.cancel()
+            closeSubscriptions(pool)
+            _searchedQuery.value = ""
+            _users.value = emptyList()
+            _notes.value = emptyList()
+            _isSearching.value = false
+            _searchStatus.value = SearchStatus.Idle
+            return
+        }
+
+        val immediate = direct is DirectTarget.Entity || direct is DirectTarget.Hex || direct is DirectTarget.Hashtag
         autoSearchJob = viewModelScope.launch {
-            if (!immediate) delay(500)
+            if (!immediate) delay(350)
             search(newQuery, pool, repo, muteRepoRef)
         }
     }
@@ -194,6 +253,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     fun setAuthorFilter(profile: ProfileData) {
         _authorFilter.value = profile
         _authorSearchResults.value = emptyList()
+        if (_filter.value == SearchFilter.PEOPLE) _filter.value = SearchFilter.NOTES
         rerunIfActive()
     }
 
@@ -203,74 +263,96 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun prepareAuthorSearch(profile: ProfileData) {
+        searchJob?.cancel()
+        autoSearchJob?.cancel()
+        directJob?.cancel()
+        _query.value = ""
+        _searchedQuery.value = ""
+        _users.value = emptyList()
+        _notes.value = emptyList()
+        _directMatch.value = null
+        _searchStatus.value = SearchStatus.Idle
         _filter.value = SearchFilter.NOTES
         _authorFilter.value = profile
         _authorSearchResults.value = emptyList()
+        val pool = relayPool
+        val repo = eventRepoRef
+        if (pool != null && repo != null) {
+            search("", pool, repo, muteRepoRef)
+        }
+    }
+
+    fun searchAuthorsDebounced(query: String, relayPool: RelayPool, eventRepo: EventRepository) {
+        authorDebounceJob?.cancel()
+        if (query.trim().removePrefix("nostr:").isEmpty()) {
+            _authorSearchResults.value = emptyList()
+            _isAuthorSearching.value = false
+            return
+        }
+        authorDebounceJob = viewModelScope.launch {
+            delay(250)
+            searchAuthors(query, relayPool, eventRepo)
+        }
     }
 
     fun searchAuthors(query: String, relayPool: RelayPool, eventRepo: EventRepository) {
         val trimmed = query.trim().removePrefix("nostr:")
         if (trimmed.isEmpty()) {
             _authorSearchResults.value = emptyList()
+            _isAuthorSearching.value = false
             return
         }
 
         authorSearchJob?.cancel()
         searchCounter++
         authorSubId = "search-author-$searchCounter"
-        _isAuthorSearching.value = true
-        _authorSearchResults.value = emptyList()
-
-        val relaysToQuery = when (_selectedRelayOption.value) {
-            RelayOption.DEFAULT -> listOf(DEFAULT_SEARCH_RELAY)
-            RelayOption.ALL_RELAYS -> _searchRelays.value
-            RelayOption.INDIVIDUAL -> listOfNotNull(_selectedRelayUrl.value)
-        }
-
-        val authorFilter = Filter(kinds = listOf(0), search = trimmed, limit = 10)
-        val req = ClientMessage.req(authorSubId, authorFilter)
-        for (url in relaysToQuery) {
-            relayPool.sendToRelayOrEphemeral(url, req)
-        }
-
         val activeSubId = authorSubId
-        val seenPubkeys = mutableSetOf<String>()
 
         authorSearchJob = viewModelScope.launch {
-            val eventJob = launch {
-                relayPool.relayEvents.collect { relayEvent ->
-                    if (relayEvent.subscriptionId != activeSubId) return@collect
-                    val event = relayEvent.event
-                    if (event.kind == 0 && event.pubkey !in seenPubkeys) {
-                        seenPubkeys.add(event.pubkey)
-                        eventRepo.cacheEvent(event)
-                        val profile = ProfileData.fromEvent(event)
-                        if (profile != null) {
-                            _authorSearchResults.value = _authorSearchResults.value + profile
-                        }
-                    }
-                }
+            _isAuthorSearching.value = true
+            val profileMap = java.util.concurrent.ConcurrentHashMap<String, ProfileData>()
+
+            // Instant local match (follows -> ProfileRepo -> ObjectBox)
+            withContext(Dispatchers.IO) {
+                val localHits = findLocalProfiles(trimmed, eventRepo, muteRepoRef, limit = 15)
+                for (p in localHits) profileMap[p.pubkey] = p
+                _authorSearchResults.value = sortProfiles(profileMap.values.toList(), trimmed.lowercase(), eventRepo)
             }
 
-            val eoseJob = launch {
-                relayPool.eoseSignals.collect { subId ->
-                    if (subId == activeSubId) {
-                        _isAuthorSearching.value = false
-                    }
-                }
+            val targetRelays = resolveStandardRelays(includeBrainstormFallback = false)
+            if (targetRelays.isEmpty()) {
+                _isAuthorSearching.value = false
+                return@launch
             }
 
-            delay(3000)
+            val filter = Filter(kinds = listOf(0), search = trimmed, limit = 15)
+            val timeout = if (HttpClientFactory.isTorActive()) 10_000L else 4_500L
+            relayPool.queryRelays(
+                urls = targetRelays,
+                subId = activeSubId,
+                filters = listOf(filter),
+                timeoutMs = timeout
+            ) { relayEvent ->
+                val ev = relayEvent.event
+                if (ev.kind != 0) return@queryRelays
+                if (muteRepoRef?.isBlocked(ev.pubkey) == true) return@queryRelays
+                eventRepo.cacheEvent(ev)
+                val profile = ProfileData.fromEvent(ev) ?: return@queryRelays
+                val prev = profileMap[profile.pubkey]
+                if (prev == null || profile.updatedAt >= prev.updatedAt) {
+                    profileMap[profile.pubkey] = profile
+                    _authorSearchResults.value = sortProfiles(profileMap.values.toList(), trimmed.lowercase(), eventRepo).take(15)
+                }
+            }
             _isAuthorSearching.value = false
-            relayPool.closeOnAllRelays(activeSubId)
-            eventJob.cancel()
-            eoseJob.cancel()
         }
     }
 
     fun search(query: String, relayPool: RelayPool, eventRepo: EventRepository, muteRepo: MuteRepository? = null) {
-        val trimmed = query.trim().removePrefix("nostr:")
-        if (trimmed.isEmpty()) {
+        val rawTrimmed = query.trim()
+        val trimmed = rawTrimmed.removePrefix("nostr:")
+        val hasAuthorFilter = _authorFilter.value != null
+        if (trimmed.isEmpty() && !hasAuthorFilter) {
             resetResults()
             return
         }
@@ -286,134 +368,457 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
 
         searchCounter++
         userSubId = "search-users-$searchCounter"
+        brainstormUserSubId = "search-bs-users-$searchCounter"
         noteSubId = "search-notes-$searchCounter"
+        brainstormNoteSubId = "search-bs-notes-$searchCounter"
+        authorFallbackSubId = "search-afallback-$searchCounter"
         metricsSubId = "engage-search-$searchCounter"
 
-        _isSearching.value = true
-        _users.value = emptyList()
-        _notes.value = emptyList()
-
-        _searchedQuery.value = query.trim()
+        _searchedQuery.value = rawTrimmed
         val direct = SearchQueryParser.parse(query)
-        if (direct != null) {
-            _isSearching.value = false
-            lookupDirect(direct, relayPool, eventRepo)
-            return
-        }
-        _directMatch.value = null
-
-        val activeFilter = _filter.value
-        val relaysToQuery = when (_selectedRelayOption.value) {
-            RelayOption.DEFAULT -> listOf(DEFAULT_SEARCH_RELAY)
-            RelayOption.ALL_RELAYS -> _searchRelays.value
-            RelayOption.INDIVIDUAL -> listOfNotNull(_selectedRelayUrl.value)
-        }
-
-        var sentCount = 0
-        val activeSubId = when (activeFilter) {
-            SearchFilter.PEOPLE -> {
-                val userFilter = Filter(kinds = listOf(0), search = trimmed, limit = 20)
-                val userReq = ClientMessage.req(userSubId, userFilter)
-                for (url in relaysToQuery) {
-                    if (relayPool.sendToRelayOrEphemeral(url, userReq)) sentCount++
-                }
-                userSubId
+        when (direct) {
+            is DirectTarget.Entity, is DirectTarget.Hex, is DirectTarget.Nip05Address -> {
+                _isSearching.value = false
+                _searchStatus.value = SearchStatus.Idle
+                lookupDirect(direct, relayPool, eventRepo)
+                return
             }
-            SearchFilter.NOTES -> {
-                val authorPubkey = _authorFilter.value?.pubkey
-                val noteFilter = Filter(
-                    kinds = listOf(1),
-                    authors = authorPubkey?.let { listOf(it) },
-                    search = trimmed,
-                    limit = 50
+            is DirectTarget.Hashtag -> {
+                val encodedTag = URLEncoder.encode(direct.tag, "UTF-8")
+                _directMatch.value = DirectMatch(
+                    target = direct,
+                    isLoading = false,
+                    route = "hashtag/$encodedTag"
                 )
-                val noteReq = ClientMessage.req(noteSubId, noteFilter)
-                for (url in relaysToQuery) {
-                    if (relayPool.sendToRelayOrEphemeral(url, noteReq)) sentCount++
-                }
-                noteSubId
             }
-        }
-        if (sentCount == 0) {
-            // Every relay was blocked, cooling down or invalid: nothing will answer.
-            _isSearching.value = false
-            return
+            null -> _directMatch.value = null
         }
 
-        val seenUserPubkeys = mutableSetOf<String>()
-        val seenNoteIds = mutableSetOf<String>()
-        var eoseCount = 0
+        val parsed = SearchOperatorParser.parse(query)
+        val plainText = SearchOperatorParser.plainQueryText(parsed)
+        val wotOnlyActive = _wotOnly.value
 
         searchJob = viewModelScope.launch {
-            val eventJob = launch {
-                relayPool.relayEvents.collect { relayEvent ->
-                    if (relayEvent.subscriptionId != activeSubId) return@collect
-                    when (activeFilter) {
-                        SearchFilter.PEOPLE -> {
-                            val event = relayEvent.event
-                            if (event.kind == 0 && event.pubkey !in seenUserPubkeys) {
-                                if (muteRepo?.isBlocked(event.pubkey) == true) return@collect
-                                seenUserPubkeys.add(event.pubkey)
-                                eventRepo.cacheEvent(event)
-                                val profile = ProfileData.fromEvent(event)
-                                if (profile != null) {
-                                    _users.value = _users.value + profile
+            _isSearching.value = true
+            _searchStatus.value = SearchStatus.Searching
+
+            val ownPubkey = keyRepo.getPubkeyHex()
+            val resolvedAuthors = withContext(Dispatchers.IO) {
+                resolveAuthorPubkeys(parsed, _authorFilter.value, eventRepo)
+            }
+            val resolvedAuthorSet = resolvedAuthors.map { it.lowercase() }.toSet()
+
+            val shouldSearchPeople = !hasAuthorFilter &&
+                parsed.hashtags.isEmpty() &&
+                parsed.kinds.isEmpty() &&
+                !SearchOperatorParser.isPureHashtagQuery(parsed) &&
+                (plainText.length >= 2 || parsed.fromHandles.isNotEmpty())
+            val shouldSearchNotes = hasAuthorFilter ||
+                parsed.hashtags.isNotEmpty() ||
+                parsed.fromAuthors.isNotEmpty() ||
+                parsed.fromHandles.isNotEmpty() ||
+                parsed.kinds.isNotEmpty() ||
+                parsed.since != null ||
+                parsed.until != null ||
+                plainText.length >= 2
+
+            val userMap = java.util.concurrent.ConcurrentHashMap<String, ProfileData>()
+            val noteMap = java.util.concurrent.ConcurrentHashMap<String, NostrEvent>()
+            val seenNoteIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+            // 1. Instant local-first pass (0ms, works offline and over Tor)
+            withContext(Dispatchers.IO) {
+                if (shouldSearchPeople) {
+                    val q = plainText.ifBlank { parsed.fromHandles.firstOrNull().orEmpty() }
+                    for (p in findLocalProfiles(q, eventRepo, muteRepo, limit = 60)) {
+                        if (!wotOnlyActive || isWotAllowed(p.pubkey, eventRepo, ownPubkey)) {
+                            userMap[p.pubkey] = p
+                        }
+                    }
+                    _users.value = sortProfiles(userMap.values.toList(), q.lowercase(), eventRepo)
+                } else {
+                    _users.value = emptyList()
+                }
+
+                if (shouldSearchNotes) {
+                    val localCandidates = if (plainText.isNotEmpty()) {
+                        eventRepo.searchNotes(plainText, limit = 100)
+                    } else {
+                        eventRepo.getRecentCachedNotes(limit = 200)
+                    }
+                    for (ev in localCandidates) {
+                        if (acceptsNote(ev, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, ownPubkey, requireTextMatchForLocal = true)) {
+                            if (seenNoteIds.add(ev.id)) {
+                                noteMap[ev.id] = ev
+                            }
+                        }
+                    }
+                    _notes.value = noteMap.values.sortedByDescending { it.created_at }
+                } else {
+                    _notes.value = emptyList()
+                }
+            }
+
+            // 2. Remote streaming queries in parallel
+            val targetRelays = resolveStandardRelays(includeBrainstormFallback = true)
+            val standardRelays = targetRelays.filterNot { RelayConfig.isBrainstormRelay(it) }
+            val brainstormRelays = if (_selectedRelayOption.value == RelayOption.INDIVIDUAL) {
+                targetRelays.filter { RelayConfig.isBrainstormRelay(it) }
+            } else if (_useWotSearch.value) {
+                targetRelays.filter { RelayConfig.isBrainstormRelay(it) }
+            } else {
+                emptyList()
+            }
+
+            val remoteTimeout = if (HttpClientFactory.isTorActive()) 15_000L else 6_500L
+            val results = mutableListOf<QueryRelaysResult>()
+
+            coroutineScope {
+                val jobs = mutableListOf<kotlinx.coroutines.Deferred<QueryRelaysResult?>>()
+
+                if (shouldSearchPeople) {
+                    val peopleQuery = plainText.ifBlank { parsed.fromHandles.firstOrNull().orEmpty() }
+                    if (standardRelays.isNotEmpty()) {
+                        jobs += async {
+                            relayPool.queryRelays(
+                                urls = standardRelays,
+                                subId = userSubId,
+                                filters = listOf(Filter(kinds = listOf(0), search = peopleQuery, limit = 25)),
+                                timeoutMs = remoteTimeout
+                            ) { re ->
+                                val ev = re.event
+                                if (ev.kind != 0) return@queryRelays
+                                if (muteRepo?.isBlocked(ev.pubkey) == true) return@queryRelays
+                                if (wotOnlyActive && !isWotAllowed(ev.pubkey, eventRepo, ownPubkey)) return@queryRelays
+                                eventRepo.cacheEvent(ev)
+                                val profile = ProfileData.fromEvent(ev) ?: return@queryRelays
+                                val prev = userMap[profile.pubkey]
+                                if (prev == null || profile.updatedAt >= prev.updatedAt) {
+                                    userMap[profile.pubkey] = profile
+                                    _users.value = sortProfiles(userMap.values.toList(), peopleQuery.lowercase(), eventRepo)
                                 }
                             }
                         }
-                        SearchFilter.NOTES -> {
-                            val event = relayEvent.event
-                            if (event.kind == 1 && event.id !in seenNoteIds) {
-                                if (muteRepo?.isBlocked(event.pubkey) == true) return@collect
-                                if (muteRepo?.isEventMuted(event) == true) return@collect
-                                seenNoteIds.add(event.id)
-                                _notes.value = _notes.value + event
-                                eventRepo.cacheEvent(event)
+                    }
+                    if (brainstormRelays.isNotEmpty()) {
+                        val observerToken = if (!ownPubkey.isNullOrBlank()) "observer:${ownPubkey.lowercase()}" else "include:spam"
+                        jobs += async {
+                            relayPool.queryRelays(
+                                urls = brainstormRelays,
+                                subId = brainstormUserSubId,
+                                filters = listOf(Filter(kinds = listOf(0), search = "$peopleQuery $observerToken", limit = 25)),
+                                timeoutMs = remoteTimeout
+                            ) { re ->
+                                val ev = re.event
+                                if (ev.kind != 0) return@queryRelays
+                                if (muteRepo?.isBlocked(ev.pubkey) == true) return@queryRelays
+                                if (wotOnlyActive && !isWotAllowed(ev.pubkey, eventRepo, ownPubkey)) return@queryRelays
+                                eventRepo.cacheEvent(ev)
+                                val profile = ProfileData.fromEvent(ev) ?: return@queryRelays
+                                val prev = userMap[profile.pubkey]
+                                if (prev == null || profile.updatedAt >= prev.updatedAt) {
+                                    userMap[profile.pubkey] = profile
+                                    _users.value = sortProfiles(userMap.values.toList(), peopleQuery.lowercase(), eventRepo)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            val allEose = CompletableDeferred<Unit>()
-            val eoseJob = launch {
-                relayPool.eoseSignals.collect { subId ->
-                    if (subId == activeSubId && ++eoseCount >= sentCount) allEose.complete(Unit)
+                if (shouldSearchNotes) {
+                    val defaultKinds = listOf(1, 20, 30023)
+                    val isPureHashtag = SearchOperatorParser.isPureHashtagQuery(parsed)
+
+                    if (isPureHashtag) {
+                        val hashtagTargets = (relayPool.getReadRelayUrls() + standardRelays).distinct().take(8)
+                        val filters = SearchOperatorParser.buildNoteFilters(parsed, resolvedAuthors, defaultKinds, limit = 50)
+                        if (hashtagTargets.isNotEmpty() && filters.isNotEmpty()) {
+                            jobs += async {
+                                relayPool.queryRelays(
+                                    urls = hashtagTargets,
+                                    subId = noteSubId,
+                                    filters = filters,
+                                    timeoutMs = remoteTimeout
+                                ) { re ->
+                                    handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, ownPubkey, seenNoteIds, noteMap)
+                                }
+                            }
+                        }
+                    } else {
+                        val stdFilters = SearchOperatorParser.buildNoteFilters(parsed, resolvedAuthors, defaultKinds, limit = 50)
+                        val noteRelays = if (stdFilters.any { it.search == null } && standardRelays.isEmpty()) {
+                            relayPool.getReadRelayUrls().take(6)
+                        } else if (stdFilters.any { it.search == null }) {
+                            (relayPool.getReadRelayUrls().take(4) + standardRelays).distinct()
+                        } else {
+                            standardRelays
+                        }
+
+                        if (noteRelays.isNotEmpty() && stdFilters.isNotEmpty()) {
+                            jobs += async {
+                                relayPool.queryRelays(
+                                    urls = noteRelays,
+                                    subId = noteSubId,
+                                    filters = stdFilters,
+                                    timeoutMs = remoteTimeout
+                                ) { re ->
+                                    handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, ownPubkey, seenNoteIds, noteMap)
+                                }
+                            }
+                        }
+
+                        if (brainstormRelays.isNotEmpty()) {
+                            val bsObserver = if (!wotOnlyActive && ownPubkey.isNullOrBlank()) "" else ownPubkey.orEmpty()
+                            val bsFilters = SearchOperatorParser.buildNoteFilters(
+                                parsed,
+                                resolvedAuthors,
+                                defaultKinds,
+                                limit = 50,
+                                brainstormObserverPubkey = bsObserver
+                            )
+                            if (bsFilters.isNotEmpty()) {
+                                jobs += async {
+                                    relayPool.queryRelays(
+                                        urls = brainstormRelays,
+                                        subId = brainstormNoteSubId,
+                                        filters = bsFilters,
+                                        timeoutMs = remoteTimeout
+                                    ) { re ->
+                                        handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, ownPubkey, seenNoteIds, noteMap)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Author-scoped fallback: query read relays without NIP-50 and filter client-side
+                        if (resolvedAuthors.isNotEmpty() && parsed.textTerms.isNotEmpty()) {
+                            val readUrls = relayPool.getReadRelayUrls().take(4)
+                            if (readUrls.isNotEmpty()) {
+                                val fallbackFilter = Filter(
+                                    kinds = parsed.kinds.takeIf { it.isNotEmpty() }?.toList() ?: defaultKinds,
+                                    authors = resolvedAuthors.take(20),
+                                    since = parsed.since,
+                                    until = parsed.until,
+                                    limit = 80
+                                )
+                                jobs += async {
+                                    relayPool.queryRelays(
+                                        urls = readUrls,
+                                        subId = authorFallbackSubId,
+                                        filters = listOf(fallbackFilter),
+                                        timeoutMs = minOf(remoteTimeout, 5_000L)
+                                    ) { re ->
+                                        handleIncomingNote(
+                                            re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo,
+                                            wotOnlyActive, ownPubkey, seenNoteIds, noteMap,
+                                            requireTextMatchForLocal = true
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+
+                results.addAll(jobs.awaitAll().filterNotNull())
             }
 
-            // Wait for every queried relay (or the timeout), so one fast relay
-            // doesn't end the search while slower ones are still answering.
-            withTimeoutOrNull(SEARCH_TIMEOUT_MS) { allEose.await() }
             _isSearching.value = false
-            eventJob.cancel()
-            eoseJob.cancel()
-            relayPool.closeOnAllRelays(activeSubId)
 
-            // After notes arrive, fetch reactions + reposts from read relays.
-            // Search relays (NIP-50) only store notes, not engagement events,
-            // so we must query the user's regular read relay pool.
-            val noteIds = seenNoteIds.toList()
-            if (activeFilter == SearchFilter.NOTES && noteIds.isNotEmpty()) {
-                val chunkSubIds = noteIds.chunked(100).mapIndexed { i, chunk ->
-                    val chunkSubId = if (i == 0) metricsSubId else "$metricsSubId-$i"
-                    val engageFilter = Filter(
-                        kinds = listOf(7, 6, 9735),
-                        eTags = chunk,
-                        limit = 500
-                    )
-                    relayPool.sendToReadRelays(ClientMessage.req(chunkSubId, engageFilter))
-                    chunkSubId
-                }
-                delay(METRICS_TIMEOUT_MS)
-                chunkSubIds.forEach { relayPool.closeOnAllRelays(it) }
+            val queried = results.sumOf { it.queriedCount }
+            val completed = results.sumOf { it.eoseCount }
+            val anyResults = userMap.isNotEmpty() || noteMap.isNotEmpty()
+            _searchStatus.value = when {
+                queried == 0 -> SearchStatus.Ready(localOnly = true)
+                completed == 0 && !anyResults -> SearchStatus.Error("Search relays timed out or unreachable")
+                completed == 0 && anyResults -> SearchStatus.Ready(localOnly = true, note = "Relays didn't respond — showing local results")
+                else -> SearchStatus.Ready(localOnly = false)
             }
+
+            // Fetch engagement (reactions, reposts, zaps) for found notes
+            val noteIds = noteMap.keys.take(100)
+            val readUrls = relayPool.getReadRelayUrls().take(6)
+            if (noteIds.isNotEmpty() && readUrls.isNotEmpty()) {
+                val engageFilter = Filter(
+                    kinds = listOf(7, 6, 9735),
+                    eTags = noteIds,
+                    limit = 500
+                )
+                relayPool.queryRelays(
+                    urls = readUrls,
+                    subId = metricsSubId,
+                    filters = listOf(engageFilter),
+                    timeoutMs = METRICS_TIMEOUT_MS,
+                    bypassCooldown = false
+                ) { /* EventRouter ingests engagement into EventRepository automatically */ }
+            }
+        }
+    }
+
+    private fun handleIncomingNote(
+        event: NostrEvent,
+        parsed: ParsedSearchQuery,
+        resolvedAuthorSet: Set<String>,
+        eventRepo: EventRepository,
+        muteRepo: MuteRepository?,
+        wotOnly: Boolean,
+        ownPubkey: String?,
+        seenNoteIds: MutableSet<String>,
+        noteMap: MutableMap<String, NostrEvent>,
+        requireTextMatchForLocal: Boolean = false
+    ) {
+        if (!acceptsNote(event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnly, ownPubkey, requireTextMatchForLocal)) return
+        if (!seenNoteIds.add(event.id)) return
+        eventRepo.cacheEvent(event)
+        eventRepo.requestProfileIfMissing(event.pubkey)
+        noteMap[event.id] = event
+        _notes.value = noteMap.values.sortedByDescending { it.created_at }
+    }
+
+    private fun acceptsNote(
+        event: NostrEvent,
+        parsed: ParsedSearchQuery,
+        resolvedAuthorSet: Set<String>,
+        eventRepo: EventRepository,
+        muteRepo: MuteRepository?,
+        wotOnly: Boolean,
+        ownPubkey: String?,
+        requireTextMatchForLocal: Boolean
+    ): Boolean {
+        if (eventRepo.deletedEventsRepo?.isDeleted(event.id) == true) return false
+        if (muteRepo?.isBlocked(event.pubkey) == true) return false
+        if (muteRepo?.isEventMuted(event) == true) return false
+        if (wotOnly && !isWotAllowed(event.pubkey, eventRepo, ownPubkey)) return false
+        return SearchOperatorParser.matches(
+            event = event,
+            q = parsed,
+            resolvedAuthors = resolvedAuthorSet,
+            requireTextMatchForLocal = requireTextMatchForLocal
+        )
+    }
+
+    private fun isWotAllowed(pubkey: String, eventRepo: EventRepository, ownPubkey: String?): Boolean {
+        if (ownPubkey != null && pubkey.equals(ownPubkey, ignoreCase = true)) return true
+        if (eventRepo.contactRepo?.isFollowing(pubkey) == true) return true
+        return eventRepo.extendedNetworkRepo?.isInQualifiedNetwork(pubkey) == true
+    }
+
+    private fun resolveAuthorPubkeys(
+        parsed: ParsedSearchQuery,
+        authorFilter: ProfileData?,
+        eventRepo: EventRepository
+    ): List<String> {
+        val authors = linkedSetOf<String>()
+        authorFilter?.pubkey?.let { authors.add(it.lowercase()) }
+        authors.addAll(parsed.fromAuthors.map { it.lowercase() })
+        for (handle in parsed.fromHandles) {
+            val matches = findLocalProfiles(handle, eventRepo, muteRepo = null, limit = 10)
+            val exact = matches.filter {
+                it.name.equals(handle, ignoreCase = true) ||
+                    it.displayName.equals(handle, ignoreCase = true) ||
+                    it.nip05.equals(handle, ignoreCase = true) ||
+                    it.nip05?.substringBefore('@').equals(handle, ignoreCase = true)
+            }
+            val chosen = exact.ifEmpty { matches.take(3) }
+            chosen.forEach { authors.add(it.pubkey.lowercase()) }
+        }
+        return authors.toList()
+    }
+
+    private fun findLocalProfiles(
+        query: String,
+        eventRepo: EventRepository,
+        muteRepo: MuteRepository?,
+        limit: Int
+    ): List<ProfileData> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val lower = trimmed.lowercase()
+        val byPubkey = LinkedHashMap<String, ProfileData>()
+
+        // 1. Direct follows (name / displayName / nip05 / contact petname)
+        eventRepo.contactRepo?.getFollowList()?.forEach { follow ->
+            if (muteRepo?.isBlocked(follow.pubkey) == true) return@forEach
+            val profile = eventRepo.getProfileData(follow.pubkey)
+            val petMatch = follow.petname?.lowercase()?.contains(lower) == true
+            val profMatch = profile != null && (
+                profile.name?.lowercase()?.contains(lower) == true ||
+                    profile.displayName?.lowercase()?.contains(lower) == true ||
+                    profile.nip05?.lowercase()?.contains(lower) == true
+                )
+            if ((petMatch || profMatch) && profile != null) {
+                byPubkey[follow.pubkey] = profile
+            }
+        }
+
+        // 2. ProfileRepository cache
+        eventRepo.profileRepo?.search(trimmed, limit)?.forEach { p ->
+            if (muteRepo?.isBlocked(p.pubkey) == true) return@forEach
+            val prev = byPubkey[p.pubkey]
+            if (prev == null || p.updatedAt >= prev.updatedAt) {
+                byPubkey[p.pubkey] = p
+            }
+        }
+
+        // 3. ObjectBox persisted kind-0 events
+        if (byPubkey.size < limit) {
+            eventRepo.eventPersistence?.searchProfiles(trimmed, limit * 2)?.forEach { ev ->
+                if (muteRepo?.isBlocked(ev.pubkey) == true) return@forEach
+                val p = ProfileData.fromEvent(ev) ?: return@forEach
+                val matchesField = p.name?.lowercase()?.contains(lower) == true ||
+                    p.displayName?.lowercase()?.contains(lower) == true ||
+                    p.nip05?.lowercase()?.contains(lower) == true
+                if (!matchesField) return@forEach
+                val prev = byPubkey[p.pubkey]
+                if (prev == null || p.updatedAt >= prev.updatedAt) {
+                    byPubkey[p.pubkey] = p
+                }
+            }
+        }
+
+        return sortProfiles(byPubkey.values.toList(), lower, eventRepo).take(limit)
+    }
+
+    private fun sortProfiles(
+        profiles: List<ProfileData>,
+        queryLower: String,
+        eventRepo: EventRepository
+    ): List<ProfileData> {
+        val contactRepo = eventRepo.contactRepo
+        val wotRepo = eventRepo.extendedNetworkRepo
+        return profiles.sortedByDescending { p ->
+            val following = contactRepo?.isFollowing(p.pubkey) == true
+            val inWot = wotRepo?.isInQualifiedNetwork(p.pubkey) == true
+            SearchOperatorParser.scoreProfile(p, queryLower, following, inWot, 0)
+        }
+    }
+
+    private fun resolveStandardRelays(includeBrainstormFallback: Boolean): List<String> {
+        val userRelays = searchRelays.value
+        val ownPk = keyRepo.getPubkeyHex()
+        val brainstorm = if (includeBrainstormFallback && _useWotSearch.value && ownPk != null) {
+            listOf(RelayConfig.WOT_SEARCH_RELAY)
+        } else {
+            emptyList()
+        }
+        return when (_selectedRelayOption.value) {
+            RelayOption.DEFAULT -> (userRelays.ifEmpty { RelayConfig.DEFAULT_SEARCH_RELAYS } + brainstorm).distinct()
+            RelayOption.ALL_RELAYS -> (userRelays + RelayConfig.DEFAULT_SEARCH_RELAYS + brainstorm).distinct()
+            RelayOption.INDIVIDUAL -> listOfNotNull(_selectedRelayUrl.value)
         }
     }
 
     /** Clear the query and its results, keeping the relay and author filters. */
     fun clearQuery() {
         _query.value = ""
+        if (_authorFilter.value != null) {
+            val pool = relayPool
+            val repo = eventRepoRef
+            if (pool != null && repo != null) {
+                search("", pool, repo, muteRepoRef)
+                return
+            }
+        }
         resetResults()
     }
 
@@ -427,11 +832,13 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         _notes.value = emptyList()
         _directMatch.value = null
         _isSearching.value = false
+        _searchStatus.value = SearchStatus.Idle
     }
 
     fun clear() {
         clearQuery()
         authorSearchJob?.cancel()
+        authorDebounceJob?.cancel()
         _authorFilter.value = null
         _authorSearchResults.value = emptyList()
         _isAuthorSearching.value = false
@@ -459,12 +866,21 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                 is DirectTarget.Nip05Address -> {
                     _directMatch.value = DirectMatch(target)
                     val resolved = Nip05.resolve(target.identifier, HttpClientFactory.getNip05Client())
-                    if (resolved == null) {
-                        _directMatch.value = DirectMatch(target, isLoading = false)
-                    } else {
+                    if (resolved != null) {
                         lookupProfile(target, resolved.pubkey, resolved.relays, subId, relayPool, eventRepo)
+                    } else {
+                        val localMatch = withContext(Dispatchers.IO) {
+                            eventRepo.profileRepo?.search(target.identifier, 10)
+                                ?.firstOrNull { it.nip05.equals(target.identifier, ignoreCase = true) }
+                        }
+                        if (localMatch != null) {
+                            lookupProfile(target, localMatch.pubkey, emptyList(), subId, relayPool, eventRepo)
+                        } else {
+                            _directMatch.value = DirectMatch(target, isLoading = false)
+                        }
                     }
                 }
+                is DirectTarget.Hashtag -> Unit
             }
         }
     }
@@ -493,7 +909,6 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                     _directMatch.value = _directMatch.value?.copy(profile = profile)
                 }
             }
-            false // keep listening: other relays may hold a newer kind 0
         }
         _directMatch.value = _directMatch.value?.copy(isLoading = false)
     }
@@ -515,10 +930,8 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         )
         val event = cached ?: run {
             var found: NostrEvent? = null
-            fetchDirect(subId, listOf(Filter(ids = listOf(ref.eventId))), ref.relays, relayPool) { event ->
-                if (event.id != ref.eventId) return@fetchDirect false
-                found = event
-                true
+            fetchDirect(subId, listOf(Filter(ids = listOf(ref.eventId))), ref.relays, relayPool) { ev ->
+                if (ev.id == ref.eventId) found = ev
             }
             found
         }
@@ -552,12 +965,10 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         var found: NostrEvent? = null
         val filter = Filter(kinds = listOf(kind), authors = author?.let { listOf(it) }, dTags = listOf(ref.dTag), limit = 1)
         fetchDirect(subId, listOf(filter), ref.relays, relayPool) { event ->
-            if (event.kind != kind) return@fetchDirect false
-            // A relay may answer with a different addressable event of the same kind.
-            if (author != null && event.pubkey != author) return@fetchDirect false
-            if (event.tags.none { it.size >= 2 && it[0] == "d" && it[1] == ref.dTag }) return@fetchDirect false
+            if (event.kind != kind) return@fetchDirect
+            if (author != null && event.pubkey != author) return@fetchDirect
+            if (event.tags.none { it.size >= 2 && it[0] == "d" && it[1] == ref.dTag }) return@fetchDirect
             if (found == null || event.created_at > found!!.created_at) found = event
-            false
         }
         found?.let { eventRepo.cacheEvent(it) }
         _directMatch.value = _directMatch.value?.copy(event = found, isLoading = false)
@@ -571,37 +982,74 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         eventRepo: EventRepository
     ) {
         eventRepo.getEvent(target.hex)?.let { cached ->
-            _directMatch.value = DirectMatch(target, isLoading = false, event = cached,
-                pubkey = cached.pubkey, route = "thread/${cached.id}")
+            _directMatch.value = DirectMatch(
+                target,
+                isLoading = false,
+                event = cached,
+                pubkey = cached.pubkey,
+                route = "thread/${cached.id}"
+            )
             return
         }
-        _directMatch.value = DirectMatch(target)
+        eventRepo.getProfileData(target.hex)?.let { cachedProfile ->
+            _directMatch.value = DirectMatch(
+                target,
+                isLoading = false,
+                pubkey = target.hex,
+                profile = cachedProfile,
+                route = "profile/${target.hex}"
+            )
+            return
+        }
+        _directMatch.value = DirectMatch(target, isLoading = true, pubkey = target.hex, route = "profile/${target.hex}")
         val filters = listOf(
             Filter(ids = listOf(target.hex)),
             Filter(kinds = listOf(0), authors = listOf(target.hex), limit = 1)
         )
+        var resolvedEvent: NostrEvent? = null
+        var newestProfile: NostrEvent? = null
         fetchDirect(subId, filters, emptyList(), relayPool) { event ->
             when {
-                event.id == target.hex -> {
-                    eventRepo.cacheEvent(event)
-                    _directMatch.value = DirectMatch(target, isLoading = false, event = event,
-                        pubkey = event.pubkey, route = "thread/${event.id}")
-                    true
-                }
+                event.id == target.hex -> resolvedEvent = event
                 event.kind == 0 && event.pubkey == target.hex -> {
-                    eventRepo.cacheEvent(event)
-                    _directMatch.value = DirectMatch(target, isLoading = false, pubkey = event.pubkey,
-                        profile = ProfileData.fromEvent(event), route = "profile/${event.pubkey}")
-                    true
+                    if (newestProfile == null || event.created_at > newestProfile!!.created_at) {
+                        newestProfile = event
+                    }
                 }
-                else -> false
             }
         }
-        val match = _directMatch.value
-        if (match?.event != null) {
-            fetchAuthorProfile(match.event.pubkey, emptyList(), "$subId-p", relayPool, eventRepo)
-        } else if (match?.isLoading == true) {
-            _directMatch.value = match.copy(isLoading = false)
+        when {
+            resolvedEvent != null -> {
+                val ev = resolvedEvent!!
+                eventRepo.cacheEvent(ev)
+                _directMatch.value = DirectMatch(
+                    target,
+                    isLoading = false,
+                    event = ev,
+                    pubkey = ev.pubkey,
+                    route = "thread/${ev.id}"
+                )
+                fetchAuthorProfile(ev.pubkey, emptyList(), "$subId-p", relayPool, eventRepo)
+            }
+            newestProfile != null -> {
+                val pEv = newestProfile!!
+                eventRepo.cacheEvent(pEv)
+                _directMatch.value = DirectMatch(
+                    target,
+                    isLoading = false,
+                    pubkey = pEv.pubkey,
+                    profile = ProfileData.fromEvent(pEv),
+                    route = "profile/${pEv.pubkey}"
+                )
+            }
+            else -> {
+                _directMatch.value = DirectMatch(
+                    target,
+                    isLoading = false,
+                    pubkey = target.hex,
+                    route = "profile/${target.hex}"
+                )
+            }
         }
     }
 
@@ -617,71 +1065,61 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         fetchDirect(subId, listOf(Filter(kinds = listOf(0), authors = listOf(pubkey), limit = 1)), hints, relayPool) { event ->
-            if (event.kind != 0 || event.pubkey != pubkey) return@fetchDirect false
+            if (event.kind != 0 || event.pubkey != pubkey) return@fetchDirect
             eventRepo.cacheEvent(event)
             _directMatch.value = _directMatch.value?.copy(profile = ProfileData.fromEvent(event))
-            true
         }
     }
 
     /**
-     * Send [filters] to relay hints, the user's read relays and the search relays,
-     * passing each event to [onEvent] until it returns true, every relay has sent
-     * EOSE, or [DIRECT_TIMEOUT_MS] passes.
+     * Send [filters] to relay hints, the user's read relays, and indexer/search relays via [RelayPool.queryRelays].
      */
     private suspend fun fetchDirect(
         subId: String,
         filters: List<Filter>,
         hints: List<String>,
         relayPool: RelayPool,
-        onEvent: (NostrEvent) -> Boolean
+        onEvent: (NostrEvent) -> Unit
     ) {
-        val searchRelays = when (_selectedRelayOption.value) {
-            RelayOption.DEFAULT -> listOf(DEFAULT_SEARCH_RELAY)
-            RelayOption.ALL_RELAYS -> _searchRelays.value
-            RelayOption.INDIVIDUAL -> listOfNotNull(_selectedRelayUrl.value)
-        }
-        val targets = (hints.take(MAX_HINT_RELAYS) + relayPool.getReadRelayUrls() + searchRelays)
+        val relays = resolveStandardRelays(includeBrainstormFallback = false)
+        val targets = (hints.take(MAX_HINT_RELAYS) + relayPool.getReadRelayUrls() + relays + RelayConfig.DEFAULT_INDEXER_RELAYS.take(3))
             .map { it.trim().trimEnd('/') }
             .distinct()
-        val req = ClientMessage.req(subId, filters)
-        val done = CompletableDeferred<Unit>()
-        coroutineScope {
-            // Subscribe before sending so a fast relay can't answer ahead of the collector.
-            var sentCount = Int.MAX_VALUE
-            val eventJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                relayPool.relayEvents.collect { relayEvent ->
-                    if (relayEvent.subscriptionId == subId && onEvent(relayEvent.event)) done.complete(Unit)
-                }
-            }
-            val eoseJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                var eoseCount = 0
-                relayPool.eoseSignals.collect { id ->
-                    if (id == subId && ++eoseCount >= sentCount) done.complete(Unit)
-                }
-            }
-            sentCount = targets.count { relayPool.sendToRelayOrEphemeral(it, req) }
-            if (sentCount > 0) withTimeoutOrNull(DIRECT_TIMEOUT_MS) { done.await() }
-            eventJob.cancel()
-            eoseJob.cancel()
+        val timeout = if (HttpClientFactory.isTorActive()) 12_000L else DIRECT_TIMEOUT_MS
+        relayPool.queryRelays(
+            urls = targets,
+            subId = subId,
+            filters = filters,
+            timeoutMs = timeout
+        ) { relayEvent ->
+            onEvent(relayEvent.event)
         }
-        relayPool.closeOnAllRelays(subId)
     }
 
     companion object {
-        const val DEFAULT_SEARCH_RELAY = "wss://search.nostrarchives.com"
-        // NIP-50 relays often take several seconds; results stream in meanwhile.
-        private const val SEARCH_TIMEOUT_MS = 15_000L
-        private const val METRICS_TIMEOUT_MS = 5000L
-        private const val DIRECT_TIMEOUT_MS = 6000L
+        private const val METRICS_TIMEOUT_MS = 4500L
+        private const val DIRECT_TIMEOUT_MS = 6500L
         private const val MAX_HINT_RELAYS = 4
     }
 
     private fun closeSubscriptions(relayPool: RelayPool) {
         relayPool.closeOnAllRelays(userSubId)
+        relayPool.closeOnAllRelays(brainstormUserSubId)
         relayPool.closeOnAllRelays(noteSubId)
+        relayPool.closeOnAllRelays(brainstormNoteSubId)
+        relayPool.closeOnAllRelays(authorFallbackSubId)
         relayPool.closeOnAllRelays(authorSubId)
         relayPool.closeOnAllRelays(metricsSubId)
         relayPool.closeOnAllRelays(directSubId)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        searchJob?.cancel()
+        autoSearchJob?.cancel()
+        directJob?.cancel()
+        authorSearchJob?.cancel()
+        authorDebounceJob?.cancel()
+        relayPool?.let { closeSubscriptions(it) }
     }
 }

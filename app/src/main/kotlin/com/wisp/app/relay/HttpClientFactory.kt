@@ -223,13 +223,14 @@ object HttpClientFactory {
     }
 
     // NIP-05 verification fans out to many distinct hosts; failing fast on
-    // unreachable .well-known/nostr.json endpoints keeps the badge responsive.
+    // unreachable .well-known/nostr.json endpoints keeps the badge responsive,
+    // while Tor circuits get enough headroom for onion/exit latency.
     fun getNip05Client(): OkHttpClient {
         nip05Client?.let { return it }
         return synchronized(this) {
             nip05Client ?: createHttpClient(
-                connectTimeoutSeconds = 5,
-                readTimeoutSeconds = 10
+                connectTimeoutSeconds = if (isTorActive()) 12 else 5,
+                readTimeoutSeconds = if (isTorActive()) 15 else 10
             ).also { nip05Client = it }
         }
     }

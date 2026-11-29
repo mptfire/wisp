@@ -258,12 +258,32 @@ fun DmBubble(
                             )
                             Spacer(Modifier.height(6.dp))
                         }
-                        if (message.encryptedFileMetadata != null) {
+                        val fileMetadata = remember(message.id, message.encryptedFileMetadata, message.debugRumorJson) {
+                            message.encryptedFileMetadata ?: EncryptedMedia.parseEncryptedMediaFromRumorJson(message.debugRumorJson)
+                        }
+                        if (fileMetadata != null) {
                             EncryptedMediaContent(
-                                metadata = message.encryptedFileMetadata,
+                                metadata = fileMetadata,
                                 messageId = message.rumorId.ifEmpty { message.id },
                                 tintColor = MaterialTheme.colorScheme.onSurface
                             )
+                            val caption = remember(message.content, fileMetadata.fileUrl) {
+                                message.content.replace(fileMetadata.fileUrl, "").trim()
+                            }
+                            if (caption.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                RichContent(
+                                    content = caption,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    linkColor = MaterialTheme.colorScheme.primary,
+                                    emojiMap = resolvedEmojis + message.emojiMap,
+                                    eventRepo = eventRepo,
+                                    onProfileClick = onProfileClick,
+                                    onNoteClick = onNoteClick,
+                                    noteActions = noteActions
+                                )
+                            }
                         } else {
                             RichContent(
                                 content = message.content,
@@ -768,14 +788,6 @@ private fun formatTime(epoch: Long): String {
 /** In-memory LRU cache for decrypted media bitmaps. ~32 MB max. */
 private val decryptedBitmapCache = LruCache<String, Bitmap>(32)
 
-private val mediaHttpClient by lazy {
-    com.wisp.app.relay.HttpClientFactory.createHttpClient(
-        connectTimeoutSeconds = 15,
-        readTimeoutSeconds = 60,
-        writeTimeoutSeconds = 15
-    )
-}
-
 private const val MAX_DM_MEDIA_BYTES = 25 * 1024 * 1024
 private const val MAX_DM_IMAGE_PIXELS = 16L * 1024 * 1024
 private const val MAX_DM_IMAGE_DIM = 16_384
@@ -783,11 +795,15 @@ private const val MAX_DM_IMAGE_DIM = 16_384
 private fun decodeBitmapBounded(bytes: ByteArray): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    val w = bounds.outWidth
-    val h = bounds.outHeight
-    if (w <= 0 || h <= 0 || w > MAX_DM_IMAGE_DIM || h > MAX_DM_IMAGE_DIM) return null
-    if (w.toLong() * h.toLong() > MAX_DM_IMAGE_PIXELS) return null
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    val sample = EncryptedMedia.computeImageSampleSize(
+        bounds.outWidth,
+        bounds.outHeight,
+        MAX_DM_IMAGE_DIM,
+        MAX_DM_IMAGE_PIXELS
+    )
+    if (sample < 0) return null
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
 }
 
 @Composable
@@ -796,23 +812,29 @@ private fun EncryptedMediaContent(
     messageId: String,
     tintColor: androidx.compose.ui.graphics.Color
 ) {
-    val isImage = metadata.mimeType.startsWith("image/")
+    val isImage = metadata.mimeType.startsWith("image/", ignoreCase = true)
     val autoLoad = LocalMediaSettings.current.autoLoadMedia
 
     if (isImage) {
         var bitmap by remember(messageId) { mutableStateOf(decryptedBitmapCache.get(messageId)) }
         var userRequested by remember(messageId) { mutableStateOf(autoLoad) }
+        var retryAttempt by remember(messageId) { androidx.compose.runtime.mutableIntStateOf(0) }
         var loading by remember(messageId) { mutableStateOf(bitmap == null && userRequested) }
         var error by remember(messageId) { mutableStateOf<String?>(null) }
 
-        LaunchedEffect(messageId, userRequested) {
+        LaunchedEffect(messageId, userRequested, retryAttempt) {
             if (bitmap != null || !userRequested) return@LaunchedEffect
             loading = true
             error = null
             try {
                 val decrypted = withContext(Dispatchers.IO) {
-                    val response = SafeHttp.executeGuardedGet(mediaHttpClient, metadata.fileUrl)
-                        ?: throw Exception("Blocked or invalid media URL")
+                    if (!metadata.algorithm.equals(EncryptedMedia.ALGORITHM, ignoreCase = true)) {
+                        throw Exception("Unsupported encryption: ${metadata.algorithm}")
+                    }
+                    val response = SafeHttp.executeGuardedGet(
+                        com.wisp.app.relay.HttpClientFactory.getDmMediaClient(),
+                        metadata.fileUrl
+                    ) ?: throw Exception("Blocked or invalid media URL")
                     val encryptedBytes = response.use { resp ->
                         if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
                         SafeHttp.readBytesCapped(resp.body, MAX_DM_MEDIA_BYTES)
@@ -841,6 +863,7 @@ private fun EncryptedMediaContent(
                     error = "Could not decode image"
                 }
             } catch (e: Exception) {
+                android.util.Log.w("DmBubble", "Encrypted media load failed (${messageId.take(12)}): ${e.message}")
                 error = e.message ?: "Decryption failed"
             } finally {
                 loading = false
@@ -880,11 +903,32 @@ private fun EncryptedMediaContent(
                 }
             }
             error != null -> {
-                Text(
-                    "Failed to load media",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tintColor.copy(alpha = 0.6f)
-                )
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(tintColor.copy(alpha = 0.1f))
+                        .clickable {
+                            error = null
+                            retryAttempt++
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        "Failed to load media — tap to retry",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tintColor.copy(alpha = 0.85f)
+                    )
+                    error?.takeIf { it.isNotBlank() }?.let { reason ->
+                        Text(
+                            reason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tintColor.copy(alpha = 0.55f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
             bitmap != null -> {
                 var showFullscreen by remember { mutableStateOf(false) }

@@ -656,8 +656,11 @@ private fun ConversationRow(
                 overflow = TextOverflow.Ellipsis
             )
             lastMsg?.let {
+                val previewText = it.encryptedFileMetadata?.let { meta ->
+                    if (meta.mimeType.startsWith("image/", ignoreCase = true)) "Photo" else "Encrypted file"
+                } ?: it.content
                 Text(
-                    text = it.content,
+                    text = previewText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

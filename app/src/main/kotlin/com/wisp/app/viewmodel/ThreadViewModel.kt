@@ -76,7 +76,7 @@ class ThreadViewModel : ViewModel() {
     private var safetyPrefs: SafetyPreferences? = null
     private var contactRepo: ContactRepository? = null
     private var eventRepoRef: EventRepository? = null
-    private val spamScoringPubkeys = mutableSetOf<String>()
+    private val spamScoringPubkeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // Jobs for cleanup
     private var collectorJob: Job? = null
@@ -374,6 +374,7 @@ class ThreadViewModel : ViewModel() {
 
         for (event in threadEvents.values) {
             if (event.id == rootId) continue
+            if (muteRepo?.isEventMuted(event) == true) continue
             if (isIgnoredStrayKind1(event)) continue
             val parentId = Nip10.getReplyTarget(event) ?: rootId
             eventRepo.addReplyCount(parentId, event.id)
@@ -434,17 +435,26 @@ class ThreadViewModel : ViewModel() {
         val classifier = spamClassifier ?: return
         val cache = spamAuthorCache ?: return
         val repo = eventRepoRef ?: return
+        val threadNotesSnapshot = threadEvents.values
+            .filter { it.pubkey in pubkeys && (it.kind == 1 || it.kind == Nip22.KIND_COMMENT) }
         viewModelScope.launch(Dispatchers.Default) {
-            var changed = false
-            for (pubkey in pubkeys) {
-                val notes = repo.getCachedEventsByAuthor(pubkey, 1, 10)
-                if (notes.isEmpty()) continue
-                val inputs = notes.map { e -> NoteInput(e.content, e.tags, e.created_at) }
-                val score = classifier.score(inputs) ?: continue
-                cache.put(pubkey, score, inputs.size)
-                if (score >= 0.7f) changed = true
+            try {
+                var changed = false
+                for (pubkey in pubkeys) {
+                    val notes = (repo.getCachedEventsByAuthor(pubkey, 1, 10) +
+                        repo.getCachedEventsByAuthor(pubkey, Nip22.KIND_COMMENT, 10) +
+                        threadNotesSnapshot.filter { it.pubkey == pubkey }
+                        ).distinctBy { it.id }.take(10)
+                    if (notes.isEmpty()) continue
+                    val inputs = notes.map { e -> NoteInput(e.content, e.tags, e.created_at) }
+                    val score = classifier.score(inputs) ?: continue
+                    cache.put(pubkey, score, inputs.size)
+                    if (score >= 0.7f) changed = true
+                }
+                if (changed) withContext(Dispatchers.Main) { scheduleRebuild() }
+            } finally {
+                spamScoringPubkeys.removeAll(pubkeys)
             }
-            if (changed) withContext(Dispatchers.Main) { scheduleRebuild() }
         }
     }
 
@@ -475,16 +485,25 @@ class ThreadViewModel : ViewModel() {
             if (event.id == rootId) continue
             if (deletedRepo?.isDeleted(event.id) == true) continue
             if (muteRepo?.isBlocked(event.pubkey) == true) continue
+            if (muteRepo?.isEventMuted(event) == true) continue
             if (Nip10.isStandaloneQuote(event)) continue
             if (eventRepoRef?.isWotFiltered(event.pubkey, event.kind) == true) continue
             if (isIgnoredStrayKind1(event)) continue
 
+            val wotExempt = eventRepoRef?.extendedNetworkRepo?.let {
+                it.hasCachedNetwork() && it.isInQualifiedNetwork(event.pubkey)
+            } == true
             if (spamEnabled && spamClassifier != null &&
                 event.pubkey != currentUserPubkey &&
                 contactRepo?.isFollowing(event.pubkey) != true &&
+                !wotExempt &&
                 safetyPrefs?.isSpamSafelisted(event.pubkey) != true
             ) {
-                val noteCount = eventRepoRef?.getCachedEventsByAuthor(event.pubkey, 1, 10)?.size ?: 0
+                val noteCount = (
+                    (eventRepoRef?.getCachedEventsByAuthor(event.pubkey, 1, 10) ?: emptyList()) +
+                        (eventRepoRef?.getCachedEventsByAuthor(event.pubkey, Nip22.KIND_COMMENT, 10) ?: emptyList()) +
+                        threadEvents.values.filter { it.pubkey == event.pubkey && (it.kind == 1 || it.kind == Nip22.KIND_COMMENT) }
+                    ).distinctBy { it.id }.size
                 val cached = spamAuthorCache?.get(event.pubkey, noteCount)
                 if (cached != null && cached >= 0.7f) {
                     spamEvents.add(event)

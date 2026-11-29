@@ -260,9 +260,11 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
                         val replyToId = rumor.tags.firstOrNull { it.size >= 2 && it[0] == "e" && it.any { v -> v == "reply" } }?.get(1)
                         val rumorId = Nip17.computeRumorId(rumor)
                         val emojiMap = com.wisp.app.nostr.Nip30.parseEmojiTags(rumor.tags)
-                        val fileMetadata = if (Nip17.isFileMessage(rumor)) {
-                            com.wisp.app.nostr.EncryptedMedia.parseKind15Tags(rumor.tags, rumor.content)
-                        } else null
+                        val fileMetadata = com.wisp.app.nostr.EncryptedMedia.parseEncryptedMediaFromRumor(
+                            rumor.kind,
+                            rumor.tags,
+                            rumor.content
+                        )
                         val msg = DmMessage(
                             id = "${wrap.event.id}:${rumor.createdAt}",
                             senderPubkey = rumor.pubkey,
@@ -379,6 +381,11 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
             dimensions = dimensions
         )
 
+        val allParticipantTags: List<List<String>> = if (isGroup) {
+            participants.drop(1).map { listOf("p", it) }
+        } else emptyList()
+        val combinedTags = allParticipantTags + fileTags
+
         val dmPowEnabled = powPrefs?.isDmPowEnabled() == true
         val dmDifficulty = if (dmPowEnabled) powPrefs?.getDmDifficulty() ?: 0 else 0
         val rumorCreatedAt = System.currentTimeMillis() / 1000
@@ -387,7 +394,7 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
             senderPubkeyHex = signer?.pubkeyHex ?: keyRepo.getKeypair()?.pubkey?.toHex() ?: return,
             message = uploadResult.url,
             pTag = peerPubkey,
-            replyTags = fileTags,
+            replyTags = combinedTags,
             kind = 15,
             createdAt = rumorCreatedAt
         )
@@ -403,7 +410,7 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
                     signer = signer,
                     recipientPubkeyHex = recipient,
                     message = uploadResult.url,
-                    replyTags = fileTags,
+                    replyTags = combinedTags,
                     rumorPTag = peerPubkey,
                     rumorKind = 15,
                     targetDifficulty = if (recipient == peerPubkey) dmDifficulty else 0,
@@ -422,7 +429,7 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
                 signer = signer,
                 recipientPubkeyHex = signer.pubkeyHex,
                 message = uploadResult.url,
-                replyTags = fileTags,
+                replyTags = combinedTags,
                 rumorPTag = peerPubkey,
                 rumorKind = 15,
                 targetDifficulty = dmDifficulty,
@@ -468,7 +475,7 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
                     senderPubkey = keypair.pubkey,
                     recipientPubkey = recipient.hexToByteArray(),
                     message = uploadResult.url,
-                    replyTags = fileTags,
+                    replyTags = combinedTags,
                     rumorPTag = peerPubkey,
                     rumorKind = 15,
                     targetDifficulty = if (recipient == peerPubkey) dmDifficulty else 0,
@@ -488,7 +495,7 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
                 senderPubkey = keypair.pubkey,
                 recipientPubkey = keypair.pubkey,
                 message = uploadResult.url,
-                replyTags = fileTags,
+                replyTags = combinedTags,
                 rumorPTag = peerPubkey,
                 rumorKind = 15,
                 targetDifficulty = dmDifficulty,

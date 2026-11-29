@@ -633,7 +633,7 @@ class StartupCoordinator(
             30315 // NIP-38: user status
         )
         val selfDataFilters = listOf(
-            Filter(kinds = replaceableKinds, authors = listOf(myPubkey), limit = replaceableKinds.size),
+            Filter(kinds = replaceableKinds, authors = listOf(myPubkey), limit = 50),
             Filter(kinds = addressableKinds, authors = listOf(myPubkey), limit = 250),
             // NIP-09 deletion events the user has published. Pulled so that deletions
             // survive across devices and fresh installs even when relays keep re-serving
@@ -870,14 +870,22 @@ class StartupCoordinator(
         // Without this, whichever sub wins the dedup race silently drops the other copy.
         relayPool.registerDedupBypass("live-chat-")
 
-        // Subscription 1: discover live activities
+        // Subscription 1: discover live activities across read relays + zap.stream discovery relays
         val activityFilter = Filter(kinds = listOf(30311), limit = 50)
-        relayPool.sendToReadRelays(ClientMessage.req("live-activities", activityFilter))
+        val activityMsg = ClientMessage.req("live-activities", activityFilter)
+        relayPool.sendToReadRelays(activityMsg)
+        for (url in com.wisp.app.nostr.Nip53.LIVE_DISCOVERY_RELAYS) {
+            relayPool.sendToRelayOrEphemeral(url, activityMsg)
+        }
 
         // Subscription 2: global chat discovery — find streams with recent chat activity
         val since = System.currentTimeMillis() / 1000 - 3600
         val chatFilter = Filter(kinds = listOf(1311), since = since, limit = 500)
-        relayPool.sendToReadRelays(ClientMessage.req("live-chat-discovery", chatFilter))
+        val chatMsg = ClientMessage.req("live-chat-discovery", chatFilter)
+        relayPool.sendToReadRelays(chatMsg)
+        for (url in com.wisp.app.nostr.Nip53.LIVE_DISCOVERY_RELAYS) {
+            relayPool.sendToRelayOrEphemeral(url, chatMsg)
+        }
     }
 
     /**

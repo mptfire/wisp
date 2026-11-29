@@ -186,7 +186,11 @@ class ExtendedNetworkRepository(
                 val collectorJob = launch {
                     relayPool.relayEvents.collect { relayEvent: com.wisp.app.relay.RelayEvent ->
                         if (relayEvent.subscriptionId == subId && relayEvent.event.kind == 3) {
-                            pendingFollowLists[relayEvent.event.pubkey] = relayEvent.event
+                            val ev = relayEvent.event
+                            val existing = pendingFollowLists[ev.pubkey]
+                            if (existing == null || ev.created_at > existing.created_at) {
+                                pendingFollowLists[ev.pubkey] = ev
+                            }
                             _discoveryState.value = DiscoveryState.FetchingFollowLists(
                                 fetched = pendingFollowLists.size,
                                 total = firstDegree.size
@@ -230,6 +234,10 @@ class ExtendedNetworkRepository(
             discoveryTotal = 0
 
             Log.d(TAG, "Fetched ${pendingFollowLists.size} follow lists from ${firstDegree.size} follows")
+            if (pendingFollowLists.isEmpty()) {
+                _discoveryState.value = DiscoveryState.Failed("No follow lists received — keeping existing graph")
+                return
+            }
 
             // Step 2: Parse follow lists, count 2nd-degree appearances, collect relay hints.
             // Write followedBy pairs to SQLite in batches to avoid OOM.
@@ -244,8 +252,10 @@ class ExtendedNetworkRepository(
                 var processed = 0
                 for ((_, event) in pendingFollowLists) {
                     val entries = Nip02.parseFollowList(event)
+                    val seenInList = HashSet<String>(entries.size)
                     for (entry in entries) {
                         val pk = entry.pubkey
+                        if (!seenInList.add(pk)) continue
                         // Always record followedBy (including for own pubkey)
                         // so the social graph shows followers-in-network on all profiles.
                         batch.add(pk to event.pubkey)
@@ -510,6 +520,7 @@ class ExtendedNetworkRepository(
 
     fun isInQualifiedNetwork(pubkey: String): Boolean {
         if (pubkey == pubkeyHex) return true
+        if (contactRepo.isFollowing(pubkey)) return true
         val cache = _cachedNetwork.value ?: return false
         return pubkey in cache.firstDegreePubkeys || pubkey in cache.qualifiedPubkeys
     }

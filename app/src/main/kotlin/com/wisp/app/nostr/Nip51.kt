@@ -8,7 +8,10 @@ import kotlinx.serialization.json.jsonPrimitive
 
 data class MuteList(
     val pubkeys: Set<String> = emptySet(),
-    val words: Set<String> = emptySet()
+    val words: Set<String> = emptySet(),
+    val hashtags: Set<String> = emptySet(),
+    val threads: Set<String> = emptySet(),
+    val otherTags: List<List<String>> = emptyList()
 )
 
 data class FollowSet(
@@ -121,42 +124,89 @@ object Nip51 {
     }
 
     fun parseMuteList(event: NostrEvent): MuteList {
-        val pubkeys = mutableSetOf<String>()
-        val words = mutableSetOf<String>()
+        val pubkeys = linkedSetOf<String>()
+        val words = linkedSetOf<String>()
+        val hashtags = linkedSetOf<String>()
+        val threads = linkedSetOf<String>()
+        val otherTags = mutableListOf<List<String>>()
         for (tag in event.tags) {
-            if (tag.size < 2) continue
-            when (tag[0]) {
-                "p" -> pubkeys.add(tag[1])
-                "word" -> words.add(tag[1])
+            if (tag.isEmpty()) continue
+            when {
+                tag.size >= 2 && tag[0] == "p" -> pubkeys.add(tag[1].lowercase())
+                tag.size >= 2 && tag[0] == "word" -> words.add(tag[1])
+                tag.size >= 2 && tag[0] == "t" -> {
+                    val clean = tag[1].trim().removePrefix("#").lowercase()
+                    if (clean.isNotEmpty()) hashtags.add(clean)
+                }
+                tag.size >= 2 && tag[0] == "e" -> threads.add(tag[1].lowercase())
+                else -> otherTags.add(tag)
             }
         }
-        return MuteList(pubkeys, words)
+        return MuteList(pubkeys, words, hashtags, threads, otherTags)
     }
 
-    fun parsePrivateTags(json: String): MuteList {
-        val pubkeys = mutableSetOf<String>()
-        val words = mutableSetOf<String>()
-        try {
+    /** Returns null if [json] cannot be parsed as a valid NIP-51 tag array (fail-closed). */
+    fun parsePrivateTags(json: String): MuteList? {
+        val pubkeys = linkedSetOf<String>()
+        val words = linkedSetOf<String>()
+        val hashtags = linkedSetOf<String>()
+        val threads = linkedSetOf<String>()
+        val otherTags = mutableListOf<List<String>>()
+        return try {
             val arr = kotlinx.serialization.json.Json.parseToJsonElement(json).jsonArray
             for (element in arr) {
-                val tag = element.jsonArray
-                if (tag.size < 2) continue
-                when (tag[0].jsonPrimitive.content) {
-                    "p" -> pubkeys.add(tag[1].jsonPrimitive.content)
-                    "word" -> words.add(tag[1].jsonPrimitive.content)
+                val tag = element.jsonArray.map { it.jsonPrimitive.content }
+                if (tag.isEmpty()) continue
+                when {
+                    tag.size >= 2 && tag[0] == "p" -> pubkeys.add(tag[1].lowercase())
+                    tag.size >= 2 && tag[0] == "word" -> words.add(tag[1])
+                    tag.size >= 2 && tag[0] == "t" -> {
+                        val clean = tag[1].trim().removePrefix("#").lowercase()
+                        if (clean.isNotEmpty()) hashtags.add(clean)
+                    }
+                    tag.size >= 2 && tag[0] == "e" -> threads.add(tag[1].lowercase())
+                    else -> otherTags.add(tag)
                 }
             }
-        } catch (_: Exception) {}
-        return MuteList(pubkeys, words)
+            MuteList(pubkeys, words, hashtags, threads, otherTags)
+        } catch (_: Exception) {
+            null
+        }
     }
 
-    fun buildMuteListContent(blockedPubkeys: Set<String>, mutedWords: Set<String>): String {
+    fun buildMuteListContent(
+        blockedPubkeys: Set<String>,
+        mutedWords: Set<String>,
+        mutedHashtags: Set<String> = emptySet(),
+        mutedThreads: Set<String> = emptySet(),
+        extraTags: List<List<String>> = emptyList()
+    ): String {
+        val allHashtags = linkedSetOf<String>()
+        allHashtags.addAll(mutedHashtags.map { it.trim().removePrefix("#").lowercase() }.filter { it.isNotEmpty() })
+        val plainWords = linkedSetOf<String>()
+        for (w in mutedWords) {
+            if (w.startsWith("#")) {
+                val clean = w.substring(1).trim().lowercase()
+                if (clean.isNotEmpty()) allHashtags.add(clean)
+            } else if (w.isNotEmpty()) {
+                plainWords.add(w)
+            }
+        }
         val arr = buildJsonArray {
             for (pubkey in blockedPubkeys) {
                 add(buildJsonArray { add(JsonPrimitive("p")); add(JsonPrimitive(pubkey)) })
             }
-            for (word in mutedWords) {
+            for (word in plainWords) {
                 add(buildJsonArray { add(JsonPrimitive("word")); add(JsonPrimitive(word)) })
+            }
+            for (tag in allHashtags) {
+                add(buildJsonArray { add(JsonPrimitive("t")); add(JsonPrimitive(tag)) })
+            }
+            for (threadId in mutedThreads) {
+                add(buildJsonArray { add(JsonPrimitive("e")); add(JsonPrimitive(threadId)) })
+            }
+            for (extra in extraTags) {
+                add(buildJsonArray { for (item in extra) add(JsonPrimitive(item)) })
             }
         }
         return arr.toString()

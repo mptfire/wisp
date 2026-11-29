@@ -57,11 +57,25 @@ data class RelayConfig(
         val DEFAULT_INDEXER_RELAYS = listOf(
             "wss://indexer.coracle.social",
             "wss://relay.nos.social",
+            "wss://purplepag.es",
+            "wss://relay.snort.social",
             "wss://nos.lol",
-            "wss://indexer.nostrarchives.com",
             "wss://relay.damus.io",
             "wss://relay.primal.net"
         )
+
+        /** Curated multi-relay NIP-50 search defaults used when kind 10007 is unset. */
+        val DEFAULT_SEARCH_RELAYS = listOf(
+            "wss://relay.snort.social",
+            "wss://relay.ditto.pub",
+            "wss://search.nos.today"
+        )
+
+        /** WoT-ranked NIP-50 search relay (accepts observer:<pubkey> or include:spam). */
+        const val WOT_SEARCH_RELAY = "wss://search.brainstorm.world"
+
+        fun isBrainstormRelay(url: String): Boolean =
+            url.contains("search.brainstorm.world", ignoreCase = true)
 
         /** Canonical key for publication targets and responses, using OkHttp's URL parser. */
         fun publicationUrl(url: String): String? {

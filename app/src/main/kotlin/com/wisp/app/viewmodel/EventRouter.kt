@@ -2,10 +2,12 @@ package com.wisp.app.viewmodel
 
 import android.util.Log
 import com.wisp.app.nostr.Blossom
+import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.DmMessage
 import com.wisp.app.nostr.DmReaction
 import com.wisp.app.nostr.EncryptedMedia
 import com.wisp.app.nostr.DmZap
+import com.wisp.app.nostr.Filter
 import com.wisp.app.nostr.Nip09
 import com.wisp.app.nostr.Nip10
 import com.wisp.app.nostr.Nip17
@@ -324,7 +326,7 @@ class EventRouter(
             if (eventRepo.getProfileData(event.pubkey) == null) {
                 metadataFetcher.addToPendingProfiles(event.pubkey)
             }
-        } else if (subscriptionId == "live-activities") {
+        } else if (subscriptionId == "live-activities" || event.kind == Nip53.KIND_LIVE_ACTIVITY) {
             if (event.kind == Nip53.KIND_LIVE_ACTIVITY) {
                 liveStreamRepo?.addActivity(event)
                 // Also cache in eventRepo so LiveStreamCard can find it via findAddressableEvent
@@ -333,7 +335,7 @@ class EventRouter(
                     metadataFetcher.addToPendingProfiles(event.pubkey)
                 }
             }
-            return
+            if (subscriptionId == "live-activities") return
         } else if (subscriptionId == "live-chat-discovery") {
             // Discovery only — track chatter counts for pill ranking, don't consume from dedup
             if (event.kind == Nip53.KIND_LIVE_CHAT_MESSAGE) {
@@ -398,6 +400,16 @@ class EventRouter(
                     val relays = Nip65.parseRelayList(event)
                     if (relays.isNotEmpty()) {
                         keyRepo.saveRelays(relays)
+                        if (!muteRepo.hasLoadedRemote() && lastSelfMuteFallbackPubkey != myPubkey) {
+                            lastSelfMuteFallbackPubkey = myPubkey
+                            val muteMsg = ClientMessage.req(
+                                "self-mute",
+                                Filter(kinds = listOf(Nip51.KIND_MUTE_LIST), authors = listOf(myPubkey), limit = 5)
+                            )
+                            for (url in relays.filter { it.write }.map { it.url }.take(6)) {
+                                relayPool.sendToRelayOrEphemeral(url, muteMsg)
+                            }
+                        }
                         // Don't call relayPool.updateRelays() here — it would replace
                         // the full pool (pinned+scored+extended ~150 relays) with just
                         // the user's ~5-10 NIP-65 relays, destroying active subscriptions.
@@ -434,6 +446,8 @@ class EventRouter(
                 if (myPubkey != null && event.pubkey == myPubkey) {
                     if (s != null) muteRepo.loadFromEvent(event, s)
                     else muteRepo.loadFromEvent(event)
+                    eventRepo.purgeAllMuted()
+                    notifRepo.purgeMuted()
                 }
             }
             if (event.kind == Nip51.KIND_BOOKMARK_LIST) {
@@ -604,6 +618,7 @@ class EventRouter(
     }
 
     companion object {
+        @Volatile private var lastSelfMuteFallbackPubkey: String? = null
         private val SELF_DATA_KINDS = intArrayOf(
             0, 3, 5, 10002, 10050, 10007, 10006,
             Nip51.KIND_MUTE_LIST, Nip51.KIND_SIMPLE_GROUPS, Nip51.KIND_BOOKMARK_LIST,
@@ -668,9 +683,7 @@ class EventRouter(
         val replyToId = rumor.tags.firstOrNull { it.size >= 2 && it[0] == "e" && it.any { v -> v == "reply" } }?.get(1)
         val rumorId = Nip17.computeRumorId(rumor)
         val emojiMap = Nip30.parseEmojiTags(rumor.tags)
-        val fileMetadata = if (Nip17.isFileMessage(rumor)) {
-            EncryptedMedia.parseKind15Tags(rumor.tags, rumor.content)
-        } else null
+        val fileMetadata = EncryptedMedia.parseEncryptedMediaFromRumor(rumor.kind, rumor.tags, rumor.content)
         val msg = DmMessage(
             id = "${event.id}:${rumor.createdAt}",
             senderPubkey = rumor.pubkey,

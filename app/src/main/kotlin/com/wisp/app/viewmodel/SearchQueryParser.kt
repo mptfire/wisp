@@ -12,6 +12,7 @@ sealed class DirectTarget {
     /** 64-char hex: could be an event id or a pubkey, so both are looked up. */
     data class Hex(val hex: String) : DirectTarget()
     data class Nip05Address(val identifier: String) : DirectTarget()
+    data class Hashtag(val tag: String) : DirectTarget()
 }
 
 object SearchQueryParser {
@@ -21,16 +22,20 @@ object SearchQueryParser {
     )
     private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
     private val NIP05 = Regex("^[A-Za-z0-9._+-]*@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$")
+    private val HASHTAG = Regex("^#([A-Za-z0-9_-]{1,64})$")
 
     /**
      * Returns the target a query refers to, or null for plain text search.
-     * Accepts bare entities, `nostr:` URIs, and web links that embed an entity
-     * (njump.me, primal.net/e/..., etc).
+     * Accepts bare entities, `nostr:` URIs, web links that embed an entity
+     * (njump.me, primal.net/e/..., etc), NIP-05 addresses, or pure `#hashtag`s.
      */
     fun parse(query: String): DirectTarget? {
         val trimmed = query.trim()
         if (trimmed.isEmpty() || trimmed.contains(' ')) return null
 
+        HASHTAG.matchEntire(trimmed)?.let { m ->
+            return DirectTarget.Hashtag(m.groupValues[1].lowercase())
+        }
         BECH32_ENTITY.find(trimmed)?.let { match ->
             val decoded = Nip19.decodeNostrUri("nostr:${match.value.lowercase()}")
             if (decoded != null) return DirectTarget.Entity(decoded)

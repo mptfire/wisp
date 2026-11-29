@@ -231,16 +231,30 @@ class SocialActionManager(
     }
 
     fun updateMutedWords() {
-        eventRepo.purgeMutedWords()
+        eventRepo.purgeAllMuted()
+        notifRepo.purgeMuted()
         publishMuteList()
     }
 
     private fun publishMuteList() {
         val s = getSigner() ?: return
+        if (muteRepo.decryptFailed) {
+            android.util.Log.w("SocialActionManager", "Refusing to publish kind 10000: remote mute list failed decryption")
+            return
+        }
         scope.launch {
-            val privateJson = Nip51.buildMuteListContent(muteRepo.getBlockedPubkeys(), muteRepo.getMutedWords())
+            val privateJson = Nip51.buildMuteListContent(
+                blockedPubkeys = muteRepo.getBlockedPubkeys(),
+                mutedWords = muteRepo.getMutedWords(),
+                mutedThreads = muteRepo.getMutedThreads(),
+                extraTags = muteRepo.getPreservedPrivateOtherTags()
+            )
             val encrypted = s.nip44Encrypt(privateJson, s.pubkeyHex)
-            val event = s.signEvent(kind = Nip51.KIND_MUTE_LIST, content = encrypted, tags = emptyList())
+            val event = s.signEvent(
+                kind = Nip51.KIND_MUTE_LIST,
+                content = encrypted,
+                tags = muteRepo.getPreservedPublicTags()
+            )
             relayPool.sendToWriteRelays(ClientMessage.event(event))
         }
     }

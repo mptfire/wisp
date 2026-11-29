@@ -9,7 +9,9 @@ class SpamAuthorCache(maxEntries: Int = 2000) {
 
     fun get(pubkey: String, currentNoteCount: Int = 0): Float? {
         val entry = cache.get(pubkey) ?: return null
-        if (entry.noteCount < RESCORE_THRESHOLD && currentNoteCount >= RESCORE_THRESHOLD) {
+        if ((entry.noteCount < FIRST_RESCORE && currentNoteCount >= FIRST_RESCORE) ||
+            (entry.noteCount < RESCORE_THRESHOLD && currentNoteCount >= RESCORE_THRESHOLD)
+        ) {
             return null
         }
         return entry.score
@@ -20,6 +22,7 @@ class SpamAuthorCache(maxEntries: Int = 2000) {
     }
 
     companion object {
+        private const val FIRST_RESCORE = 2
         private const val RESCORE_THRESHOLD = 5
     }
 }

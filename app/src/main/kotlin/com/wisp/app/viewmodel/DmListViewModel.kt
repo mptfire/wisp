@@ -60,6 +60,7 @@ class DmListViewModel(app: Application) : AndroidViewModel(app) {
 
             // Private DM reaction — associate with the target message
             if (Nip17.isReaction(rumor)) {
+                if (muteRepo?.isBlocked(rumor.pubkey) == true) return@launch
                 val targetId = rumor.tags.firstOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
                     ?: return@launch
                 val participants = Nip17.getConversationParticipants(rumor, myPubkey)
@@ -74,9 +75,7 @@ class DmListViewModel(app: Application) : AndroidViewModel(app) {
             val convKey = DmRepository.conversationKey(participants + myPubkey)
             val replyToId = rumor.tags.firstOrNull { it.size >= 2 && it[0] == "e" && it.any { v -> v == "reply" } }?.get(1)
             val rumorId = Nip17.computeRumorId(rumor)
-            val fileMetadata = if (Nip17.isFileMessage(rumor)) {
-                EncryptedMedia.parseKind15Tags(rumor.tags, rumor.content)
-            } else null
+            val fileMetadata = EncryptedMedia.parseEncryptedMediaFromRumor(rumor.kind, rumor.tags, rumor.content)
             val msg = DmMessage(
                 id = "${event.id}:${rumor.createdAt}",
                 senderPubkey = rumor.pubkey,
@@ -148,6 +147,7 @@ class DmListViewModel(app: Application) : AndroidViewModel(app) {
                         val rumor = Nip17.unwrapGiftWrapRemote(signer, wrap.event) ?: continue
 
                         if (Nip17.isReaction(rumor)) {
+                            if (muteRepo?.isBlocked(rumor.pubkey) == true) continue
                             val targetId = rumor.tags.firstOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
                                 ?: continue
                             val participants = Nip17.getConversationParticipants(rumor, myPubkey)
@@ -162,9 +162,7 @@ class DmListViewModel(app: Application) : AndroidViewModel(app) {
                         val convKey = DmRepository.conversationKey(participants + myPubkey)
                         val replyToId = rumor.tags.firstOrNull { it.size >= 2 && it[0] == "e" && it.any { v -> v == "reply" } }?.get(1)
                         val rumorId = Nip17.computeRumorId(rumor)
-                        val fileMetadata = if (Nip17.isFileMessage(rumor)) {
-                            EncryptedMedia.parseKind15Tags(rumor.tags, rumor.content)
-                        } else null
+                        val fileMetadata = EncryptedMedia.parseEncryptedMediaFromRumor(rumor.kind, rumor.tags, rumor.content)
                         val msg = DmMessage(
                             id = "${wrap.event.id}:${rumor.createdAt}",
                             senderPubkey = rumor.pubkey,

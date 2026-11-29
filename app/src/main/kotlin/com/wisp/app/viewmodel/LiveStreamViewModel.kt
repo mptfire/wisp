@@ -1,15 +1,16 @@
 package com.wisp.app.viewmodel
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.Filter
 import com.wisp.app.nostr.Nip19
-import com.wisp.app.nostr.Nip30
 import com.wisp.app.nostr.Nip53
 import com.wisp.app.nostr.NostrSigner
 import com.wisp.app.nostr.NostrUriData
+import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.OutboxRouter
 import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
@@ -22,10 +23,16 @@ import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.repo.MentionSearchRepository
 import com.wisp.app.repo.ProfileRepository
 import com.wisp.app.repo.RelayListRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -37,6 +44,7 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
     var dTag: String = ""
         private set
     private var aTagValue: String = ""
+    private var initialNaddrHints: List<String> = emptyList()
     var chatRelays: List<String> = emptyList()
         private set
 
@@ -55,6 +63,9 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
     private val _sending = MutableStateFlow(false)
     val sending: StateFlow<Boolean> = _sending
 
+    private val _sendError = MutableStateFlow<String?>(null)
+    val sendError: StateFlow<String?> = _sendError
+
     private val _replyTarget = MutableStateFlow<LiveChatMessage?>(null)
     val replyTarget: StateFlow<LiveChatMessage?> = _replyTarget
 
@@ -68,6 +79,8 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
         mentionSearchRepo?.clear()
     }
 
+    fun clearSendError() { _sendError.value = null }
+
     fun init(
         hostPubkey: String,
         dTag: String,
@@ -80,12 +93,14 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
         profileRepo: ProfileRepository,
         naddrRelayHints: List<String> = emptyList()
     ) {
-        if (this.hostPubkey == hostPubkey && this.dTag == dTag) return
-        this.hostPubkey = hostPubkey
+        val canonicalHost = hostPubkey.lowercase()
+        if (this.hostPubkey == canonicalHost && this.dTag == dTag) return
+        this.hostPubkey = canonicalHost
         this.dTag = dTag
         this.liveStreamRepo = liveStreamRepo
         this.relayPool = relayPool
         this.contactRepo = contactRepo
+        this.initialNaddrHints = naddrRelayHints.mapNotNull { RelayConfig.publicationUrl(it.trim()) }
         if (mentionSearchRepo == null) {
             mentionSearchRepo = MentionSearchRepository(
                 profileRepo, contactRepo, relayPool, KeyRepository(getApplication())
@@ -93,29 +108,21 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch { repo.candidates.collect { _mentionCandidates.value = it } }
             }
         }
-        this.aTagValue = Nip53.aTagValue(hostPubkey, dTag)
+        this.aTagValue = Nip53.aTagValue(canonicalHost, dTag)
 
-        // Set current stream in repo
         liveStreamRepo.setCurrentStream(aTagValue)
-
-        // Load initial activity
         _activity.value = liveStreamRepo.getActivity(aTagValue)
 
-        // Collect messages
         viewModelScope.launch {
             liveStreamRepo.currentChatMessages.collect { msgs ->
                 _messages.value = msgs
             }
         }
-
-        // Collect stream zap total
         viewModelScope.launch {
             liveStreamRepo.streamZapTotal.collect { total ->
                 _streamZapTotal.value = total
             }
         }
-
-        // Also collect live activity updates
         viewModelScope.launch {
             liveStreamRepo.liveStreams.collect { streams ->
                 val stream = streams[aTagValue]
@@ -123,31 +130,74 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // Fetch host's relay list if not cached, then subscribe to chat
         viewModelScope.launch(Dispatchers.Default) {
-            if (!relayListRepo.hasRelayList(hostPubkey)) {
-                val rlSubId = "live-rl-${hostPubkey.take(8)}"
-                val rlFilter = Filter(kinds = listOf(10002), authors = listOf(hostPubkey), limit = 1)
-                val rlMsg = ClientMessage.req(rlSubId, rlFilter)
-                relayPool.sendToAll(rlMsg)
-                for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
-                    relayPool.sendToRelayOrEphemeral(url, rlMsg, skipBadCheck = true)
+            // 1. If we don't have the kind 30311 activity yet (e.g. opened from a feed note card),
+            // fetch it first so we get its plural `"relays"` hints and `streamerPubkey`.
+            if (_activity.value == null) {
+                val metaRelays = (
+                    initialNaddrHints +
+                        Nip53.LIVE_DISCOVERY_RELAYS +
+                        relayPool.getReadRelayUrls().take(4)
+                    ).distinct()
+                var newestActivity = 0L
+                val actFilter = Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), authors = listOf(canonicalHost), dTags = listOf(dTag), limit = 1)
+                relayPool.queryRelays(
+                    urls = metaRelays,
+                    subId = "live-meta-${canonicalHost.take(8)}",
+                    filters = listOf(actFilter),
+                    timeoutMs = if (HttpClientFactory.isTorActive()) 6_000L else 2_500L
+                ) { re ->
+                    if (re.event.kind == Nip53.KIND_LIVE_ACTIVITY && re.event.created_at > newestActivity) {
+                        newestActivity = re.event.created_at
+                        liveStreamRepo.addActivity(re.event)
+                        Nip53.parseLiveActivity(re.event)?.let { _activity.value = it }
+                    }
                 }
-                subManager.awaitEoseWithTimeout(rlSubId, timeoutMs = 4_000)
-                subManager.closeSubscription(rlSubId)
             }
 
-            val inboxRelays = relayListRepo.getReadRelays(hostPubkey) ?: emptyList()
-            val outboxRelays = relayListRepo.getWriteRelays(hostPubkey) ?: emptyList()
+            // 2. Fetch NIP-65 kind 10002 relay lists for hostPubkey AND streamerPubkey (when distinct).
+            val streamerPk = _activity.value?.streamerPubkey?.lowercase()?.takeIf { it.isNotBlank() && it != canonicalHost }
+            val missingRelayOwners = listOfNotNull(canonicalHost, streamerPk)
+                .filter { !relayListRepo.hasRelayList(it) }
+            if (missingRelayOwners.isNotEmpty()) {
+                val rlRelays = (
+                    initialNaddrHints +
+                        (_activity.value?.relayHints ?: emptyList()) +
+                        RelayConfig.DEFAULT_INDEXER_RELAYS +
+                        relayPool.getReadRelayUrls().take(4)
+                    ).distinct()
+                val rlFilter = Filter(kinds = listOf(10002), authors = missingRelayOwners, limit = missingRelayOwners.size * 2)
+                relayPool.queryRelays(
+                    urls = rlRelays,
+                    subId = "live-rl-${canonicalHost.take(8)}",
+                    filters = listOf(rlFilter),
+                    timeoutMs = if (HttpClientFactory.isTorActive()) 6_000L else 2_500L
+                ) { /* EventRouter populates relayListRepo */ }
+            }
+
+            // 3. Build chatRelays combining stream hints, host/streamer relays, zap.stream discovery relays, and user write relays.
             val activityHints = _activity.value?.relayHints ?: emptyList()
-            // Prioritize relay hints (most likely to have chat), then inbox/outbox
-            chatRelays = (naddrRelayHints + activityHints + inboxRelays + outboxRelays)
-                .distinct().take(10).ifEmpty { relayPool.getReadRelayUrls().take(3) }
-            // Subscribe to chat, reactions, zaps — use writable, auto-reconnecting
-            // ephemeral connections so we can both send and receive for the stream's
-            // full duration without losing connectivity on transient drops.
+            val hostInbox = relayListRepo.getReadRelays(canonicalHost) ?: emptyList()
+            val hostOutbox = relayListRepo.getWriteRelays(canonicalHost) ?: emptyList()
+            val streamerInbox = streamerPk?.let { relayListRepo.getReadRelays(it) } ?: emptyList()
+            val streamerOutbox = streamerPk?.let { relayListRepo.getWriteRelays(it) } ?: emptyList()
+
+            chatRelays = (
+                initialNaddrHints +
+                    activityHints +
+                    streamerInbox +
+                    streamerOutbox +
+                    hostInbox +
+                    hostOutbox +
+                    Nip53.LIVE_DISCOVERY_RELAYS +
+                    relayPool.getWriteRelayUrls().take(2)
+                )
+                .mapNotNull { RelayConfig.publicationUrl(it.trim()) }
+                .distinct()
+                .take(10)
+
             val chatATag = listOf(aTagValue)
-            val chatFilter = Filter(kinds = listOf(1311), aTags = chatATag, limit = 200)
+            val chatFilter = Filter(kinds = listOf(Nip53.KIND_LIVE_CHAT_MESSAGE), aTags = chatATag, limit = 200)
             val reactFilter = Filter(kinds = listOf(7), aTags = chatATag, limit = 500)
             val zapFilter = Filter(kinds = listOf(9735), aTags = chatATag, limit = 200)
 
@@ -165,6 +215,7 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateText(text: String) {
         _messageText.value = text
+        if (_sendError.value != null) _sendError.value = null
     }
 
     fun setReplyTarget(message: LiveChatMessage) { _replyTarget.value = message }
@@ -173,20 +224,40 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
     fun sendMessage(signer: NostrSigner?) {
         val text = messageText.value.trim()
         if (text.isEmpty() || signer == null || sending.value) return
+        val pool = relayPool ?: return
         val replyId = _replyTarget.value?.id
-        val relayHint = chatRelays.firstOrNull() ?: ""
+
+        val readOnlyRelays = pool.getReadRelayUrls().toSet() - pool.getWriteRelayUrls().toSet()
+        val candidateRelays = (
+            chatRelays.ifEmpty {
+                (initialNaddrHints + (_activity.value?.relayHints ?: emptyList()) + Nip53.LIVE_DISCOVERY_RELAYS + pool.getWriteRelayUrls())
+                    .mapNotNull { RelayConfig.publicationUrl(it.trim()) }
+                    .distinct()
+            }
+            )
+        val writeTargets = candidateRelays.filter { url ->
+            url !in READ_ONLY_INDEXERS && url !in readOnlyRelays
+        }.ifEmpty { Nip53.LIVE_DISCOVERY_RELAYS }
+
+        val relayHint = writeTargets.firstOrNull() ?: ""
 
         viewModelScope.launch(Dispatchers.Default) {
             _sending.value = true
+            _sendError.value = null
+            var eventId: String? = null
             try {
                 val tags = mutableListOf(
-                    listOf("a", aTagValue, relayHint),
+                    listOf("a", aTagValue, relayHint, "root"),
                     listOf("p", hostPubkey)
                 )
+                _activity.value?.streamerPubkey?.lowercase()?.let { streamer ->
+                    if (streamer.isNotBlank() && streamer != hostPubkey) {
+                        tags.add(listOf("p", streamer))
+                    }
+                }
                 if (replyId != null) {
                     tags.add(listOf("e", replyId, "", "reply"))
                 }
-                // Auto-add p tags for nostr: mentions
                 val mentionRegex = Regex("nostr:(npub1[a-z0-9]+|nprofile1[a-z0-9]+)")
                 mentionRegex.findAll(text).forEach { match ->
                     val data = Nip19.decodeNostrUri(match.value)
@@ -203,19 +274,56 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                     content = text,
                     tags = tags
                 )
-                var sent = false
-                for (url in chatRelays) {
-                    if (relayPool?.sendToRelayOrEphemeral(url, ClientMessage.event(event)) == true) {
-                        sent = true
+                eventId = event.id
+
+                // Optimistically show message right away, then verify OK from at least one relay
+                liveStreamRepo?.addChatMessage(event)
+
+                val accepted = CompletableDeferred<Boolean>()
+                val targetSet = writeTargets.toSet()
+                val okRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+                val rejectedRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+                val resultJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                    pool.publishResults.collect { res ->
+                        if (res.eventId == event.id) {
+                            if (res.accepted) {
+                                okRelays.add(res.relayUrl)
+                                accepted.complete(true)
+                            } else {
+                                Log.w("LiveStreamVM", "Relay ${res.relayUrl} rejected kind 1311: ${res.message}")
+                                rejectedRelays.add(res.relayUrl)
+                                if (okRelays.isEmpty() && rejectedRelays.size >= targetSet.size) {
+                                    accepted.complete(false)
+                                }
+                            }
+                        }
                     }
                 }
-                if (sent) {
-                    // Optimistic local update
-                    liveStreamRepo?.addChatMessage(event)
+
+                val sentFlags = coroutineScope {
+                    writeTargets.map { url ->
+                        async { pool.sendPublicationToRelay(url, event, bypassCooldown = true) }
+                    }.awaitAll()
+                }
+                val timeout = if (HttpClientFactory.isTorActive()) 12_000L else 6_000L
+                val delivered = if (sentFlags.any { it }) {
+                    withTimeoutOrNull(timeout) { accepted.await() } ?: (okRelays.isNotEmpty())
+                } else {
+                    false
+                }
+                resultJob.cancel()
+
+                if (delivered) {
                     _messageText.value = ""
                     _replyTarget.value = null
+                } else {
+                    liveStreamRepo?.removeChatMessage(aTagValue, event.id)
+                    _sendError.value = "Failed to send chat comment — no stream relay accepted it"
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                eventId?.let { liveStreamRepo?.removeChatMessage(aTagValue, it) }
+                _sendError.value = e.message?.takeIf { it.isNotBlank() } ?: "Signing or relay error"
             } finally {
                 _sending.value = false
             }
@@ -234,7 +342,6 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
         val emojiUrl = if (emoji.startsWith(":") && emoji.endsWith(":")) {
             resolvedEmojis[emoji.removeSurrounding(":")]
         } else null
-        // Optimistic local update
         repo.addReaction(aTagValue, messageId, signer.pubkeyHex, emoji)
         viewModelScope.launch(Dispatchers.Default) {
             try {
@@ -265,7 +372,14 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
             relayPool.sendToRelay(url, ClientMessage.close(reactSubId))
             relayPool.sendToRelay(url, ClientMessage.close(zapSubId))
         }
-        // Release auto-reconnect so ephemeral relays can be evicted naturally
         relayPool.releaseEphemeralRelays(chatRelays)
+    }
+
+    companion object {
+        private val READ_ONLY_INDEXERS = setOf(
+            "wss://indexer.coracle.social",
+            "wss://relay.nos.social",
+            "wss://purplepag.es"
+        )
     }
 }

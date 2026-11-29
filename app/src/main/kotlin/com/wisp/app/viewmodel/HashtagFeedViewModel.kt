@@ -8,7 +8,9 @@ import com.wisp.app.nostr.Filter
 import com.wisp.app.nostr.Nip10
 import com.wisp.app.nostr.Nip22
 import com.wisp.app.nostr.NostrEvent
+import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.OutboxRouter
+import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
 import com.wisp.app.relay.RelayScoreBoard
 import com.wisp.app.repo.EventRepository
@@ -17,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -96,9 +99,17 @@ class HashtagFeedViewModel(app: Application) : AndroidViewModel(app) {
 
         muteObserverJob?.cancel()
         if (muteRepo != null) {
-            muteObserverJob = muteRepo.blockedPubkeys
-                .onEach { blocked ->
-                    _notes.value = _notes.value.filter { it.pubkey !in blocked }
+            muteObserverJob = combine(
+                muteRepo.blockedPubkeys,
+                muteRepo.mutedWords,
+                muteRepo.mutedThreads
+            ) { _, _, _ -> }
+                .onEach {
+                    _notes.value = _notes.value.filterNot { ev ->
+                        muteRepo.isBlocked(ev.pubkey) ||
+                            muteRepo.isEventMuted(ev) ||
+                            muteRepo.isThreadMuted(Nip10.getRootId(ev) ?: Nip10.getReplyTarget(ev) ?: ev.id)
+                    }
                 }
                 .launchIn(viewModelScope)
         }
@@ -117,8 +128,19 @@ class HashtagFeedViewModel(app: Application) : AndroidViewModel(app) {
                     if (relayEvent.subscriptionId == currentNoteSub) {
                         val event = relayEvent.event
                         if (event.kind == 1 && event.id !in seenIds) {
+                            if (Nip10.isReply(event)) return@collect
+                            if (event.tags.count { it.size >= 2 && it[0] == "t" } > 5) return@collect
                             if (muteRepo?.isBlocked(event.pubkey) == true) return@collect
                             if (muteRepo?.isEventMuted(event) == true) return@collect
+                            val threadRoot = Nip10.getRootId(event) ?: Nip10.getReplyTarget(event) ?: event.id
+                            if (muteRepo?.isThreadMuted(threadRoot) == true) return@collect
+                            if (eventRepo.isWotFiltered(event.pubkey, event.kind)) return@collect
+                            val outOfWot = eventRepo.extendedNetworkRepo?.let {
+                                it.hasCachedNetwork() && !it.isInQualifiedNetwork(event.pubkey)
+                            } == true
+                            if (eventRepo.isFeedAuthorSpamFiltered(event, threshold = if (outOfWot) 0.5f else 0.7f)) {
+                                return@collect
+                            }
                             seenIds.add(event.id)
                             eventRepo.cacheEvent(event)
                             eventRepo.requestProfileIfMissing(event.pubkey)
@@ -142,15 +164,21 @@ class HashtagFeedViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            // Send REQs after collectors are active — use #t filter, not search query
+            // Send REQs after collectors are active — fan out #t query across user read relays + search relays
             val noteFilter = Filter(kinds = listOf(1), tTags = tags, limit = 100)
             val noteReq = ClientMessage.req(currentNoteSub, noteFilter)
             activeSubIds.add(currentNoteSub)
 
-            relayPool.sendToRelayOrEphemeral(SearchViewModel.DEFAULT_SEARCH_RELAY, noteReq)
+            val hashtagRelays = (relayPool.getReadRelayUrls() + RelayConfig.DEFAULT_SEARCH_RELAYS)
+                .distinct()
+                .take(6)
+            for (url in hashtagRelays) {
+                relayPool.sendToRelayOrEphemeral(url, noteReq)
+            }
 
             // Wait for EOSE or timeout, then subscribe engagement
-            withTimeoutOrNull(5_000) {
+            val eoseTimeout = if (HttpClientFactory.isTorActive()) 10_000L else 5_000L
+            withTimeoutOrNull(eoseTimeout) {
                 relayPool.eoseSignals.first { it == currentNoteSub }
             }
             _isLoading.value = false
@@ -182,13 +210,17 @@ class HashtagFeedViewModel(app: Application) : AndroidViewModel(app) {
             val safetyNet = relayScoreBoardRef?.getScoredRelays()?.take(5)?.map { it.url } ?: emptyList()
             router.subscribeEngagementByAuthors(engagePrefix, eventsByAuthor, activeSubIds, safetyNet)
         } else {
-            // Fallback: query search relay directly
+            // Fallback: query read + search relays directly
             val eventIds = notes.map { it.id }.distinct()
+            val fallbackRelays = (relayPool.getReadRelayUrls() + RelayConfig.DEFAULT_SEARCH_RELAYS).distinct().take(4)
             eventIds.chunked(50).forEachIndexed { index, batch ->
                 val subId = if (index == 0) engagePrefix else "$engagePrefix-$index"
                 activeSubIds.add(subId)
                 val filter = Filter(kinds = listOf(1, Nip22.KIND_COMMENT, 5, 6, 7, 1018, 9735), eTags = batch, limit = 500)
-                relayPool.sendToRelayOrEphemeral(SearchViewModel.DEFAULT_SEARCH_RELAY, ClientMessage.req(subId, filter))
+                val msg = ClientMessage.req(subId, filter)
+                for (url in fallbackRelays) {
+                    relayPool.sendToRelayOrEphemeral(url, msg)
+                }
             }
         }
     }

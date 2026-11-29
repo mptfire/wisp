@@ -4,13 +4,19 @@ import android.content.SharedPreferences
 import android.util.Log
 import android.util.LruCache
 import com.wisp.app.nostr.ClientMessage
+import com.wisp.app.nostr.Filter
 import com.wisp.app.repo.DiagnosticLogger
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.RelayMessage
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +31,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 data class RelayEvent(val event: NostrEvent, val relayUrl: String, val subscriptionId: String)
 data class BroadcastState(val accepted: Int, val sent: Int, val finished: Boolean, val rejected: Int)
+data class QueryRelaysResult(
+    val queriedCount: Int,
+    val eoseCount: Int,
+    val closedCount: Int,
+    val failedCount: Int,
+    val timedOutCount: Int
+)
 
 class RelayPool(private var prefs: SharedPreferences? = null) {
     /** Point AUTH storage at another account, clearing the old signer/trust first.
@@ -170,7 +183,7 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
 
     /** Subscription prefixes that bypass event deduplication. */
     private val dedupBypassPrefixes = java.util.concurrent.CopyOnWriteArrayList(
-        listOf("thread-", "user", "quote-", "editprofile", "notif", "dms", "search-", "hashtag-")
+        listOf("thread-", "user", "quote-", "editprofile", "notif", "dms", "search-", "hashtag-", "mention-", "live-")
     )
 
     private val authLock = Any()
@@ -256,6 +269,27 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
 
     private val _eoseSignals = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val eoseSignals: SharedFlow<String> = _eoseSignals
+
+    private val _eoseByRelay = MutableSharedFlow<Pair<String, String>>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    /** Emits (relayUrl, subscriptionId) on every EOSE frame. */
+    val eoseByRelay: SharedFlow<Pair<String, String>> = _eoseByRelay
+
+    private val _subscriptionClosed = MutableSharedFlow<Triple<String, String, String>>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    /** Emits (relayUrl, subscriptionId, reason) on every CLOSED frame. */
+    val subscriptionClosed: SharedFlow<Triple<String, String, String>> = _subscriptionClosed
+
+    private val _relayDisconnected = MutableSharedFlow<String>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    /** Emits relayUrl when a relay fails or disconnects. */
+    val relayDisconnected: SharedFlow<String> = _relayDisconnected
 
     /** Retraction stream for already-delivered invalid events. Verification now precedes delivery,
      * so rejected network payloads MUST NOT emit here: a forged ID could retract a valid event. */
@@ -508,6 +542,7 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
                         val elapsed = subStartTimes[msg.subscriptionId]?.let { System.currentTimeMillis() - it } ?: -1L
                         Log.d("SUBLOG", "EOSE sub=${msg.subscriptionId} relay=${relay.config.url}: $count events in ${elapsed}ms")
                         _eoseSignals.tryEmit(msg.subscriptionId)
+                        _eoseByRelay.tryEmit(relay.config.url to msg.subscriptionId)
                         unsupportedCounts.remove(relay.config.url) // Relay works, clear counter
                     }
                     is RelayMessage.Ok -> {
@@ -564,6 +599,7 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
                         if (appIsActive && isRateLimitMessage(msg.message)) {
                             healthTracker?.onRateLimitHit(relay.config.url)
                         }
+                        _subscriptionClosed.tryEmit(Triple(relay.config.url, msg.subscriptionId, msg.message))
                         if (msg.subscriptionId.startsWith("grp-")) {
                             scope.launch {
                                 groupRelayErrors.emit(Triple(relay.config.url, msg.subscriptionId, msg.message))
@@ -593,6 +629,7 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
                     if (!isLocal && appIsActive && !isReconnecting) healthTracker?.closeSession(relay.config.url)
                     clearRelayAuthSession(relay.config.url)
                     subscriptionTracker.untrackRelay(relay.config.url)
+                    _relayDisconnected.tryEmit(relay.config.url)
                 }
             }
         }
@@ -893,21 +930,27 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
     }
 
     /** Explicit publication attempt, without leaving an EVENT in the reconnect queue. */
-    suspend fun sendPublicationToRelay(url: String, event: NostrEvent): Boolean {
+    suspend fun sendPublicationToRelay(
+        url: String,
+        event: NostrEvent,
+        bypassCooldown: Boolean = false
+    ): Boolean {
         val target = RelayConfig.publicationUrl(url) ?: return false
         if (!RelayConfig.isValidUrl(target) || blockedUrls.any { RelayConfig.publicationUrl(it) == target }) return false
+        if (bypassCooldown) relayCooldowns.remove(target)
         fun existing() = relayIndex[target] ?: relayIndex.values.firstOrNull {
             RelayConfig.publicationUrl(it.config.url) == target
         }
         if (existing() == null) {
-            if (healthTracker?.isBad(target) == true) return false
-            if (System.currentTimeMillis() < (relayCooldowns[target] ?: 0L)) return false
+            if (!bypassCooldown && healthTracker?.isBad(target) == true) return false
+            if (!bypassCooldown && System.currentTimeMillis() < (relayCooldowns[target] ?: 0L)) return false
             connectEphemeralRelay(target)
         }
         val relay = existing() ?: return false
         relay.resetBackoff()
         relay.connect()
-        if (!relay.awaitConnected(5000)) return false
+        val connectTimeout = if (HttpClientFactory.isTorActive()) 10_000L else 5_000L
+        if (!relay.awaitConnected(connectTimeout)) return false
         if (ephemeralRelays.containsKey(relay.config.url)) ephemeralLastUsed[relay.config.url] = System.currentTimeMillis()
         return relay.send(ClientMessage.event(event), queueIfDisconnected = false)
     }
@@ -940,17 +983,17 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
                     subscriptionTracker.track(url, subId)
                     trackSubscription(url, subId, message)
                 }
-                existing.send(message)
+                existing.send(message, queueIfDisconnected = (subId == null || !existing.isConnected))
                 return true
             }
         }
 
         // Cap ephemeral relays to prevent connection explosion.
-        // Evict the least-recently-used ephemeral relay to make room — user-initiated
-        // connections (relay feed, thread views) shouldn't fail because stale outbox
-        // routing connections filled the pool.
+        // Evict the least-recently-used non-autoReconnect ephemeral relay to make room.
         if (!ephemeralRelays.containsKey(url) && ephemeralRelays.size >= MAX_EPHEMERAL) {
-            val lruEntry = ephemeralLastUsed.minByOrNull { it.value }
+            val lruEntry = ephemeralLastUsed
+                .filter { (candidateUrl, _) -> ephemeralRelays[candidateUrl]?.autoReconnect != true }
+                .minByOrNull { it.value }
             if (lruEntry != null) {
                 val evictUrl = lruEntry.key
                 Log.d("RLC", "[Pool] ephemeral cap reached — evicting LRU ephemeral $evictUrl")
@@ -983,6 +1026,12 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
         if (!isNew && autoReconnect && !ephemeral.autoReconnect) {
             ephemeral.autoReconnect = true
         }
+        // Re-open if a server clean-close (code 1000) left an existing ephemeral disconnected
+        if (!isNew && !ephemeral.isConnected) {
+            ephemeral.reconnectEnabled = true
+            ephemeral.resetBackoff()
+            ephemeral.connect()
+        }
         val subId = extractSubId(message)
         if (subId != null) {
             if (!subscriptionTracker.hasCapacity(url, subId)) return false
@@ -991,8 +1040,11 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
             logSubStart(subId, message)
         }
         ephemeralLastUsed[url] = System.currentTimeMillis()
-        val sent = ephemeral.send(message)
-        return sent || isNew
+        // When subId != null, trackSubscription() already holds the REQ for resyncSubscriptions()
+        // on onOpen — don't also queue it in pendingMessages, which caused duplicate REQs on connect.
+        val queueIfDisconnected = (subId == null)
+        val sent = ephemeral.send(message, queueIfDisconnected = queueIfDisconnected)
+        return sent || isNew || !ephemeral.isConnected
     }
 
     private fun cooldownForFailure(httpCode: Int?): Long {
@@ -1019,10 +1071,9 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
                             healthTracker?.onServerError(relay.config.url, failure.httpCode)
                     }
                 }
-                // Only apply cooldowns to ephemeral relays.
-                // Persistent/DM relays just use the default 3s retry in Relay.reconnect()
-                // with no additional cooldown — avoids cascading delays on app resume.
-                if (isEphemeral) {
+                // Only apply cooldowns to non-autoReconnect ephemeral relays.
+                // Persistent/DM/pinned-live relays use Relay.reconnect() without removal.
+                if (isEphemeral && !relay.autoReconnect) {
                     val cooldownMs = cooldownForFailure(failure.httpCode)
                     val until = System.currentTimeMillis() + cooldownMs
                     relay.cooldownUntil = until
@@ -1033,7 +1084,7 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
                     clearRelayAuthSession(relay.config.url)
                     Log.d("RelayPool", "Cooldown ${cooldownMs / 1000}s for ephemeral ${relay.config.url} (http=${failure.httpCode})")
                 } else {
-                    Log.d("RelayPool", "Failure on persistent relay ${relay.config.url} (http=${failure.httpCode}), will retry in 3s")
+                    Log.d("RelayPool", "Failure on relay ${relay.config.url} (http=${failure.httpCode}), will retry in 3s")
                 }
             }
         }
@@ -1120,7 +1171,7 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
         relayCooldowns.clear()
         // Only keep long-lived subscriptions that won't be re-established by onReconnected.
         // Feed, engagement, loadmore, etc. are transient and will be resent fresh.
-        val keepPrefixes = listOf("dms", "notif", "grp-")
+        val keepPrefixes = listOf("dms", "notif", "grp-", "live-chat-", "live-react-", "live-zap-")
         for (relayMap in activeSubscriptions.values) {
             relayMap.keys.retainAll { subId -> keepPrefixes.any { subId.startsWith(it) } }
         }
@@ -1147,11 +1198,24 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
             relay.connect()
             relay.reconnectEnabled = true
         }
-        // Evict ALL ephemeral relays — they'll be recreated on demand.
-        // Even "connected" ephemerals may be stale and have autoReconnect=false.
+        // Evict one-shot ephemeral relays, but keep autoReconnect=true ephemerals (active live streams)
+        val toEvict = mutableListOf<String>()
         for ((url, relay) in ephemeralRelays) {
+            if (relay.autoReconnect) {
+                relay.resetBackoff()
+                relay.disconnect()
+                subscriptionTracker.untrackRelay(url)
+                relay.connect()
+                relay.reconnectEnabled = true
+            } else {
+                toEvict.add(url)
+            }
+        }
+        for (url in toEvict) {
+            val relay = ephemeralRelays.remove(url) ?: continue
             relay.reconnectEnabled = false  // Suppress onFailure errors from disconnect()
             relay.disconnect()
+            ephemeralLastUsed.remove(url)
             if (localRelay?.config?.url != url) {
                 relayIndex.remove(url)
                 cancelRelayJobs(url)
@@ -1160,8 +1224,6 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
                 authenticatedRelays.remove(url)
             }
         }
-        ephemeralRelays.clear()
-        ephemeralLastUsed.clear()
         if (localRelayConfig?.enabled == true && localRelay?.isConnected != true) {
             resumeLocalRelay()
         }
@@ -1283,7 +1345,9 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
 
     fun cleanupEphemeralRelays() {
         val now = System.currentTimeMillis()
-        val stale = ephemeralLastUsed.filter { now - it.value > 5 * 60 * 1000 }.keys
+        val stale = ephemeralLastUsed.filter { (url, ts) ->
+            now - ts > 5 * 60 * 1000 && ephemeralRelays[url]?.autoReconnect != true
+        }.keys
         for (url in stale) {
             ephemeralRelays.remove(url)?.disconnect()
             ephemeralLastUsed.remove(url)
@@ -1298,6 +1362,184 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
         for (url in expiredCooldowns) {
             relayCooldowns.remove(url)
         }
+    }
+
+    /** Close [subscriptionId] only on specific [urls] (used by bounded one-shot queries). */
+    fun closeOnRelays(urls: Collection<String>, subscriptionId: String) {
+        subscriptionTracker.untrackAll(subscriptionId)
+        subEventCounts.remove(subscriptionId)
+        subStartTimes.remove(subscriptionId)
+        val msg = ClientMessage.close(subscriptionId)
+        for (url in urls) {
+            activeSubscriptions[url]?.remove(subscriptionId)
+            relayIndex[url]?.send(msg, queueIfDisconnected = false)
+        }
+    }
+
+    /**
+     * Bounded one-shot query across [urls]:
+     * - Attaches event/EOSE/CLOSED/disconnect collectors with UNDISPATCHED before sending
+     * - Awaits WebSocket connection per relay concurrently before sending REQ (no duplicate REQs)
+     * - Completes each relay cleanly on EOSE, CLOSED, disconnect, or connect timeout
+     * - Always sends CLOSE on queried relays in finally
+     */
+    suspend fun queryRelays(
+        urls: List<String>,
+        subId: String,
+        filters: List<Filter>,
+        timeoutMs: Long,
+        bypassCooldown: Boolean = true,
+        onEvent: suspend (RelayEvent) -> Unit
+    ): QueryRelaysResult {
+        if (filters.isEmpty()) return QueryRelaysResult(0, 0, 0, 0, 0)
+        val targets = urls.asSequence()
+            .mapNotNull { raw ->
+                val trimmed = raw.trim()
+                when {
+                    RelayConfig.isValidUrl(trimmed) -> RelayConfig.publicationUrl(trimmed) ?: trimmed
+                    RelayConfig.isLocalRelayUrl(trimmed) -> trimmed
+                    else -> null
+                }
+            }
+            .filter { it !in blockedUrls }
+            .distinct()
+            .toList()
+        if (targets.isEmpty()) return QueryRelaysResult(0, 0, 0, 0, 0)
+
+        val targetSet = targets.toSet()
+        val reqMsg = ClientMessage.req(subId, filters)
+        val sentRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val eoseRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val closedRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val failedRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val doneRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val allDone = CompletableDeferred<Unit>()
+
+        fun markDone(url: String, bucket: MutableSet<String>) {
+            if (url !in targetSet) return
+            if (doneRelays.add(url)) {
+                bucket.add(url)
+                if (doneRelays.size >= targets.size) {
+                    allDone.complete(Unit)
+                }
+            }
+        }
+
+        val eventJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            relayEvents.collect { re ->
+                if (re.subscriptionId == subId && re.relayUrl in targetSet) {
+                    onEvent(re)
+                }
+            }
+        }
+        val eoseJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            eoseByRelay.collect { (url, sid) ->
+                if (sid == subId && url in targetSet) {
+                    markDone(url, eoseRelays)
+                }
+            }
+        }
+        val closedJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            subscriptionClosed.collect { (url, sid, _) ->
+                if (sid == subId && url in targetSet) {
+                    markDone(url, closedRelays)
+                }
+            }
+        }
+        val discJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            relayDisconnected.collect { url ->
+                if (url in targetSet && url in sentRelays) {
+                    markDone(url, failedRelays)
+                }
+            }
+        }
+
+        val connectTimeout = minOf(timeoutMs, if (HttpClientFactory.isTorActive()) 10_000L else 4_500L)
+        try {
+            val sendJobs = targets.map { url ->
+                scope.async {
+                    if (bypassCooldown) relayCooldowns.remove(url)
+                    val relay = ensureQueryableRelay(url)
+                    if (relay == null) {
+                        markDone(url, failedRelays)
+                        return@async
+                    }
+                    relay.resetBackoff()
+                    if (!relay.isConnected) {
+                        relay.connect()
+                        if (!relay.awaitConnected(connectTimeout)) {
+                            markDone(url, failedRelays)
+                            return@async
+                        }
+                    }
+                    if (!subscriptionTracker.hasCapacity(url, subId)) {
+                        markDone(url, failedRelays)
+                        return@async
+                    }
+                    subscriptionTracker.track(url, subId)
+                    if (ephemeralRelays.containsKey(url)) {
+                        ephemeralLastUsed[url] = System.currentTimeMillis()
+                    }
+                    sentRelays.add(url)
+                    subStartTimes.putIfAbsent(subId, System.currentTimeMillis())
+                    if (!relay.send(reqMsg, queueIfDisconnected = false)) {
+                        markDone(url, failedRelays)
+                    }
+                }
+            }
+            withTimeoutOrNull(timeoutMs) {
+                sendJobs.awaitAll()
+                allDone.await()
+            }
+        } finally {
+            eventJob.cancel()
+            eoseJob.cancel()
+            closedJob.cancel()
+            discJob.cancel()
+            closeOnRelays(targets, subId)
+        }
+
+        val timedOut = (targets.size - doneRelays.size).coerceAtLeast(0)
+        return QueryRelaysResult(
+            queriedCount = targets.size,
+            eoseCount = eoseRelays.size,
+            closedCount = closedRelays.size,
+            failedCount = failedRelays.size,
+            timedOutCount = timedOut
+        )
+    }
+
+    private fun ensureQueryableRelay(url: String): Relay? {
+        relayIndex[url]?.let { return it }
+        if (url in blockedUrls) return null
+        if (!RelayConfig.isValidUrl(url) && !RelayConfig.isLocalRelayUrl(url)) return null
+        if (ephemeralRelays.size >= MAX_EPHEMERAL) {
+            val lruEntry = ephemeralLastUsed
+                .filter { (candidateUrl, _) -> ephemeralRelays[candidateUrl]?.autoReconnect != true }
+                .minByOrNull { it.value }
+            if (lruEntry != null) {
+                val evictUrl = lruEntry.key
+                ephemeralRelays.remove(evictUrl)?.disconnect()
+                ephemeralLastUsed.remove(evictUrl)
+                relayIndex.remove(evictUrl)
+                cancelRelayJobs(evictUrl)
+                activeSubscriptions.remove(evictUrl)
+                subscriptionTracker.untrackRelay(evictUrl)
+                updateConnectedCount()
+            } else {
+                return null
+            }
+        }
+        val relay = ephemeralRelays.computeIfAbsent(url) {
+            val created = Relay(RelayConfig(url, read = true, write = false), clientProviderFor(url), scope)
+            created.autoReconnect = false
+            wireByteTracking(created)
+            relayIndex[url] = created
+            collectMessages(created)
+            created
+        }
+        ephemeralLastUsed[url] = System.currentTimeMillis()
+        return relay
     }
 
     /**

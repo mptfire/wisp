@@ -227,6 +227,14 @@ class Nip46Signer(
         return sendRpc("nip44_decrypt", listOf(peerPubkeyHex.lowercase(), ciphertext))
     }
 
+    override suspend fun nip04Decrypt(ciphertext: String, peerPubkeyHex: String): String? {
+        return try {
+            sendRpc("nip04_decrypt", listOf(peerPubkeyHex.lowercase(), ciphertext))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun ping(timeoutMs: Long = 10_000L): Boolean {
         return try {
             val res = sendRpc("ping", emptyList(), timeoutMs = timeoutMs)

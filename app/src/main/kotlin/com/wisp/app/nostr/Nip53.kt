@@ -1,8 +1,17 @@
 package com.wisp.app.nostr
 
+import com.wisp.app.relay.RelayConfig
+
 object Nip53 {
     const val KIND_LIVE_ACTIVITY = 30311
     const val KIND_LIVE_CHAT_MESSAGE = 1311
+
+    val LIVE_DISCOVERY_RELAYS = listOf(
+        "wss://relay.snort.social",
+        "wss://relay.primal.net",
+        "wss://relay.damus.io",
+        "wss://nos.lol"
+    )
 
     data class LiveActivity(
         val dTag: String,
@@ -33,9 +42,18 @@ object Nip53 {
             it.second.equals("Host", ignoreCase = true)
         }?.first
         val relayHints = event.tags
-            .filter { it.size >= 2 && (it[0] == "relay" || it[0] == "r") && it[1].startsWith("wss://") }
-            .map { it[1] }
+            .asSequence()
+            .filter { it.size >= 2 && (it[0] == "relays" || it[0] == "relay" || it[0] == "r") }
+            .flatMap { tag ->
+                if (tag[0] == "relays") tag.drop(1).asSequence()
+                else sequenceOf(tag[1])
+            }
+            .mapNotNull { raw ->
+                val canonical = RelayConfig.publicationUrl(raw.trim()) ?: return@mapNotNull null
+                if (RelayConfig.isValidUrl(canonical)) canonical else null
+            }
             .distinct()
+            .toList()
         return LiveActivity(
             dTag = dTag,
             hostPubkey = event.pubkey,
@@ -52,7 +70,7 @@ object Nip53 {
     }
 
     fun aTagValue(hostPubkey: String, dTag: String): String =
-        "$KIND_LIVE_ACTIVITY:$hostPubkey:$dTag"
+        "$KIND_LIVE_ACTIVITY:${hostPubkey.lowercase()}:$dTag"
 
     fun getChatActivityRef(event: NostrEvent): String? {
         if (event.kind != KIND_LIVE_CHAT_MESSAGE) return null
@@ -69,8 +87,8 @@ object Nip53 {
         replyToId: String? = null
     ): NostrEvent {
         val tags = mutableListOf(
-            listOf("a", aTagValue(hostPubkey, dTag), relayHint),
-            listOf("p", hostPubkey)
+            listOf("a", aTagValue(hostPubkey, dTag), relayHint, "root"),
+            listOf("p", hostPubkey.lowercase())
         )
         if (replyToId != null) {
             tags.add(listOf("e", replyToId, "", "reply"))
