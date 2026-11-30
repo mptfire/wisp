@@ -64,7 +64,8 @@ class ExtendedNetworkRepository(
     private val subManager: SubscriptionManager,
     private val relayScoreBoard: RelayScoreBoard,
     private var pubkeyHex: String?,
-    private val socialGraphDb: SocialGraphDb
+    private val socialGraphDb: SocialGraphDb,
+    private val safetyPrefs: SafetyPreferences? = null
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -76,13 +77,14 @@ class ExtendedNetworkRepository(
 
     // Temporary storage for kind 3 events received during discovery
     private val pendingFollowLists = java.util.concurrent.ConcurrentHashMap<String, NostrEvent>()
+    private val qualifiedVouchCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var discoveryTotal = 0
     @Volatile private var discoveryInProgress = false
 
 
     companion object {
         private const val TAG = "ExtendedNetworkRepo"
-        private const val THRESHOLD = 10
+        private const val DEFAULT_THRESHOLD = SafetyPreferences.DEFAULT_MIN_VOUCHES
         private const val FOLLOW_LIST_TIMEOUT_MS = 5_000L
         private const val RELAY_LIST_CHUNK_SIZE = 500
         private const val RELAY_LIST_TIMEOUT_MS = 8_000L
@@ -288,15 +290,15 @@ class ExtendedNetworkRepository(
             Log.d(TAG, "Social graph: inserted $totalDbRows followedBy rows, ${secondDegreeCount.size} unique 2nd-degree follows")
 
             // Step 3: Filter to qualified (threshold) and exclude muted
-            val qualified = withContext(Dispatchers.Default) {
+            val minVouches = safetyPrefs?.wotMinVouches?.value ?: DEFAULT_THRESHOLD
+            val qualifiedEntries = withContext(Dispatchers.Default) {
                 secondDegreeCount
-                    .filter { it.value >= THRESHOLD }
-                    .filter { !muteRepo.isBlocked(it.key) }
-                    .keys
+                    .filter { it.value >= minVouches && !muteRepo.isBlocked(it.key) }
             }
+            val qualified = qualifiedEntries.keys
 
             _discoveryState.value = DiscoveryState.Filtering(qualified.size)
-            Log.d(TAG, "Qualified ${qualified.size} pubkeys (threshold >= $THRESHOLD)")
+            Log.d(TAG, "Qualified ${qualified.size} pubkeys (threshold >= $minVouches)")
 
             if (qualified.isEmpty()) {
                 val stats = NetworkStats(
@@ -400,7 +402,9 @@ class ExtendedNetworkRepository(
             )
 
             _cachedNetwork.value = cache
-            saveToPrefs(cache)
+            qualifiedVouchCounts.clear()
+            qualifiedVouchCounts.putAll(qualifiedEntries)
+            saveCache(cache, qualifiedEntries)
             pendingFollowLists.clear()
 
             Log.d(TAG, "Discovery complete: ${stats.qualifiedCount} qualified, ${stats.relaysCovered} relays")
@@ -525,10 +529,37 @@ class ExtendedNetworkRepository(
         return pubkey in cache.firstDegreePubkeys || pubkey in cache.qualifiedPubkeys
     }
 
+    fun getVouchCount(pubkey: String): Int {
+        qualifiedVouchCounts[pubkey]?.let { return it }
+        val cache = _cachedNetwork.value ?: return 0
+        return if (pubkey in cache.qualifiedPubkeys) 1 else 0
+    }
+
+    fun recomputeForMinVouches(minVouches: Int): ExtendedNetworkCache? {
+        val existing = _cachedNetwork.value ?: return null
+        val exclude = existing.firstDegreePubkeys + listOfNotNull(pubkeyHex)
+        val recomputed = socialGraphDb.recomputeQualifiedByVouches(minVouches, exclude)
+            .filterKeys { !muteRepo.isBlocked(it) }
+        val updated = if (recomputed.isNotEmpty() || socialGraphDb.hasAnyEdges()) {
+            existing.copy(
+                qualifiedPubkeys = recomputed.keys,
+                stats = existing.stats.copy(qualifiedCount = recomputed.size)
+            )
+        } else {
+            return existing
+        }
+        qualifiedVouchCounts.clear()
+        qualifiedVouchCounts.putAll(recomputed)
+        _cachedNetwork.value = updated
+        saveCache(updated, recomputed)
+        return updated
+    }
+
     fun clear() {
         _cachedNetwork.value = null
         _discoveryState.value = DiscoveryState.Idle
         pendingFollowLists.clear()
+        qualifiedVouchCounts.clear()
         discoveryTotal = 0
     }
 
@@ -540,20 +571,28 @@ class ExtendedNetworkRepository(
         loadFromPrefs()
     }
 
-    private fun saveToPrefs(cache: ExtendedNetworkCache) {
-        try {
-            val data = json.encodeToString(cache)
-            prefs.edit().putString("cache", data).apply()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to save cache", e)
+    private fun saveCache(cache: ExtendedNetworkCache, vouchCounts: Map<String, Int>) {
+        socialGraphDb.saveWotCache(cache, vouchCounts)
+        if (prefs.contains("cache")) {
+            prefs.edit().remove("cache").apply()
         }
     }
 
     private fun loadFromPrefs() {
         try {
+            socialGraphDb.loadWotCache()?.let { (cache, vouches) ->
+                _cachedNetwork.value = cache
+                qualifiedVouchCounts.clear()
+                qualifiedVouchCounts.putAll(vouches)
+                return
+            }
             val data = prefs.getString("cache", null) ?: return
             val cache = json.decodeFromString<ExtendedNetworkCache>(data)
             _cachedNetwork.value = cache
+            val fallbackVouches = cache.qualifiedPubkeys.associateWith { 1 }
+            qualifiedVouchCounts.clear()
+            qualifiedVouchCounts.putAll(fallbackVouches)
+            saveCache(cache, fallbackVouches)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load cache", e)
         }

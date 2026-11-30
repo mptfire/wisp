@@ -1,13 +1,29 @@
 HSPLcom/wisp/app/MainActivity;->**(**)**
 HSPLcom/wisp/app/MainActivityKt;->**(**)**
+HSPLcom/wisp/app/WispApp;->**(**)**
+HSPLcom/wisp/app/NavigationKt;->**(**)**
 
 HSPLcom/wisp/app/viewmodel/**;->**(**)**
 HSPLcom/wisp/app/repo/**;->**(**)**
 HSPLcom/wisp/app/relay/**;->**(**)**
 HSPLcom/wisp/app/nostr/**;->**(**)**
+HSPLcom/wisp/app/ml/**;->**(**)**
 
-HSPLcom/wisp/app/ui/screen/FeedScreenKt;->**(**)**
-HSPLcom/wisp/app/ui/screen/AuthScreenKt;->**(**)**
-HSPLcom/wisp/app/ui/screen/LoadingScreenKt;->**(**)**
+HSPLcom/wisp/app/ui/screen/**;->**(**)**
 HSPLcom/wisp/app/ui/component/**;->**(**)**
 HSPLcom/wisp/app/ui/navigation/**;->**(**)**
+
+# Compose Runtime, UI, Foundation & LazyList hot paths
+HSPLandroidx/compose/runtime/**;->**(**)**
+HSPLandroidx/compose/ui/**;->**(**)**
+HSPLandroidx/compose/foundation/lazy/**;->**(**)**
+HSPLandroidx/compose/foundation/text/**;->**(**)**
+HSPLandroidx/compose/foundation/layout/**;->**(**)**
+HSPLandroidx/compose/material3/**;->**(**)**
+HSPLandroidx/navigation/compose/**;->**(**)**
+
+# Coil image loading & OkHttp / Media3 hot paths
+HSPLcoil3/**;->**(**)**
+HSPLokhttp3/**;->**(**)**
+HSPLandroidx/media3/exoplayer/**;->**(**)**
+HSPLandroidx/media3/ui/**;->**(**)**

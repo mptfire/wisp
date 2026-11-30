@@ -280,11 +280,11 @@ class FeedViewModel @JvmOverloads constructor(
             onGroupReconnect?.invoke()
         }
     )
+    val safetyPrefs = SafetyPreferences(app, pubkeyHex)
     val socialGraphDb = SocialGraphDb(app, pubkeyHex)
     val extendedNetworkRepo = ExtendedNetworkRepository(
-        app, contactRepo, muteRepo, relayListRepo, relayPool, subManager, relayScoreBoard, pubkeyHex, socialGraphDb
+        app, contactRepo, muteRepo, relayListRepo, relayPool, subManager, relayScoreBoard, pubkeyHex, socialGraphDb, safetyPrefs
     )
-    val safetyPrefs = SafetyPreferences(app, pubkeyHex)
     val spamAuthorCache = com.wisp.app.repo.SpamAuthorCache()
     @Volatile
     var nspamClassifier: com.wisp.app.ml.NSpamClassifier? = null
@@ -315,6 +315,11 @@ class FeedViewModel @JvmOverloads constructor(
             extendedNetworkRepo.cachedNetwork.collect {
                 notifRepo.refilterWot()
                 eventRepo.refilterSafety()
+            }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            safetyPrefs.wotMinVouches.collect { minVouches ->
+                extendedNetworkRepo.recomputeForMinVouches(minVouches)
             }
         }
         viewModelScope.launch(Dispatchers.Default) {
@@ -410,40 +415,21 @@ class FeedViewModel @JvmOverloads constructor(
         getSigner = { signer }
     )
 
-    // -- Global online count from nostrarchives live-metrics --
+    // -- Global online count (dead nostrarchives live-metrics socket removed) --
     private val _globalOnlineCount = MutableStateFlow<Int?>(null)
     val globalOnlineCount: StateFlow<Int?> = _globalOnlineCount
     private var liveMetricsSocket: okhttp3.WebSocket? = null
 
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            connectLiveMetrics()
-        }
-    }
-
-    private fun connectLiveMetrics() {
-        val client = liveMetricsClient
-        val req = okhttp3.Request.Builder()
-            .url("wss://api.nostrarchives.com/v1/ws/live-metrics")
-            .build()
-        liveMetricsSocket = client.newWebSocket(req, object : okhttp3.WebSocketListener() {
-            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
-                try {
-                    val obj = kotlinx.serialization.json.Json.parseToJsonElement(text)
-                        as? kotlinx.serialization.json.JsonObject ?: return
-                    val online = obj["online"]?.jsonPrimitive?.intOrNull ?: return
-                    _globalOnlineCount.value = online
-                } catch (_: Exception) {}
-            }
-        })
-    }
-
     // -- Exposed state --
     val feed: StateFlow<List<NostrEvent>> = combine(
-        feedSub.feedType, eventRepo.feed, eventRepo.relayFeed, accountSwitching
-    ) { type, main, relay, switching ->
-        if (switching) emptyList()
-        else if (type == FeedType.RELAY || type == FeedType.TRENDING) relay else main
+        feedSub.feedType, eventRepo.feed, eventRepo.relayFeed, accountSwitching, safetyPrefs.forYouSources
+    ) { type, main, relay, switching, enabledSources ->
+        when {
+            switching -> emptyList()
+            type == FeedType.RELAY || type == FeedType.TRENDING -> relay
+            type == FeedType.FOR_YOU -> eventRepo.filterForYouBySources(main, enabledSources, getUserPubkey())
+            else -> main
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val liveNowStreams: StateFlow<List<com.wisp.app.repo.LiveStream>> = liveStreamRepo.liveStreams

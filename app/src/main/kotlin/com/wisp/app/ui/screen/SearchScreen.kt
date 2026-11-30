@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenuItem
@@ -147,8 +148,12 @@ fun SearchScreen(
     val notes by viewModel.notes.collectAsState()
     val isSearching by viewModel.isSearching.collectAsState()
     val searchStatus by viewModel.searchStatus.collectAsState()
-    val wotOnly by viewModel.wotOnly.collectAsState()
+    val widerSearch by viewModel.widerSearch.collectAsState()
     val useWotSearch by viewModel.useWotSearch.collectAsState()
+    val cachedWot by remember(eventRepo.extendedNetworkRepo) {
+        eventRepo.extendedNetworkRepo?.cachedNetwork ?: MutableStateFlow(null)
+    }.collectAsState()
+    val hasCachedWot = cachedWot != null
     val selectedRelayOption by viewModel.selectedRelayOption.collectAsState()
     val selectedRelayUrl by viewModel.selectedRelayUrl.collectAsState()
     val searchRelays by viewModel.searchRelays.collectAsState()
@@ -157,7 +162,7 @@ fun SearchScreen(
     val isAuthorSearching by viewModel.isAuthorSearching.collectAsState()
     val directMatch by viewModel.directMatch.collectAsState()
     val searchedQuery by viewModel.searchedQuery.collectAsState()
-    val filtersActive = selectedRelayOption != RelayOption.DEFAULT || authorFilter != null || wotOnly
+    val filtersActive = selectedRelayOption != RelayOption.DEFAULT || authorFilter != null || widerSearch
 
     val profileVersion by eventRepo.profileVersion.collectAsState()
     val reactionVersion by eventRepo.reactionVersion.collectAsState()
@@ -300,26 +305,56 @@ fun SearchScreen(
                         }
                     }
 
-                    // Quick filter row: WoT-only chip + always-visible active Author chip
-                    if (userPubkey != null || authorFilter != null || wotOnly) {
+                    // Quick filter row: Wider search checkbox (when WoT cache active) + active Author chip
+                    if (hasCachedWot || authorFilter != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (userPubkey != null) {
-                                FilterChip(
-                                    selected = wotOnly,
-                                    onClick = { viewModel.toggleWotOnly() },
-                                    label = { Text(stringResource(R.string.search_wot_only)) },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Shield,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                            if (hasCachedWot) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clickable { viewModel.toggleWiderSearch() }
+                                        .padding(end = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = widerSearch,
+                                        onCheckedChange = { viewModel.setWiderSearch(it) },
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.search_wider_checkbox),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                if (!widerSearch) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Shield,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = stringResource(R.string.search_status_wot_active),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
-                                )
+                                }
                             }
                             authorFilter?.let { author ->
                                 InputChip(

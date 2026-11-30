@@ -686,8 +686,9 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             _sortedNotes.value = emptyList()
             _sortedNotesLoading.value = false
         } else {
-            val url = "wss://feeds.nostrarchives.com/profiles/root/${mode.relaySlug()}"
-            subscribeProfileRelayFeed(url, isReplies = false)
+            val repo = eventRepoRef
+            _sortedNotes.value = sortLocalNotesByMetric(_rootNotes.value, mode, repo)
+            _sortedNotesLoading.value = false
         }
     }
 
@@ -699,64 +700,32 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             _sortedReplies.value = emptyList()
             _sortedRepliesLoading.value = false
         } else {
-            val url = "wss://feeds.nostrarchives.com/profiles/replies/${mode.relaySlug()}"
-            subscribeProfileRelayFeed(url, isReplies = true)
+            val repo = eventRepoRef
+            _sortedReplies.value = sortLocalNotesByMetric(_replies.value, mode, repo)
+            _sortedRepliesLoading.value = false
+        }
+    }
+
+    private fun sortLocalNotesByMetric(
+        items: List<NostrEvent>,
+        mode: ProfileSortMode,
+        repo: EventRepository?
+    ): List<NostrEvent> {
+        if (repo == null) return items
+        return items.sortedByDescending { ev ->
+            when (mode) {
+                ProfileSortMode.ZAPS -> repo.getZapSats(ev.id)
+                ProfileSortMode.LIKES -> repo.getReactionCount(ev.id).toLong()
+                ProfileSortMode.REPOSTS -> repo.getRepostCount(ev.id).toLong()
+                ProfileSortMode.REPLIES -> repo.getReplyCount(ev.id).toLong()
+                ProfileSortMode.RECENCY -> ev.created_at
+            }
         }
     }
 
     fun loadFollowers() {
-        val pool = relayPoolRef ?: return
-        if (_followersLoading.value && _followers.value.isNotEmpty()) return
-
         profileFollowersJob?.cancel()
-        _followers.value = emptyList()
-        _followersLoading.value = true
-
-        val pubkey = targetPubkey
-        profileFollowersGen++
-        val gen = profileFollowersGen
-        val subId = "profile-followers-$gen"
-
-        profileFollowersJob = viewModelScope.launch {
-            val filter = Filter(kinds = listOf(0), authors = listOf(pubkey), limit = 500)
-            var connected = false
-            val url = "wss://feeds.nostrarchives.com/profiles/followers"
-            for (attempt in 0..2) {
-                if (profileFollowersGen != gen) { _followersLoading.value = false; return@launch }
-                if (attempt > 0) { pool.disconnectRelay(url); delay(1500L) }
-                pool.sendToRelayOrEphemeral(url, ClientMessage.req(subId, filter), skipBadCheck = true)
-                val deadline = System.currentTimeMillis() + 5_000
-                while (System.currentTimeMillis() < deadline) {
-                    if (profileFollowersGen != gen) { _followersLoading.value = false; return@launch }
-                    if (pool.isRelayConnected(url)) { connected = true; break }
-                    delay(200)
-                }
-                if (connected) break
-            }
-            if (!connected) { _followersLoading.value = false; return@launch }
-
-            val seenPubkeys = mutableSetOf<String>()
-            val collectJob = launch {
-                pool.relayEvents.collect { (event, _, subscriptionId) ->
-                    if (subscriptionId != subId) return@collect
-                    if (profileFollowersGen != gen) return@collect
-                    if (event.kind == 0 && seenPubkeys.add(event.pubkey)) {
-                        eventRepoRef?.cacheEvent(event)
-                        val profileData = ProfileData.fromEvent(event) ?: return@collect
-                        val current = _followers.value.toMutableList()
-                        current.add(profileData)
-                        _followers.value = current
-                    }
-                }
-            }
-
-            val sm = subManagerRef
-            if (sm != null) sm.awaitEoseCount(subId, 1)
-            else withTimeoutOrNull(15_000) { pool.eoseSignals.first { it == subId } }
-            collectJob.cancel()
-            pool.closeOnAllRelays(subId)
-            _followersLoading.value = false
-        }
+        _followersLoading.value = false
     }
 
     private fun subscribeProfileRelayFeed(url: String, isReplies: Boolean) {

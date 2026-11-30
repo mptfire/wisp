@@ -1,3 +1,22 @@
+## Fire Wisp 1.3.6 (versionCode 97)
+
+- **Crash Reporting & Predictive-Back Stability**:
+  - Retargeted `CrashHandler` reports to Fire Wisp (`npub1zsyt45zfh2u28zuhvp66lljp8s6jrwlw7ckvfn34255e7jt37t9qx0xwsm`), added NIP-17 DM relay lookup (`kind 10050`) with Fire Wisp fallback relays, and enabled ephemeral sender keys so crash DMs work cleanly for Amber / NIP-46 / logged-out sessions.
+  - Upgraded `navigation-compose` to `2.8.9` to resolve the predictive-back `IllegalStateException` (`Cannot transition entry that is not in the back stack`).
+- **Search Spam & Web of Trust Filtering**:
+  - Defaulted Search WoT filtering ON when a cached Web of Trust network exists, with a 1-tap **"Wider search (outside WoT)"** checkbox to widen results outside WoT.
+  - Applied NSpam classifier scoring, `>5`-hashtag bot detection, a 2-note per-stranger burst cap, and cached-spam author filtering across Search results and author autocomplete while preserving follow, safelist, `from:`, and direct-entity paste exemptions.
+- **UI & Scrolling Performance Overhaul**:
+  - Replaced the 700ms default navigation crossfade with snappy transitions and preserved bottom-bar tab state (`saveState`/`restoreState`).
+  - Removed main-thread blocking LNURL waits during zap receipt ingestion, moved poll vote collection off Main, made addressable event lookup O(1), added an LRU cache in front of rich-text parsing, dropped nested feed `SelectionContainer`s, and gated inline `ExoPlayer` creation on scroll settle.
+  - Fixed FeedItem frame-2 double compositions, split LazyColumn `contentType` by note kind, tuned Coil RAM cache / avatar crossfade behavior, added `@Immutable` models and expanded ART Baseline Profile rules, and migrated WoT persistence into SQLite with lazy non-Feed ViewModels.
+- **Modular For You, Configurable WoT & Dead Endpoint Cleanup**:
+  - Added 5 live-toggleable `For You` source pills (`Follows`, `Reposts`, `Hashtags`, `Trending`, `WoT-Zapped`), NIP-51 `kind 10015` interest integration, and source-bucket tracking.
+  - Added configurable WoT vouch threshold (`1 / 2 / 3 / 5`, default `3`), subtle `WotBadge` indicators on non-followed WoT posts, and `WoT first` / `Chronological` reply sorting in Threads.
+  - Removed dead `api.nostrarchives.com` live-metrics polling and guarded legacy `nostrarchives.com` scheduler/topic endpoints with clean local fallbacks.
+
+---
+
 ## Fire Wisp 1.3.0-fork.5 (versionCode 96)
 
 - **Mobile Search Overhaul, Amethyst-Style Operators & WoT Search**:

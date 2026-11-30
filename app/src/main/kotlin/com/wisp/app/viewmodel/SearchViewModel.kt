@@ -76,8 +76,8 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     // User's kind-10007 search relays (live flow synced via SharedPreferences listener)
     val searchRelays: StateFlow<List<String>> = keyRepo.searchRelaysFlow
 
-    private val _wotOnly = MutableStateFlow(false)
-    val wotOnly: StateFlow<Boolean> = _wotOnly
+    private val _widerSearch = MutableStateFlow(false)
+    val widerSearch: StateFlow<Boolean> = _widerSearch
 
     private val _useWotSearch = MutableStateFlow(true)
     val useWotSearch: StateFlow<Boolean> = _useWotSearch
@@ -142,8 +142,14 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         _filter.value = filter
     }
 
-    fun toggleWotOnly() {
-        _wotOnly.value = !_wotOnly.value
+    fun toggleWiderSearch() {
+        _widerSearch.value = !_widerSearch.value
+        rerunIfActive()
+    }
+
+    fun setWiderSearch(enabled: Boolean) {
+        if (_widerSearch.value == enabled) return
+        _widerSearch.value = enabled
         rerunIfActive()
     }
 
@@ -336,6 +342,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                 val ev = relayEvent.event
                 if (ev.kind != 0) return@queryRelays
                 if (muteRepoRef?.isBlocked(ev.pubkey) == true) return@queryRelays
+                if (eventRepo.isCachedSpamAuthor(ev.pubkey)) return@queryRelays
                 eventRepo.cacheEvent(ev)
                 val profile = ProfileData.fromEvent(ev) ?: return@queryRelays
                 val prev = profileMap[profile.pubkey]
@@ -396,7 +403,10 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
 
         val parsed = SearchOperatorParser.parse(query)
         val plainText = SearchOperatorParser.plainQueryText(parsed)
-        val wotOnlyActive = _wotOnly.value
+        val explicitAuthorScope = hasAuthorFilter || parsed.fromAuthors.isNotEmpty() || parsed.fromHandles.isNotEmpty()
+        val wotOnlyActive = !_widerSearch.value &&
+            eventRepo.extendedNetworkRepo?.hasCachedNetwork() == true &&
+            !explicitAuthorScope
 
         searchJob = viewModelScope.launch {
             _isSearching.value = true
@@ -425,13 +435,14 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
             val userMap = java.util.concurrent.ConcurrentHashMap<String, ProfileData>()
             val noteMap = java.util.concurrent.ConcurrentHashMap<String, NostrEvent>()
             val seenNoteIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val strangerNoteCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
             // 1. Instant local-first pass (0ms, works offline and over Tor)
             withContext(Dispatchers.IO) {
                 if (shouldSearchPeople) {
                     val q = plainText.ifBlank { parsed.fromHandles.firstOrNull().orEmpty() }
                     for (p in findLocalProfiles(q, eventRepo, muteRepo, limit = 60)) {
-                        if (!wotOnlyActive || isWotAllowed(p.pubkey, eventRepo, ownPubkey)) {
+                        if (acceptsPerson(p.pubkey, eventRepo, muteRepo, wotOnlyActive, ownPubkey)) {
                             userMap[p.pubkey] = p
                         }
                     }
@@ -447,10 +458,8 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                         eventRepo.getRecentCachedNotes(limit = 200)
                     }
                     for (ev in localCandidates) {
-                        if (acceptsNote(ev, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, ownPubkey, requireTextMatchForLocal = true)) {
-                            if (seenNoteIds.add(ev.id)) {
-                                noteMap[ev.id] = ev
-                            }
+                        if (tryAcceptNote(ev, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, explicitAuthorScope, ownPubkey, seenNoteIds, strangerNoteCounts, requireTextMatchForLocal = true)) {
+                            noteMap[ev.id] = ev
                         }
                     }
                     _notes.value = noteMap.values.sortedByDescending { it.created_at }
@@ -488,8 +497,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                             ) { re ->
                                 val ev = re.event
                                 if (ev.kind != 0) return@queryRelays
-                                if (muteRepo?.isBlocked(ev.pubkey) == true) return@queryRelays
-                                if (wotOnlyActive && !isWotAllowed(ev.pubkey, eventRepo, ownPubkey)) return@queryRelays
+                                if (!acceptsPerson(ev.pubkey, eventRepo, muteRepo, wotOnlyActive, ownPubkey)) return@queryRelays
                                 eventRepo.cacheEvent(ev)
                                 val profile = ProfileData.fromEvent(ev) ?: return@queryRelays
                                 val prev = userMap[profile.pubkey]
@@ -511,8 +519,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                             ) { re ->
                                 val ev = re.event
                                 if (ev.kind != 0) return@queryRelays
-                                if (muteRepo?.isBlocked(ev.pubkey) == true) return@queryRelays
-                                if (wotOnlyActive && !isWotAllowed(ev.pubkey, eventRepo, ownPubkey)) return@queryRelays
+                                if (!acceptsPerson(ev.pubkey, eventRepo, muteRepo, wotOnlyActive, ownPubkey)) return@queryRelays
                                 eventRepo.cacheEvent(ev)
                                 val profile = ProfileData.fromEvent(ev) ?: return@queryRelays
                                 val prev = userMap[profile.pubkey]
@@ -528,10 +535,11 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                 if (shouldSearchNotes) {
                     val defaultKinds = listOf(1, 20, 30023)
                     val isPureHashtag = SearchOperatorParser.isPureHashtagQuery(parsed)
+                    val queryLimit = if (wotOnlyActive) 100 else 50
 
                     if (isPureHashtag) {
                         val hashtagTargets = (relayPool.getReadRelayUrls() + standardRelays).distinct().take(8)
-                        val filters = SearchOperatorParser.buildNoteFilters(parsed, resolvedAuthors, defaultKinds, limit = 50)
+                        val filters = SearchOperatorParser.buildNoteFilters(parsed, resolvedAuthors, defaultKinds, limit = queryLimit)
                         if (hashtagTargets.isNotEmpty() && filters.isNotEmpty()) {
                             jobs += async {
                                 relayPool.queryRelays(
@@ -540,12 +548,12 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                                     filters = filters,
                                     timeoutMs = remoteTimeout
                                 ) { re ->
-                                    handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, ownPubkey, seenNoteIds, noteMap)
+                                    handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, explicitAuthorScope, ownPubkey, seenNoteIds, strangerNoteCounts, noteMap)
                                 }
                             }
                         }
                     } else {
-                        val stdFilters = SearchOperatorParser.buildNoteFilters(parsed, resolvedAuthors, defaultKinds, limit = 50)
+                        val stdFilters = SearchOperatorParser.buildNoteFilters(parsed, resolvedAuthors, defaultKinds, limit = queryLimit)
                         val noteRelays = if (stdFilters.any { it.search == null } && standardRelays.isEmpty()) {
                             relayPool.getReadRelayUrls().take(6)
                         } else if (stdFilters.any { it.search == null }) {
@@ -562,7 +570,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                                     filters = stdFilters,
                                     timeoutMs = remoteTimeout
                                 ) { re ->
-                                    handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, ownPubkey, seenNoteIds, noteMap)
+                                    handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, explicitAuthorScope, ownPubkey, seenNoteIds, strangerNoteCounts, noteMap)
                                 }
                             }
                         }
@@ -573,7 +581,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                                 parsed,
                                 resolvedAuthors,
                                 defaultKinds,
-                                limit = 50,
+                                limit = queryLimit,
                                 brainstormObserverPubkey = bsObserver
                             )
                             if (bsFilters.isNotEmpty()) {
@@ -584,7 +592,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                                         filters = bsFilters,
                                         timeoutMs = remoteTimeout
                                     ) { re ->
-                                        handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, ownPubkey, seenNoteIds, noteMap)
+                                        handleIncomingNote(re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnlyActive, explicitAuthorScope, ownPubkey, seenNoteIds, strangerNoteCounts, noteMap)
                                     }
                                 }
                             }
@@ -610,7 +618,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                                     ) { re ->
                                         handleIncomingNote(
                                             re.event, parsed, resolvedAuthorSet, eventRepo, muteRepo,
-                                            wotOnlyActive, ownPubkey, seenNoteIds, noteMap,
+                                            wotOnlyActive, explicitAuthorScope, ownPubkey, seenNoteIds, strangerNoteCounts, noteMap,
                                             requireTextMatchForLocal = true
                                         )
                                     }
@@ -662,45 +670,18 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         eventRepo: EventRepository,
         muteRepo: MuteRepository?,
         wotOnly: Boolean,
+        explicitAuthorScope: Boolean,
         ownPubkey: String?,
         seenNoteIds: MutableSet<String>,
+        strangerNoteCounts: MutableMap<String, Int>,
         noteMap: MutableMap<String, NostrEvent>,
         requireTextMatchForLocal: Boolean = false
     ) {
-        if (!acceptsNote(event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnly, ownPubkey, requireTextMatchForLocal)) return
-        if (!seenNoteIds.add(event.id)) return
+        if (!tryAcceptNote(event, parsed, resolvedAuthorSet, eventRepo, muteRepo, wotOnly, explicitAuthorScope, ownPubkey, seenNoteIds, strangerNoteCounts, requireTextMatchForLocal)) return
         eventRepo.cacheEvent(event)
         eventRepo.requestProfileIfMissing(event.pubkey)
         noteMap[event.id] = event
         _notes.value = noteMap.values.sortedByDescending { it.created_at }
-    }
-
-    private fun acceptsNote(
-        event: NostrEvent,
-        parsed: ParsedSearchQuery,
-        resolvedAuthorSet: Set<String>,
-        eventRepo: EventRepository,
-        muteRepo: MuteRepository?,
-        wotOnly: Boolean,
-        ownPubkey: String?,
-        requireTextMatchForLocal: Boolean
-    ): Boolean {
-        if (eventRepo.deletedEventsRepo?.isDeleted(event.id) == true) return false
-        if (muteRepo?.isBlocked(event.pubkey) == true) return false
-        if (muteRepo?.isEventMuted(event) == true) return false
-        if (wotOnly && !isWotAllowed(event.pubkey, eventRepo, ownPubkey)) return false
-        return SearchOperatorParser.matches(
-            event = event,
-            q = parsed,
-            resolvedAuthors = resolvedAuthorSet,
-            requireTextMatchForLocal = requireTextMatchForLocal
-        )
-    }
-
-    private fun isWotAllowed(pubkey: String, eventRepo: EventRepository, ownPubkey: String?): Boolean {
-        if (ownPubkey != null && pubkey.equals(ownPubkey, ignoreCase = true)) return true
-        if (eventRepo.contactRepo?.isFollowing(pubkey) == true) return true
-        return eventRepo.extendedNetworkRepo?.isInQualifiedNetwork(pubkey) == true
     }
 
     private fun resolveAuthorPubkeys(
@@ -754,6 +735,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         // 2. ProfileRepository cache
         eventRepo.profileRepo?.search(trimmed, limit)?.forEach { p ->
             if (muteRepo?.isBlocked(p.pubkey) == true) return@forEach
+            if (eventRepo.isCachedSpamAuthor(p.pubkey)) return@forEach
             val prev = byPubkey[p.pubkey]
             if (prev == null || p.updatedAt >= prev.updatedAt) {
                 byPubkey[p.pubkey] = p
@@ -764,6 +746,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         if (byPubkey.size < limit) {
             eventRepo.eventPersistence?.searchProfiles(trimmed, limit * 2)?.forEach { ev ->
                 if (muteRepo?.isBlocked(ev.pubkey) == true) return@forEach
+                if (eventRepo.isCachedSpamAuthor(ev.pubkey)) return@forEach
                 val p = ProfileData.fromEvent(ev) ?: return@forEach
                 val matchesField = p.name?.lowercase()?.contains(lower) == true ||
                     p.displayName?.lowercase()?.contains(lower) == true ||
@@ -1100,6 +1083,67 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         private const val METRICS_TIMEOUT_MS = 4500L
         private const val DIRECT_TIMEOUT_MS = 6500L
         private const val MAX_HINT_RELAYS = 4
+        internal const val MAX_SEARCH_NOTES_PER_STRANGER = 2
+
+        internal fun acceptsPerson(
+            pubkey: String,
+            eventRepo: EventRepository,
+            muteRepo: MuteRepository?,
+            wotOnly: Boolean,
+            ownPubkey: String?
+        ): Boolean {
+            if (muteRepo?.isBlocked(pubkey) == true) return false
+            if (eventRepo.isCachedSpamAuthor(pubkey)) return false
+            if (wotOnly && !isWotAllowed(pubkey, eventRepo, ownPubkey)) return false
+            return true
+        }
+
+        internal fun tryAcceptNote(
+            event: NostrEvent,
+            parsed: ParsedSearchQuery,
+            resolvedAuthorSet: Set<String>,
+            eventRepo: EventRepository,
+            muteRepo: MuteRepository?,
+            wotOnly: Boolean,
+            explicitAuthorScope: Boolean,
+            ownPubkey: String?,
+            seenNoteIds: MutableSet<String>,
+            strangerNoteCounts: MutableMap<String, Int>,
+            requireTextMatchForLocal: Boolean = false
+        ): Boolean {
+            if (eventRepo.deletedEventsRepo?.isDeleted(event.id) == true) return false
+            if (muteRepo?.isBlocked(event.pubkey) == true) return false
+            if (muteRepo?.isEventMuted(event) == true) return false
+            if (wotOnly && !isWotAllowed(event.pubkey, eventRepo, ownPubkey)) return false
+            if (eventRepo.isSearchEventSpamFiltered(event, explicitAuthorScope = explicitAuthorScope)) return false
+            if (!SearchOperatorParser.matches(
+                    event = event,
+                    q = parsed,
+                    resolvedAuthors = resolvedAuthorSet,
+                    requireTextMatchForLocal = requireTextMatchForLocal
+                )
+            ) {
+                return false
+            }
+            if (!seenNoteIds.add(event.id)) return false
+            val isUnvettedStranger = !explicitAuthorScope &&
+                !isWotAllowed(event.pubkey, eventRepo, ownPubkey) &&
+                eventRepo.safetyPrefs?.isSpamSafelisted(event.pubkey) != true
+            if (isUnvettedStranger) {
+                val count = (strangerNoteCounts[event.pubkey] ?: 0) + 1
+                if (count > MAX_SEARCH_NOTES_PER_STRANGER) {
+                    return false
+                }
+                strangerNoteCounts[event.pubkey] = count
+            }
+            return true
+        }
+
+        internal fun isWotAllowed(pubkey: String, eventRepo: EventRepository, ownPubkey: String?): Boolean {
+            if (ownPubkey != null && pubkey.equals(ownPubkey, ignoreCase = true)) return true
+            if (eventRepo.contactRepo?.isFollowing(pubkey) == true) return true
+            return eventRepo.extendedNetworkRepo?.isInQualifiedNetwork(pubkey) == true
+        }
     }
 
     private fun closeSubscriptions(relayPool: RelayPool) {

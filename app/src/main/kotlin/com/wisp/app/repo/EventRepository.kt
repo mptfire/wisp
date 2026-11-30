@@ -87,9 +87,43 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     // (kind 1 private replies and kind 7 private reactions today). Screens read this to show a lock
     // indicator and to route follow-on actions (e.g. zaps) through the private pipeline.
     private val privateEventIds = ConcurrentHashMap.newKeySet<String>()
+    private val forYouEventSources = ConcurrentHashMap<String, MutableSet<ForYouSource>>()
 
     fun markPrivate(eventId: String) { privateEventIds.add(eventId) }
     fun isPrivate(eventId: String): Boolean = eventId in privateEventIds
+
+    fun tagForYouSource(eventId: String, source: ForYouSource) {
+        val set = forYouEventSources.getOrPut(eventId) {
+            java.util.Collections.synchronizedSet(java.util.EnumSet.noneOf(ForYouSource::class.java))
+        }
+        set.add(source)
+    }
+
+    fun getForYouSources(eventId: String): Set<ForYouSource> {
+        val set = forYouEventSources[eventId] ?: return emptySet()
+        return synchronized(set) { set.toSet() }
+    }
+
+    fun filterForYouBySources(
+        events: List<NostrEvent>,
+        enabledSources: Set<ForYouSource>,
+        userPubkey: String?
+    ): List<NostrEvent> {
+        if (enabledSources.size == ForYouSource.entries.size) return events
+        return events.filter { ev ->
+            if (userPubkey != null && ev.pubkey == userPubkey) return@filter true
+            val tagged = getForYouSources(ev.id)
+            if (tagged.isNotEmpty()) {
+                tagged.any { it in enabledSources }
+            } else {
+                when {
+                    contactRepo?.isFollowing(ev.pubkey) == true -> ForYouSource.FOLLOWS in enabledSources
+                    getRepostCount(ev.id) > 0 -> ForYouSource.REPOSTS in enabledSources
+                    else -> ForYouSource.HASHTAGS in enabledSources || ForYouSource.TRENDING in enabledSources
+                }
+            }
+        }
+    }
 
     /** Emits event IDs that were removed (e.g. via NIP-09 deletion). Screens like ThreadScreen
      *  observe this to prune their local state when a deletion arrives on any subscription. */
@@ -261,7 +295,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     private val profileVersionFlows = KeyedObservation<String, Int>(this) { observationVersion }
     private val pendingProfileVersionKeys = ConcurrentHashMap.newKeySet<String>()
 
-    /** Collector-owned invalidation Flow; Compose: collectAsState(initial = 0). Emits on registration. */
+    fun currentObservationVersion(): Int = observationVersion
+
+    /** Collector-owned invalidation Flow; Compose: collectAsState(initial = currentObservationVersion()). Emits on registration. */
     fun engagementVersion(eventId: String): Flow<Int> = eventVersionFlows.observe(eventId)
 
     /** Collector-owned invalidation Flow; Compose: collectAsState(initial = 0). Emits on registration. */
@@ -572,17 +608,28 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             1 -> {
                 // Only show root notes in feed, not replies
                 val isReply = Nip10.isReply(event)
-                if (!isReply) binaryInsert(event, fromFeed = true)
+                if (!isReply) {
+                    if (event.pubkey == currentUserPubkey || contactRepo?.isFollowing(event.pubkey) == true) {
+                        tagForYouSource(event.id, ForYouSource.FOLLOWS)
+                    }
+                    binaryInsert(event, fromFeed = true)
+                }
             }
             Nip22.KIND_COMMENT -> {
                 // NIP-22 comments never appear in feeds — cached only, rendered in
                 // thread/article views and counted as replies.
             }
             30023 -> {
+                if (event.pubkey == currentUserPubkey || contactRepo?.isFollowing(event.pubkey) == true) {
+                    tagForYouSource(event.id, ForYouSource.FOLLOWS)
+                }
                 binaryInsert(event, fromFeed = true)
             }
             20, 21, 22 -> {
                 Log.d("GALLERY", "[EventRepo] routing kind ${event.kind} to binaryInsert id=${event.id.take(12)}")
+                if (event.pubkey == currentUserPubkey || contactRepo?.isFollowing(event.pubkey) == true) {
+                    tagForYouSource(event.id, ForYouSource.FOLLOWS)
+                }
                 binaryInsert(event, fromFeed = true)
             }
             6 -> {
@@ -629,6 +676,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                                         }
                                     }
                                     eventCache[inner.id] = inner
+                                    tagForYouSource(inner.id, ForYouSource.REPOSTS)
                                     binaryInsert(inner, sortTime = event.created_at, fromFeed = true)
                                 }
                             } else if (innerWasNew && filter != null) {
@@ -664,49 +712,17 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             }
             Nip88.KIND_POLL, Nip69.KIND_ZAP_POLL -> {
                 // Polls are top-level feed events like kind 1
+                if (event.pubkey == currentUserPubkey || contactRepo?.isFollowing(event.pubkey) == true) {
+                    tagForYouSource(event.id, ForYouSource.FOLLOWS)
+                }
                 binaryInsert(event, fromFeed = true)
             }
             Nip88.KIND_POLL_RESPONSE -> addPollVote(event)
             7 -> addReaction(event)
             30315 -> processUserStatus(event)
             9735 -> {
-                val (zapperPk, zapMessage) = resolveZapSender(event)
-                if (zapperPk != null && isWotFiltered(zapperPk, 9735)) return
-                val targetId = Nip57.getZappedEventId(event)
-                    ?: resolveAddressableTarget(event)
-                    ?: return
-                // Per-target dedup — atomic get-or-create under lock to prevent
-                // concurrent threads from creating separate sets for the same target
-                val dedupSet = synchronized(countedZapIds) {
-                    countedZapIds.get(targetId)
-                        ?: mutableSetOf<String>().also { countedZapIds.put(targetId, it) }
-                }
-                synchronized(dedupSet) { if (!dedupSet.add(event.id)) return }
-                val sats = zapAmountSats(event)
-                if (sats > 0) {
-                    // Skip if this is our own zap and we already added it optimistically
-                    val isOwnOptimistic = zapperPk == currentUserPubkey && optimisticZaps.remove(targetId)
-                    if (!isOwnOptimistic) {
-                        addZapSats(targetId, sats)
-                        if (zapperPk != null) {
-                            val isPrivateZap = zapIsPrivate(event)
-                            val zaps = zapDetails.get(targetId)
-                                ?: java.util.Collections.synchronizedList(mutableListOf<ZapDetail>()).also {
-                                    zapDetails.put(targetId, it)
-                                }
-                            zaps.add(ZapDetail(zapperPk, sats, zapMessage, isPrivate = isPrivateZap, receiptEventId = event.id))
-                        }
-                    }
-                    // Always mark user zap flag from receipts
-                    if (zapperPk == currentUserPubkey) {
-                        userZaps.put(targetId, true)
-                    }
-                    // Check if this zap is a zap poll vote (kind 6969)
-                    val targetEvent = eventCache[targetId]
-                    if (targetEvent?.kind == Nip69.KIND_ZAP_POLL && sats > 0) {
-                        addZapPollVote(event, targetId, sats, zapperPk)
-                    }
-                }
+                val cachedExpected = expectedZapAuthorCachedOrSchedule(event) ?: return
+                processVerifiedZapReceipt(event, cachedExpected)
             }
         }
     }
@@ -1091,6 +1107,8 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     fun findAddressableEvent(kind: Int, author: String, dTag: String): NostrEvent? {
         if (muteRepo?.isBlocked(author) == true) return null
+        val key = addressKey(kind, author, dTag)
+        synchronized(this) { addressIndex[key] }?.let { return it }
         return eventCache.values.firstOrNull { event ->
             event.kind == kind && event.pubkey == author &&
                 event.tags.any { it.size >= 2 && it[0] == "d" && it[1] == dTag }
@@ -1113,8 +1131,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
      * Returns (senderPubkey, message). senderPubkey is null only if the
      * embedded request is missing/malformed.
      */
-    fun resolveZapSender(receipt: NostrEvent): Pair<String?, String> {
-        val expected = expectedZapAuthor(receipt) ?: return null to "" // fail closed
+    var onVerifiedZapReceipt: ((event: NostrEvent, zapperPubkey: String?) -> Unit)? = null
+
+    private fun resolveZapSenderWithExpected(receipt: NostrEvent, expected: String): Pair<String?, String> {
         val priv = keyRepo?.getKeypair()?.privkey
         if (priv != null) {
             Nip57.decryptPrivateZap(receipt, priv, expected, requireDescriptionHash = false)
@@ -1128,6 +1147,53 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         }
         return Nip57.getZapperPubkey(receipt, expected, requireDescriptionHash = false) to
             Nip57.getZapMessage(receipt, expected, requireDescriptionHash = false)
+    }
+
+    private fun processVerifiedZapReceipt(event: NostrEvent, expected: String) {
+        if (closed) return
+        val (zapperPk, zapMessage) = resolveZapSenderWithExpected(event, expected)
+        if (zapperPk != null && isWotFiltered(zapperPk, 9735)) return
+        val targetId = Nip57.getZappedEventId(event)
+            ?: resolveAddressableTarget(event)
+            ?: return
+        val dedupSet = synchronized(countedZapIds) {
+            countedZapIds.get(targetId)
+                ?: mutableSetOf<String>().also { countedZapIds.put(targetId, it) }
+        }
+        synchronized(dedupSet) { if (!dedupSet.add(event.id)) return }
+        val sats = Nip57.getZapAmountSats(event, expected, requireDescriptionHash = false)
+        if (sats > 0) {
+            val isOwnOptimistic = zapperPk == currentUserPubkey && optimisticZaps.remove(targetId)
+            if (!isOwnOptimistic) {
+                addZapSats(targetId, sats)
+                if (zapperPk != null) {
+                    val isPrivateZap = Nip57.isPrivateZap(event, expected, requireDescriptionHash = false)
+                    val zaps = zapDetails.get(targetId)
+                        ?: java.util.Collections.synchronizedList(mutableListOf<ZapDetail>()).also {
+                            zapDetails.put(targetId, it)
+                        }
+                    zaps.add(ZapDetail(zapperPk, sats, zapMessage, isPrivate = isPrivateZap, receiptEventId = event.id))
+                }
+            }
+            if (zapperPk == currentUserPubkey) {
+                userZaps.put(targetId, true)
+            }
+            val targetEvent = eventCache[targetId]
+            if (targetEvent?.kind == Nip69.KIND_ZAP_POLL) {
+                addZapPollVote(event, targetId, sats, zapperPk)
+            }
+            if (zapperPk != null && (zapperPk == currentUserPubkey || contactRepo?.isFollowing(zapperPk) == true ||
+                    extendedNetworkRepo?.let { it.hasCachedNetwork() && it.isInQualifiedNetwork(zapperPk) } == true)
+            ) {
+                tagForYouSource(targetId, ForYouSource.WOT_ZAPPED)
+            }
+            onVerifiedZapReceipt?.invoke(event, zapperPk)
+        }
+    }
+
+    fun resolveZapSender(receipt: NostrEvent): Pair<String?, String> {
+        val expected = expectedZapAuthor(receipt) ?: return null to "" // fail closed
+        return resolveZapSenderWithExpected(receipt, expected)
     }
 
     // ─── NIP-57 receipt author binding ─────────────────────────────────────
@@ -1171,6 +1237,38 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
      * mid-session kind-0 profile update — adding or migrating a lightning
      * address — bypasses stale negative and positive entries automatically.
      */
+    /**
+     * Non-blocking cache lookup for zap-receipt author binding. If already resolved, returns the
+     * expected LNURL `nostrPubkey` immediately; otherwise triggers an async IO lookup and re-processes
+     * [receipt] off-main once verified (never blocking the ingestion/UI thread with runBlocking).
+     */
+    private fun expectedZapAuthorCachedOrSchedule(receipt: NostrEvent): String? {
+        val recipient = receiptRecipient(receipt) ?: return null
+        synchronized(receiptExpectedAuthor) { receiptExpectedAuthor[receipt.id]?.let { return it } }
+        val cacheKey = zapOriginCacheKey(recipient)
+        zapOriginCache[cacheKey]?.let {
+            synchronized(receiptExpectedAuthor) { receiptExpectedAuthor[receipt.id] = it }
+            return it
+        }
+        if (cacheKey in zapOriginNotSupported) return null
+        val deferred = zapOriginInFlight.computeIfAbsent(cacheKey) {
+            zapOriginScope.async { expectedZapOrigin(recipient, cacheKey) }
+        }
+        deferred.invokeOnCompletion { zapOriginInFlight.remove(cacheKey, deferred) }
+        zapOriginScope.launch(Dispatchers.Default) {
+            val resolved = try {
+                withTimeoutOrNull(5_000) { deferred.await() }
+            } catch (_: Exception) {
+                null
+            }
+            if (resolved != null) {
+                synchronized(receiptExpectedAuthor) { receiptExpectedAuthor[receipt.id] = resolved }
+                processVerifiedZapReceipt(receipt, resolved)
+            }
+        }
+        return null
+    }
+
     fun expectedZapAuthor(receipt: NostrEvent): String? {
         val recipient = receiptRecipient(receipt) ?: return null
         synchronized(receiptExpectedAuthor) { receiptExpectedAuthor[receipt.id]?.let { return it } }
@@ -1923,10 +2021,34 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         return score >= threshold
     }
 
-    private fun isStrangerHashtagSpam(event: NostrEvent): Boolean {
+    fun isStrangerHashtagSpam(event: NostrEvent): Boolean {
         if (event.pubkey == currentUserPubkey) return false
         if (contactRepo?.isFollowing(event.pubkey) == true) return false
         return event.tags.count { it.size >= 2 && it[0] == "t" } > 5
+    }
+
+    fun isSearchEventSpamFiltered(event: NostrEvent, explicitAuthorScope: Boolean = false): Boolean {
+        if (explicitAuthorScope) return false
+        if (event.pubkey == currentUserPubkey) return false
+        if (contactRepo?.isFollowing(event.pubkey) == true) return false
+        if (isStrangerHashtagSpam(event)) return true
+        val outOfWot = extendedNetworkRepo?.let {
+            it.hasCachedNetwork() && !it.isInQualifiedNetwork(event.pubkey)
+        } == true
+        return isFeedAuthorSpamFiltered(event, threshold = if (outOfWot) 0.5f else 0.7f)
+    }
+
+    fun isCachedSpamAuthor(pubkey: String): Boolean {
+        if (safetyPrefs?.spamFilterEnabled?.value != true) return false
+        if (pubkey == currentUserPubkey) return false
+        if (contactRepo?.isFollowing(pubkey) == true) return false
+        if (safetyPrefs?.isSpamSafelisted(pubkey) == true) return false
+        val cached = spamAuthorCache?.get(pubkey, 0) ?: return false
+        val outOfWot = extendedNetworkRepo?.let {
+            it.hasCachedNetwork() && !it.isInQualifiedNetwork(pubkey)
+        } == true
+        val threshold = if (outOfWot) 0.5f else 0.7f
+        return cached >= threshold
     }
 
     private fun isRelayEventSpamOrWotFiltered(event: NostrEvent): Boolean {
@@ -2250,6 +2372,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         eventCache.clear()
         seenEventIds.clear()
         privateEventIds.clear()
+        forYouEventSources.clear()
         synchronized(this) {
             addressIndex.clear()
             addressIdIndex.clear()

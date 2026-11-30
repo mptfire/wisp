@@ -204,7 +204,7 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         _uploadedMediaMeta[url]?.mimeType?.startsWith("image/") == true
 
     companion object {
-        val SCHEDULER_RELAYS = listOf("wss://scheduler.nostrarchives.com")
+        val SCHEDULER_RELAYS: List<String> = emptyList()
         const val MAX_GALLERY_IMAGES = 21
     }
 

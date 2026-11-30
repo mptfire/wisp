@@ -21,6 +21,8 @@ class InterestRepository(
     private val json = Json { ignoreUnknownKeys = true }
 
     private val interestSets = mutableMapOf<String, InterestSet>()
+    private var interestListHashtags: Set<String> = emptySet()
+    private var interestListCreatedAt: Long = 0L
 
     private val _sets = MutableStateFlow<List<InterestSet>>(emptyList())
     val sets: StateFlow<List<InterestSet>> = _sets
@@ -30,6 +32,10 @@ class InterestRepository(
     }
 
     fun updateFromEvent(event: NostrEvent) {
+        if (event.kind == Nip51.KIND_INTERESTS) {
+            updateFromInterestList(event)
+            return
+        }
         val set = Nip51.parseInterestSet(event) ?: return
         val pk = pubkeyHex
         if (pk != null && deletedEventsRepo?.isAddressDeleted(Nip51.KIND_INTEREST_SET, pk, set.dTag) == true) {
@@ -41,14 +47,27 @@ class InterestRepository(
         refreshSets()
     }
 
+    fun updateFromInterestList(event: NostrEvent) {
+        if (event.kind != Nip51.KIND_INTERESTS) return
+        if (event.created_at <= interestListCreatedAt) return
+        interestListCreatedAt = event.created_at
+        interestListHashtags = Nip51.parseInterestListHashtags(event)
+        prefs.edit()
+            .putStringSet("interest_list_hashtags", interestListHashtags)
+            .putLong("interest_list_created_at", interestListCreatedAt)
+            .apply()
+    }
+
     fun getSet(dTag: String): InterestSet? = interestSets[dTag]
 
     fun getAllHashtags(): Set<String> =
-        interestSets.values.flatMapTo(mutableSetOf()) { it.hashtags }
+        interestSets.values.flatMapTo(mutableSetOf()) { it.hashtags }.apply {
+            addAll(interestListHashtags)
+        }
 
     fun isFollowing(hashtag: String): Boolean {
         val lower = hashtag.lowercase()
-        return interestSets.values.any { lower in it.hashtags }
+        return lower in interestListHashtags || interestSets.values.any { lower in it.hashtags }
     }
 
     fun findSetsContaining(hashtag: String): List<InterestSet> {
@@ -63,6 +82,8 @@ class InterestRepository(
 
     fun clear() {
         interestSets.clear()
+        interestListHashtags = emptySet()
+        interestListCreatedAt = 0L
         _sets.value = emptyList()
     }
 
@@ -87,6 +108,8 @@ class InterestRepository(
     }
 
     private fun loadFromPrefs() {
+        interestListHashtags = prefs.getStringSet("interest_list_hashtags", emptySet())?.toSet() ?: emptySet()
+        interestListCreatedAt = prefs.getLong("interest_list_created_at", 0L)
         val str = prefs.getString("interest_sets", null) ?: return
         try {
             val serializable = json.decodeFromString<List<SerializableInterestSet>>(str)

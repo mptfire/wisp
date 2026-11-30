@@ -80,7 +80,6 @@ class WispApp : Application(), SingletonImageLoader.Factory {
                     .maxSizePercent(context, percent = 0.15)
                     .build()
             }
-            .crossfade(true)
             .build()
     }
 

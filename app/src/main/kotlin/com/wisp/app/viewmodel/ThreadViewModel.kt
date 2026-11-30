@@ -31,12 +31,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class ThreadSortMode { WOT_FIRST, CHRONOLOGICAL }
+
 class ThreadViewModel : ViewModel() {
     private val _rootEvent = MutableStateFlow<NostrEvent?>(null)
     val rootEvent: StateFlow<NostrEvent?> = _rootEvent
 
     private val _flatThread = MutableStateFlow<List<ThreadItem>>(emptyList())
     val flatThread: StateFlow<List<ThreadItem>> = _flatThread
+
+    private val _sortMode = MutableStateFlow(ThreadSortMode.WOT_FIRST)
+    val sortMode: StateFlow<ThreadSortMode> = _sortMode
 
     private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading
@@ -98,6 +103,21 @@ class ThreadViewModel : ViewModel() {
 
     fun toggleSpamExpanded() {
         _spamExpanded.value = !_spamExpanded.value
+    }
+
+    fun setSortMode(mode: ThreadSortMode) {
+        if (_sortMode.value == mode) return
+        _sortMode.value = mode
+        scheduleRebuild()
+    }
+
+    fun toggleSortMode() {
+        val next = if (_sortMode.value == ThreadSortMode.WOT_FIRST) {
+            ThreadSortMode.CHRONOLOGICAL
+        } else {
+            ThreadSortMode.WOT_FIRST
+        }
+        setSortMode(next)
     }
 
     fun markNotSpam(pubkey: String) {
@@ -529,11 +549,23 @@ class ThreadViewModel : ViewModel() {
             scoreAuthorsAsync(pubkeysToScore)
         }
 
+        val root = threadEvents[rootId]
+        val sortMode = _sortMode.value
+        val extRepo = eventRepoRef?.extendedNetworkRepo
+        val hasWot = extRepo?.hasCachedNetwork() == true
+        val rootAuthor = root?.pubkey
         for (children in parentToChildren.values) {
-            children.sortBy { it.created_at }
+            sortReplies(
+                replies = children,
+                sortMode = sortMode,
+                rootAuthorPubkey = rootAuthor,
+                currentUserPubkey = currentUserPubkey,
+                isFollowing = { pk -> contactRepo?.isFollowing(pk) == true },
+                isInQualifiedWot = { pk -> hasWot && extRepo?.isInQualifiedNetwork(pk) == true },
+                getVouchCount = { pk -> extRepo?.getVouchCount(pk) ?: 0 }
+            )
         }
 
-        val root = threadEvents[rootId]
         val flattened = ThreadFlattener.flatten(
             rootId = rootId,
             rootEvent = root,
@@ -551,6 +583,34 @@ class ThreadViewModel : ViewModel() {
             if (index >= 0) {
                 _scrollToIndex.value = index
             }
+        }
+    }
+
+    companion object {
+        internal fun sortReplies(
+            replies: MutableList<NostrEvent>,
+            sortMode: ThreadSortMode,
+            rootAuthorPubkey: String?,
+            currentUserPubkey: String?,
+            isFollowing: (String) -> Boolean,
+            isInQualifiedWot: (String) -> Boolean,
+            getVouchCount: (String) -> Int
+        ) {
+            if (sortMode == ThreadSortMode.CHRONOLOGICAL) {
+                replies.sortBy { it.created_at }
+                return
+            }
+            fun tier(pubkey: String): Int = when {
+                pubkey == rootAuthorPubkey || pubkey == currentUserPubkey -> 0
+                isFollowing(pubkey) -> 1
+                isInQualifiedWot(pubkey) -> 2
+                else -> 3
+            }
+            replies.sortWith(
+                compareBy<NostrEvent> { tier(it.pubkey) }
+                    .thenByDescending { if (tier(it.pubkey) == 2) getVouchCount(it.pubkey) else 0 }
+                    .thenBy { it.created_at }
+            )
         }
     }
 }

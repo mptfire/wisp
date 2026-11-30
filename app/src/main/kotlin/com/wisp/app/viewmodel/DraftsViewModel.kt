@@ -36,7 +36,7 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
     private var scheduledJob: Job? = null
 
     companion object {
-        val SCHEDULER_RELAY = "wss://scheduler.nostrarchives.com"
+        val SCHEDULER_RELAY: String? = null
     }
 
     fun loadDrafts(relayPool: RelayPool, signer: NostrSigner?, deletedEventsRepo: DeletedEventsRepository? = null) {
@@ -87,6 +87,10 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadScheduledPosts(relayPool: RelayPool, signer: NostrSigner?) {
+        val relayUrl = SCHEDULER_RELAY ?: run {
+            _scheduledLoading.value = false
+            return
+        }
         if (signer == null) return
 
         // Cancel previous collector to avoid stacking up collectors on every screen visit
@@ -94,7 +98,7 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
 
         // Evict any stale relay (disconnected after scheduling, stuck with autoReconnect=false)
         // so connectEphemeralRelay always creates a fresh connection with a clean auth handshake.
-        relayPool.disconnectRelay(SCHEDULER_RELAY)
+        relayPool.disconnectRelay(relayUrl)
 
         // Only show spinner if we have nothing to display yet — keep existing posts visible while refreshing
         if (_scheduledPosts.value.isEmpty()) _scheduledLoading.value = true
@@ -102,8 +106,8 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
         val subId = "scheduled_${System.currentTimeMillis()}"
 
         scheduledJob = viewModelScope.launch(Dispatchers.Default) {
-            relayPool.autoApproveRelayAuth(SCHEDULER_RELAY)
-            relayPool.connectEphemeralRelay(SCHEDULER_RELAY)
+            relayPool.autoApproveRelayAuth(relayUrl)
+            relayPool.connectEphemeralRelay(relayUrl)
 
             val filter = Filter(
                 kinds = listOf(1),
@@ -113,9 +117,9 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
 
             // Wait for AUTH — always required on a fresh connection
             withTimeoutOrNull(5_000) {
-                relayPool.authCompleted.first { it == SCHEDULER_RELAY }
+                relayPool.authCompleted.first { it == relayUrl }
             }
-            relayPool.sendToRelayOrEphemeral(SCHEDULER_RELAY, ClientMessage.req(subId, filter), skipBadCheck = true)
+            relayPool.sendToRelayOrEphemeral(relayUrl, ClientMessage.req(subId, filter), skipBadCheck = true)
 
             // Stop spinner after 10s if relay sends nothing
             val timeoutJob = launch {
@@ -124,7 +128,7 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             relayPool.relayEvents.collect { relayEvent ->
-                if (relayEvent.relayUrl != SCHEDULER_RELAY) return@collect
+                if (relayEvent.relayUrl != relayUrl) return@collect
                 if (relayEvent.subscriptionId != subId) return@collect
                 val event = relayEvent.event
                 if (event.kind != 1) return@collect
@@ -145,11 +149,12 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
         if (signer == null) return
         _scheduledPosts.value = _scheduledPosts.value.filter { it.id != eventId }
 
+        val relayUrl = SCHEDULER_RELAY ?: return
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val tags = Nip09.buildDeletionTags(eventId, 1)
                 val event = signer.signEvent(kind = 5, content = "", tags = tags)
-                relayPool.sendToRelayOrEphemeral(SCHEDULER_RELAY, ClientMessage.event(event), skipBadCheck = true)
+                relayPool.sendToRelayOrEphemeral(relayUrl, ClientMessage.event(event), skipBadCheck = true)
             } catch (_: Exception) {
                 // Best effort
             }

@@ -47,9 +47,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import com.wisp.app.util.MediaHashDecoder
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -189,6 +192,45 @@ data class NoteActions(
     val onOpenEmojiLibrary: (() -> Unit)? = null,
 )
 
+val LocalIsFeedScrolling = compositionLocalOf { false }
+
+internal data class RichTextCacheKey(
+    val content: String,
+    val emojiHash: Int,
+    val imetaHash: Int,
+    val trimBlankLines: Boolean
+)
+
+internal object CachedRichTextParser {
+    private const val MAX_ENTRIES = 400
+    private val cache = object : LinkedHashMap<RichTextCacheKey, List<ContentSegment>>(MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RichTextCacheKey, List<ContentSegment>>): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    fun getOrParse(
+        content: String,
+        emojiMap: Map<String, String> = emptyMap(),
+        imetaMap: Map<String, MediaMeta> = emptyMap(),
+        trimBlankLines: Boolean = true
+    ): List<ContentSegment> {
+        val key = RichTextCacheKey(content, emojiMap.hashCode(), imetaMap.hashCode(), trimBlankLines)
+        synchronized(cache) {
+            cache[key]?.let { return it }
+        }
+        val parsed = parseContent(content, emojiMap, imetaMap, trimBlankLines)
+        synchronized(cache) {
+            cache[key] = parsed
+        }
+        return parsed
+    }
+
+    fun clear() {
+        synchronized(cache) { cache.clear() }
+    }
+}
+
+@Immutable
 internal sealed interface ContentSegment {
     data class TextSegment(val text: String) : ContentSegment
     data class ImageSegment(val meta: MediaMeta) : ContentSegment
@@ -670,9 +712,17 @@ fun RichContent(
     noteActions: NoteActions? = null,
     authorPubkey: String? = null,
     quoteDepth: Int = 0,
+    selectable: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val segments = remember(content, emojiMap, imetaMap, plainLinks) { parseContent(content.trimEnd('\n', '\r'), emojiMap, imetaMap, trimBlankLines = !plainLinks) }
+    val segments = remember(content, emojiMap, imetaMap, plainLinks) {
+        CachedRichTextParser.getOrParse(
+            content = content.trimEnd('\n', '\r'),
+            emojiMap = emojiMap,
+            imetaMap = imetaMap,
+            trimBlankLines = !plainLinks
+        )
+    }
     // Click handlers are read through updated-state refs so the memoized
     // AnnotatedStrings below never need rebuilding when only handler identities change.
     val curHashtagClick = rememberUpdatedState(onHashtagClick ?: noteActions?.onHashtagClick)
@@ -783,8 +833,8 @@ fun RichContent(
     val linkDecoration = if (linkColor == Color.Unspecified) TextDecoration.None else TextDecoration.Underline
     val uriHandler = LocalUriHandler.current
 
-    SelectionContainer {
-    androidx.compose.runtime.CompositionLocalProvider(
+    val contentBlock: @Composable () -> Unit = {
+    CompositionLocalProvider(
         LocalAudioPostContext provides AudioPostContext(authorPubkey = authorPubkey, eventRepo = eventRepo)
     ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1107,6 +1157,11 @@ fun RichContent(
         }
     }
     }
+    }
+    if (selectable) {
+        SelectionContainer { contentBlock() }
+    } else {
+        contentBlock()
     }
 }
 
@@ -2552,7 +2607,7 @@ private fun ImageWithContextMenu(meta: MediaMeta, onFullScreen: () -> Unit) {
             onLoaded = { w, h -> if (w > 0 && h > 0) measuredAspectRatios.put(url, w.toFloat() / h) },
             modifier = Modifier
                 .fillMaxWidth()
-                .let { if (ratio != null) it.aspectRatio(ratio) else it }
+                .let { if (ratio != null) it.aspectRatio(ratio) else it.heightIn(min = 120.dp, max = 420.dp) }
                 .clip(RoundedCornerShape(12.dp)),
         )
         // Sibling of the image tap target (never nested) so assistive tech
@@ -2691,10 +2746,23 @@ internal fun InlineVideoPlayerWithFullscreen(meta: MediaMeta, onFullScreen: (pos
     // player therefore only exists while its video is near the viewport
     // (or after an explicit tap); scrolling fully off-screen releases it
     // and remembers the position.
+    var isNearViewport by remember(url) { mutableStateOf(false) }
     var playerWanted by remember(url) { mutableStateOf(false) }
     var playOnCreate by remember(url) { mutableStateOf(false) }
     var resumePositionMs by remember(url) { mutableLongStateOf(0L) }
     var exoPlayer by remember(url) { mutableStateOf<ExoPlayer?>(null) }
+    val isFeedScrolling = LocalIsFeedScrolling.current
+
+    // Gate player allocation until feed scroll settles so fast flings past videos don't spin up codecs.
+    LaunchedEffect(url, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, userPaused) {
+        if (isNearViewport && !isFeedScrolling && mediaSettings.videoAutoPlay && !userPaused) {
+            delay(250)
+            val current = activeVideoUrl.value
+            if (current == null || current == url) {
+                playerWanted = true
+            }
+        }
+    }
 
     // Sync volume with global mute state
     LaunchedEffect(isMuted) {
@@ -2779,22 +2847,21 @@ internal fun InlineVideoPlayerWithFullscreen(meta: MediaMeta, onFullScreen: (pos
                 val visibleFraction = if (totalHeight > 0) visibleHeight / totalHeight else 0f
                 val player = exoPlayer
                 if (visibleFraction > 0.5f) {
+                    isNearViewport = true
                     if (mediaSettings.videoAutoPlay && !userPaused) {
                         val current = activeVideoUrl.value
-                        if (current == null || current == url) {
-                            if (player == null) {
-                                playerWanted = true
-                            } else if (!player.isPlaying) {
-                                activeVideoUrl.value = url
-                                player.play()
-                            }
+                        if ((current == null || current == url) && player != null && !player.isPlaying) {
+                            activeVideoUrl.value = url
+                            player.play()
                         }
                     }
                 } else if (visibleFraction <= 0f) {
                     // Fully off-screen: release the player, keep the position
+                    isNearViewport = false
                     if (playerWanted) playerWanted = false
                     userPaused = false
                 } else {
+                    isNearViewport = false
                     if (player?.isPlaying == true) player.pause()
                     activeVideoUrl.compareAndSet(url, null)
                     userPaused = false
@@ -3055,10 +3122,23 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
     // Same lazy lifecycle as InlineVideoPlayerWithFullscreen: the player
     // only exists while near the viewport (or after a tap), so a note
     // full of video URLs can't exhaust codecs/threads/memory.
+    var isNearViewport by remember(url) { mutableStateOf(false) }
     var playerWanted by remember(url) { mutableStateOf(false) }
     var playOnCreate by remember(url) { mutableStateOf(false) }
     var resumePositionMs by remember(url) { mutableLongStateOf(0L) }
     var exoPlayer by remember(url) { mutableStateOf<ExoPlayer?>(null) }
+    val isFeedScrolling = LocalIsFeedScrolling.current
+
+    // Gate player allocation until feed scroll settles so fast flings past videos don't spin up codecs.
+    LaunchedEffect(url, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, userPaused) {
+        if (isNearViewport && !isFeedScrolling && mediaSettings.videoAutoPlay && !userPaused) {
+            delay(250)
+            val current = activeVideoUrl.value
+            if (current == null || current == url) {
+                playerWanted = true
+            }
+        }
+    }
 
     LaunchedEffect(isMuted) {
         exoPlayer?.volume = if (isMuted) 0f else 1f
@@ -3136,22 +3216,21 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
                 val visibleFraction = if (totalHeight > 0) visibleHeight / totalHeight else 0f
                 val player = exoPlayer
                 if (visibleFraction > 0.5f) {
+                    isNearViewport = true
                     if (mediaSettings.videoAutoPlay && !userPaused) {
                         val current = activeVideoUrl.value
-                        if (current == null || current == url) {
-                            if (player == null) {
-                                playerWanted = true
-                            } else if (!player.isPlaying) {
-                                activeVideoUrl.value = url
-                                player.play()
-                            }
+                        if ((current == null || current == url) && player != null && !player.isPlaying) {
+                            activeVideoUrl.value = url
+                            player.play()
                         }
                     }
                 } else if (visibleFraction <= 0f) {
                     // Fully off-screen: release the player, keep the position
+                    isNearViewport = false
                     if (playerWanted) playerWanted = false
                     userPaused = false
                 } else {
+                    isNearViewport = false
                     if (player?.isPlaying == true) player.pause()
                     activeVideoUrl.compareAndSet(url, null)
                     userPaused = false
@@ -3613,7 +3692,17 @@ private fun LoadingAsyncImage(
     onLongClick: (() -> Unit)? = null,
     onLoaded: ((width: Int, height: Int) -> Unit)? = null,
 ) {
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoading by remember(model) { mutableStateOf(true) }
+    var showSpinner by remember(model) { mutableStateOf(false) }
+
+    LaunchedEffect(isLoading) {
+        if (isLoading) {
+            delay(120)
+            showSpinner = true
+        } else {
+            showSpinner = false
+        }
+    }
 
     Box(modifier = modifier) {
         AsyncImage(
@@ -3624,9 +3713,13 @@ private fun LoadingAsyncImage(
             onLoading = { isLoading = true },
             onSuccess = {
                 isLoading = false
+                showSpinner = false
                 onLoaded?.invoke(it.result.image.width, it.result.image.height)
             },
-            onError = { isLoading = false },
+            onError = {
+                isLoading = false
+                showSpinner = false
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .then(
@@ -3639,7 +3732,7 @@ private fun LoadingAsyncImage(
                 )
         )
 
-        if (isLoading) {
+        if (isLoading && showSpinner) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center

@@ -74,9 +74,6 @@ class SplashViewModel(app: Application) : AndroidViewModel(app) {
         fetchJob = viewModelScope.launch(Dispatchers.IO) {
             fetchProfilePictures(client)
         }
-        metricsJob = viewModelScope.launch(Dispatchers.IO) {
-            connectLiveMetrics(client)
-        }
     }
 
     private suspend fun fetchProfilePictures(client: OkHttpClient) {
@@ -161,24 +158,6 @@ class SplashViewModel(app: Application) : AndroidViewModel(app) {
                 socket.close(1000, null)
             } catch (_: Exception) {}
         }
-    }
-
-    private fun connectLiveMetrics(client: OkHttpClient) {
-        val req = Request.Builder()
-            .url("wss://api.nostrarchives.com/v1/ws/live-metrics")
-            .build()
-        client.newWebSocket(req, object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                try {
-                    val obj = json.parseToJsonElement(text) as? JsonObject ?: return
-                    val online = obj["online"]?.jsonPrimitive?.intOrNull ?: return
-                    val notes = obj["notes"]?.jsonPrimitive?.intOrNull ?: return
-                    _liveMetrics.value = LiveMetrics(online = online, notes = notes)
-                } catch (_: Exception) {}
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {}
-        })
     }
 
     override fun onCleared() {

@@ -2,6 +2,11 @@ package com.wisp.app.repo
 
 import android.content.SharedPreferences
 import com.wisp.app.db.BatchWriter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** A bounded decoded cache with write-behind records kept separately until committed. */
 internal class PersistedMetadataCache<T>(
@@ -39,12 +44,23 @@ internal class PersistedMetadataCache<T>(
         }
     }
 
+    private val preloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     init {
-        // SharedPreferences exposes only an all-keys snapshot, but decode at most the cache budget.
-        prefs.all.keys.asSequence()
-            .filter { it.startsWith(prefix) && !it.startsWith(timestampPrefix) }
-            .take(capacity)
-            .forEach { get(it.removePrefix(prefix)) }
+        // Warm cache on IO so startup never blocks the main thread decoding thousands of entries.
+        // Synchronous callers of get() still fall back cleanly to SharedPreferences on demand.
+        preloadScope.launch {
+            val keys = prefs.all.keys.asSequence()
+                .filter { it.startsWith(prefix) && !it.startsWith(timestampPrefix) }
+                .take(capacity)
+                .map { it.removePrefix(prefix) }
+                .toList()
+            for (k in keys) {
+                val isClosed = synchronized(lock) { closed }
+                if (isClosed) break
+                get(k)
+            }
+        }
     }
 
     fun get(key: String): T? = synchronized(lock) {
@@ -81,6 +97,7 @@ internal class PersistedMetadataCache<T>(
 
     override fun close() = synchronized(lock) {
         closed = true
+        preloadScope.cancel()
         writer.close()
     }
 

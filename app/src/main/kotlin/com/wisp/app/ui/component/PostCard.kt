@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -189,7 +190,8 @@ fun PostCard(
     quoteDepth: Int = 0,
     modifier: Modifier = Modifier,
     showDivider: Boolean = true,
-    startExpanded: Boolean = false
+    startExpanded: Boolean = false,
+    selectable: Boolean = false
 ) {
     val displayName = remember(event.pubkey, profile?.displayString) {
         profile?.displayString
@@ -389,21 +391,56 @@ fun PostCard(
                             showHandle = false
                         )
                     }
+                    val wotVouches = remember(event.pubkey, isFollowingAuthor, isOwnEvent, eventRepo?.extendedNetworkRepo) {
+                        val extRepo = eventRepo?.extendedNetworkRepo
+                        if (!isOwnEvent && !isFollowingAuthor && extRepo != null && extRepo.hasCachedNetwork() && extRepo.isInQualifiedNetwork(event.pubkey)) {
+                            extRepo.getVouchCount(event.pubkey).coerceAtLeast(1)
+                        } else {
+                            0
+                        }
+                    }
+                    if (wotVouches > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Shield,
+                                    contentDescription = "Web of Trust",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Text(
+                                    text = "$wotVouches",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
                 }
                 // NIP-38: user status (hide on replies to reduce clutter)
-                val statusVersion by eventRepo?.statusVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
-                val userStatus = remember(statusVersion, event.pubkey) {
-                    eventRepo?.getUserStatus(event.pubkey)
-                }
-                if (userStatus != null && !Nip10.isReply(event)) {
-                    Text(
-                        text = userStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
-                    )
+                if (!Nip10.isReply(event)) {
+                    val statusVersion by eventRepo?.statusVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
+                    val userStatus = remember(statusVersion, event.pubkey) {
+                        eventRepo?.getUserStatus(event.pubkey)
+                    }
+                    if (userStatus != null) {
+                        Text(
+                            text = userStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                        )
+                    }
                 }
             }
             if (isPrivate) {
@@ -667,7 +704,8 @@ fun PostCard(
                     onNoteClick = onQuotedNoteClick,
                     noteActions = noteActions,
                     authorPubkey = event.pubkey,
-                    quoteDepth = quoteDepth
+                    quoteDepth = quoteDepth,
+                    selectable = selectable
                 )
             } else {
                 // Collapsible content with max height (~1 viewport)
@@ -701,7 +739,8 @@ fun PostCard(
                             onProfileClick = onNavigateToProfile,
                             onNoteClick = onQuotedNoteClick,
                             noteActions = noteActions,
-                            quoteDepth = quoteDepth
+                            quoteDepth = quoteDepth,
+                            selectable = selectable
                         )
                     }
 

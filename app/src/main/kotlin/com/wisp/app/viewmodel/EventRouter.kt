@@ -470,7 +470,7 @@ class EventRouter(
                 } else null
                 listRepo.updateFromEvent(event, decrypted)
             }
-            if (event.kind == Nip51.KIND_INTEREST_SET) {
+            if (event.kind == Nip51.KIND_INTEREST_SET || event.kind == Nip51.KIND_INTERESTS) {
                 val myPubkey = getUserPubkey()
                 if (myPubkey != null && event.pubkey == myPubkey) {
                     interestRepo.updateFromEvent(event)

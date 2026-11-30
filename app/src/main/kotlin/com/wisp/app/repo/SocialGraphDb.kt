@@ -5,6 +5,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.database.sqlite.SQLiteStatement
 import android.util.Log
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class SocialGraphDb(private val context: Context, initialPubkeyHex: String? = null) {
 
@@ -16,8 +18,10 @@ class SocialGraphDb(private val context: Context, initialPubkeyHex: String? = nu
             if (pubkeyHex != null) "social_graph_$pubkeyHex.db" else LEGACY_DB_NAME
     }
 
+    private val json = Json { ignoreUnknownKeys = true }
+
     private class InternalHelper(ctx: Context, dbName: String) :
-        SQLiteOpenHelper(ctx, dbName, null, 1) {
+        SQLiteOpenHelper(ctx, dbName, null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("""
                 CREATE TABLE followed_by (
@@ -27,8 +31,35 @@ class SocialGraphDb(private val context: Context, initialPubkeyHex: String? = nu
                 )
             """.trimIndent())
             db.execSQL("CREATE INDEX idx_followed_by_pubkey ON followed_by(pubkey)")
+            createWotTables(db)
         }
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                createWotTables(db)
+            }
+        }
+
+        private fun createWotTables(db: SQLiteDatabase) {
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS wot_meta (
+                    id INTEGER PRIMARY KEY,
+                    computed_at_epoch INTEGER NOT NULL,
+                    first_degree_count INTEGER NOT NULL,
+                    total_second_degree INTEGER NOT NULL,
+                    relays_covered INTEGER NOT NULL,
+                    first_degree_json TEXT NOT NULL,
+                    relay_urls_json TEXT NOT NULL,
+                    relay_hints_json TEXT NOT NULL
+                )
+            """.trimIndent())
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS wot_qualified (
+                    pubkey TEXT PRIMARY KEY,
+                    vouches INTEGER NOT NULL
+                )
+            """.trimIndent())
+        }
     }
 
     @Volatile private var helper: InternalHelper =
@@ -100,6 +131,12 @@ class SocialGraphDb(private val context: Context, initialPubkeyHex: String? = nu
         return result
     }
 
+    fun hasAnyEdges(): Boolean {
+        helper.readableDatabase.rawQuery("SELECT 1 FROM followed_by LIMIT 1", null).use { cursor ->
+            return cursor.moveToFirst()
+        }
+    }
+
     fun getFollowerCount(pubkey: String): Int {
         helper.readableDatabase.rawQuery(
             "SELECT COUNT(*) FROM followed_by WHERE pubkey = ?", arrayOf(pubkey)
@@ -119,11 +156,127 @@ class SocialGraphDb(private val context: Context, initialPubkeyHex: String? = nu
         return result
     }
 
+    fun saveWotCache(cache: ExtendedNetworkCache, vouchCounts: Map<String, Int>) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM wot_meta")
+            db.execSQL("DELETE FROM wot_qualified")
+            val metaStmt = db.compileStatement("""
+                INSERT INTO wot_meta (
+                    id, computed_at_epoch, first_degree_count, total_second_degree,
+                    relays_covered, first_degree_json, relay_urls_json, relay_hints_json
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            """.trimIndent())
+            metaStmt.bindLong(1, cache.computedAtEpoch)
+            metaStmt.bindLong(2, cache.stats.firstDegreeCount.toLong())
+            metaStmt.bindLong(3, cache.stats.totalSecondDegree.toLong())
+            metaStmt.bindLong(4, cache.stats.relaysCovered.toLong())
+            metaStmt.bindString(5, json.encodeToString(cache.firstDegreePubkeys.toList()))
+            metaStmt.bindString(6, json.encodeToString(cache.relayUrls))
+            metaStmt.bindString(7, json.encodeToString(cache.relayHints.mapValues { it.value.toList() }))
+            metaStmt.executeInsert()
+
+            val qStmt = db.compileStatement("INSERT OR REPLACE INTO wot_qualified (pubkey, vouches) VALUES (?, ?)")
+            for (pk in cache.qualifiedPubkeys) {
+                qStmt.bindString(1, pk)
+                qStmt.bindLong(2, (vouchCounts[pk] ?: 1).toLong())
+                qStmt.executeInsert()
+                qStmt.clearBindings()
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save WoT cache in SQLite", e)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun loadWotCache(): Pair<ExtendedNetworkCache, Map<String, Int>>? {
+        val db = helper.readableDatabase
+        var computedAt = 0L
+        var firstCount = 0
+        var totalSecond = 0
+        var relaysCovered = 0
+        var firstJson = "[]"
+        var relaysJson = "[]"
+        var hintsJson = "{}"
+        var foundMeta = false
+        db.rawQuery(
+            "SELECT computed_at_epoch, first_degree_count, total_second_degree, relays_covered, first_degree_json, relay_urls_json, relay_hints_json FROM wot_meta WHERE id = 1",
+            null
+        ).use { c ->
+            if (c.moveToFirst()) {
+                foundMeta = true
+                computedAt = c.getLong(0)
+                firstCount = c.getInt(1)
+                totalSecond = c.getInt(2)
+                relaysCovered = c.getInt(3)
+                firstJson = c.getString(4)
+                relaysJson = c.getString(5)
+                hintsJson = c.getString(6)
+            }
+        }
+        if (!foundMeta) return null
+
+        val qualified = LinkedHashSet<String>()
+        val vouches = HashMap<String, Int>()
+        db.rawQuery("SELECT pubkey, vouches FROM wot_qualified", null).use { c ->
+            while (c.moveToNext()) {
+                val pk = c.getString(0)
+                val v = c.getInt(1)
+                qualified.add(pk)
+                vouches[pk] = v
+            }
+        }
+        return try {
+            val firstDegree = json.decodeFromString<List<String>>(firstJson).toSet()
+            val relayUrls = json.decodeFromString<List<String>>(relaysJson)
+            val relayHints = json.decodeFromString<Map<String, List<String>>>(hintsJson)
+                .mapValues { it.value.toSet() }
+            val cache = ExtendedNetworkCache(
+                qualifiedPubkeys = qualified,
+                firstDegreePubkeys = firstDegree,
+                computedAtEpoch = computedAt,
+                stats = NetworkStats(
+                    firstDegreeCount = firstCount,
+                    totalSecondDegree = totalSecond,
+                    qualifiedCount = qualified.size,
+                    relaysCovered = relaysCovered
+                ),
+                relayUrls = relayUrls,
+                relayHints = relayHints
+            )
+            cache to vouches
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to decode WoT cache from SQLite", e)
+            null
+        }
+    }
+
+    fun recomputeQualifiedByVouches(minVouches: Int, excludePubkeys: Set<String>): Map<String, Int> {
+        val result = LinkedHashMap<String, Int>()
+        helper.readableDatabase.rawQuery(
+            "SELECT pubkey, COUNT(*) as cnt FROM followed_by GROUP BY pubkey HAVING cnt >= CAST(? AS INTEGER)",
+            arrayOf(minVouches.coerceAtLeast(1).toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val pk = cursor.getString(0)
+                if (pk !in excludePubkeys) {
+                    result[pk] = cursor.getInt(1)
+                }
+            }
+        }
+        return result
+    }
+
     /** Explicit wipe of the current DB's contents. NOT called during account
      *  switch — only invoked by a future explicit "recompute from scratch" path. */
     fun clearAll() {
         try {
             helper.writableDatabase.execSQL("DELETE FROM followed_by")
+            helper.writableDatabase.execSQL("DELETE FROM wot_meta")
+            helper.writableDatabase.execSQL("DELETE FROM wot_qualified")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to clear social graph", e)
         }

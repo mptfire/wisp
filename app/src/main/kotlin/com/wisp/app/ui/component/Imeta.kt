@@ -1,5 +1,7 @@
 package com.wisp.app.ui.component
 
+import androidx.compose.runtime.Immutable
+
 /**
  * NIP-92 `imeta` parsing, kept in its own Android-free file so the JVM unit
  * suite can lock the wire format down.
@@ -9,6 +11,7 @@ package com.wisp.app.ui.component
  * Alt text is looked up by exact URL string — no normalization, matching
  * Amethyst/Quartz/Gossip.
  */
+@Immutable
 data class MediaMeta(
     val url: String,
     val mime: String? = null,

@@ -611,6 +611,8 @@
     <string name="safety_wot_not_computed">Social graph not computed</string>
     <string name="safety_wot_stale">Social graph is stale</string>
     <string name="safety_wot_stale_active">Filter remains active using the cached graph; recompute to refresh it</string>
+    <string name="safety_wot_min_vouches_title">Minimum WoT vouches</string>
+    <string name="safety_wot_min_vouches_description">Require at least this many people you follow to follow an author (recomputes locally from your graph).</string>
     <string name="safety_wot_compute_now">Compute now</string>
     <string name="safety_wot_recompute">Recompute</string>
     <string name="safety_wot_inactive">Filter is inactive until graph is computed</string>
@@ -619,6 +621,8 @@
     <string name="thread_tap_to_show">Show</string>
     <string name="thread_tap_to_hide">Hide</string>
     <string name="thread_not_spam">Not spam</string>
+    <string name="thread_sort_wot_first">WoT first</string>
+    <string name="thread_sort_chronological">Chronological</string>
     <plurals name="thread_continue">
         <item quantity="one">Show %1$d more reply</item>
         <item quantity="other">Show %1$d more replies</item>
@@ -695,9 +699,10 @@
     <string name="search_tip_since">Time window (24h, 7d, YYYY-MM-DD)</string>
     <string name="search_status_default_relays">%1$d search relays ready</string>
     <string name="search_status_all_relays">Searching all relays</string>
-    <string name="search_status_wot_active">WoT Search on</string>
+    <string name="search_status_wot_active">WoT filter on</string>
     <string name="search_status_filters_hint">Tap the filter icon above to pick relays or filter by author.</string>
     <string name="search_wot_only">WoT only</string>
+    <string name="search_wider_checkbox">Wider search (outside WoT)</string>
     <string name="search_wot_brainstorm">WoT Search (Brainstorm)</string>
     <string name="search_default_relays_label">Default Search Relays</string>
     <string name="search_open_hashtag_feed">Open #%1$s feed</string>

@@ -71,6 +71,7 @@ object Nip51 {
     const val KIND_DM_RELAYS = 10050
     const val KIND_SIMPLE_GROUPS = 10009
     const val KIND_FAVORITE_RELAYS = 10012
+    const val KIND_INTERESTS = 10015
     const val KIND_FOLLOW_SET = 30000
     const val KIND_RELAY_SET = 30002
     const val KIND_BOOKMARK_SET = 30003
@@ -412,6 +413,15 @@ object Nip51 {
             hashtags = hashtags,
             createdAt = event.created_at
         )
+    }
+
+    fun parseInterestListHashtags(event: NostrEvent): Set<String> {
+        if (event.kind != KIND_INTERESTS) return emptySet()
+        return event.tags
+            .filter { it.size >= 2 && it[0] == "t" }
+            .map { it[1].trim().lowercase().removePrefix("#") }
+            .filter { it.isNotEmpty() }
+            .toSet()
     }
 
     fun buildInterestSetTags(dTag: String, hashtags: Set<String>, title: String? = null): List<List<String>> {

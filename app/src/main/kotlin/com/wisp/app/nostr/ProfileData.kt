@@ -1,5 +1,6 @@
 package com.wisp.app.nostr
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -7,6 +8,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 private fun String?.takeUnlessBlank(): String? = this?.ifBlank { null }
 
+@Immutable
 @Serializable
 data class ProfileData(
     val pubkey: String,

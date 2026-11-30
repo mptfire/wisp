@@ -19,6 +19,7 @@ import com.wisp.app.relay.SubscriptionManager
 import com.wisp.app.repo.ContactRepository
 import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.ExtendedNetworkRepository
+import com.wisp.app.repo.ForYouSource
 import com.wisp.app.repo.InterestRepository
 import com.wisp.app.repo.KeyRepository
 import com.wisp.app.repo.ListRepository
@@ -30,6 +31,7 @@ import com.wisp.app.nostr.Nip69
 import com.wisp.app.nostr.Nip88
 import com.wisp.app.nostr.RelaySet
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1253,7 +1255,7 @@ class FeedSubscriptionManager(
             // Dedicated fast collector for poll votes — the main EventRouter
             // SharedFlow can drop events during startup burst due to buffer pressure.
             // This collector does minimal work (just addEvent) so it keeps up.
-            pollVoteCollectorJob = scope.launch {
+            pollVoteCollectorJob = scope.launch(Dispatchers.Default) {
                 relayPool.relayEvents.collect { (event, _, subscriptionId) ->
                     if (!subscriptionId.startsWith("engage")) return@collect
                     // NIP-88 poll responses or zap poll receipts
@@ -1532,33 +1534,42 @@ class FeedSubscriptionManager(
         }
         lastForYouSupplementaryAtMs = nowMs
 
+        val enabledSources = eventRepo.safetyPrefs?.forYouSources?.value ?: ForYouSource.entries.toSet()
         forYouSupplementaryJob?.cancel()
         val gen = ++forYouGeneration
         forYouSupplementaryJob = scope.launch {
-            launch { fetchTrendingForForYou(TrendingMetric.REACTIONS, gen) }
-            if (buildTrendingRelayUrl(TrendingMetric.REPLIES, TrendingTimeframe.TODAY) !=
-                buildTrendingRelayUrl(TrendingMetric.REACTIONS, TrendingTimeframe.TODAY)
-            ) {
-                launch { fetchTrendingForForYou(TrendingMetric.REPLIES, gen) }
+            if (ForYouSource.TRENDING in enabledSources) {
+                launch { fetchTrendingForForYou(TrendingMetric.REACTIONS, gen) }
+                if (buildTrendingRelayUrl(TrendingMetric.REPLIES, TrendingTimeframe.TODAY) !=
+                    buildTrendingRelayUrl(TrendingMetric.REACTIONS, TrendingTimeframe.TODAY)
+                ) {
+                    launch { fetchTrendingForForYou(TrendingMetric.REPLIES, gen) }
+                }
             }
 
-            val hashtags = interestRepo.getAllHashtags().toList()
-            if (hashtags.isEmpty()) {
-                Log.d("RLC", "[FeedSub] FOR_YOU supplementary: no followed hashtags, skipping hashtag fetch")
-                return@launch
+            if (ForYouSource.WOT_ZAPPED in enabledSources) {
+                launch { fetchWotZappedForForYou(gen) }
             }
-            val since = System.currentTimeMillis() / 1000 - 24 * 3600
-            val sharedHashtagAccepted = java.util.concurrent.atomic.AtomicInteger(0)
-            Log.d("RLC", "[FeedSub] FOR_YOU hashtag fetch: ${hashtags.size} tags in ${(hashtags.size + HASHTAG_BATCH_SIZE - 1) / HASHTAG_BATCH_SIZE} batches")
-            hashtags.chunked(HASHTAG_BATCH_SIZE).forEachIndexed { idx, chunk ->
-                launch {
-                    fetchHashtagChunkForForYou(
-                        chunk = chunk,
-                        since = since,
-                        gen = gen,
-                        idx = idx,
-                        sharedAccepted = sharedHashtagAccepted
-                    )
+
+            if (ForYouSource.HASHTAGS in enabledSources) {
+                val hashtags = interestRepo.getAllHashtags().toList()
+                if (hashtags.isEmpty()) {
+                    Log.d("RLC", "[FeedSub] FOR_YOU supplementary: no followed hashtags, skipping hashtag fetch")
+                } else {
+                    val since = System.currentTimeMillis() / 1000 - 24 * 3600
+                    val sharedHashtagAccepted = java.util.concurrent.atomic.AtomicInteger(0)
+                    Log.d("RLC", "[FeedSub] FOR_YOU hashtag fetch: ${hashtags.size} tags in ${(hashtags.size + HASHTAG_BATCH_SIZE - 1) / HASHTAG_BATCH_SIZE} batches")
+                    hashtags.chunked(HASHTAG_BATCH_SIZE).forEachIndexed { idx, chunk ->
+                        launch {
+                            fetchHashtagChunkForForYou(
+                                chunk = chunk,
+                                since = since,
+                                gen = gen,
+                                idx = idx,
+                                sharedAccepted = sharedHashtagAccepted
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1576,6 +1587,7 @@ class FeedSubscriptionManager(
                 val ev = re.event
                 if (!shouldAcceptForYouSupplement(ev)) return@collect
                 if (acceptedCount.incrementAndGet() > 15) return@collect
+                eventRepo.tagForYouSource(ev.id, ForYouSource.TRENDING)
                 eventRepo.addEvent(ev)
                 eventRepo.requestProfileIfMissing(ev.pubkey)
             }
@@ -1587,6 +1599,66 @@ class FeedSubscriptionManager(
         } finally {
             collector.cancel()
             subManager.closeSubscription(subId)
+        }
+    }
+
+    private suspend fun fetchWotZappedForForYou(gen: Long) {
+        val readRelays = relayPool.getReadRelayUrls().take(4)
+        if (readRelays.isEmpty()) return
+        val follows = contactRepo.getFollowList().mapTo(HashSet()) { it.pubkey }
+        val wotQualified = extendedNetworkRepo.cachedNetwork.value?.qualifiedPubkeys.orEmpty()
+        if (follows.isEmpty() && wotQualified.isEmpty()) return
+
+        val since = System.currentTimeMillis() / 1000 - 24 * 3600
+        val zapReceipts = mutableListOf<NostrEvent>()
+        relayPool.queryRelays(
+            urls = readRelays,
+            subId = "foryou-zaps-$gen",
+            filters = listOf(Filter(kinds = listOf(9735), since = since, limit = 60)),
+            timeoutMs = 3_000L
+        ) { re ->
+            val ev = re.event
+            if (ev.kind == 9735 && gen == forYouGeneration) {
+                zapReceipts.add(ev)
+            }
+        }
+
+        val targetIds = linkedSetOf<String>()
+        for (receipt in zapReceipts) {
+            if (targetIds.size >= 15) break
+            val targetId = Nip57.getZappedEventId(receipt) ?: continue
+            val desc = receipt.tags.firstOrNull { it.size >= 2 && it[0] == "description" }?.get(1)
+            val zapperPk = desc?.let { raw ->
+                try { NostrEvent.fromJson(raw).pubkey } catch (_: Exception) { null }
+            }
+            val trustedZapper = zapperPk != null && (zapperPk in follows || zapperPk in wotQualified)
+            if (!trustedZapper) continue
+            val existing = eventRepo.getEvent(targetId)
+            if (existing != null) {
+                if (existing.kind in FEED_KINDS && shouldAcceptForYouSupplement(existing)) {
+                    eventRepo.tagForYouSource(existing.id, ForYouSource.WOT_ZAPPED)
+                    eventRepo.addEvent(existing)
+                }
+            } else {
+                targetIds.add(targetId)
+            }
+        }
+        if (targetIds.isEmpty() || gen != forYouGeneration) return
+
+        val accepted = java.util.concurrent.atomic.AtomicInteger(0)
+        relayPool.queryRelays(
+            urls = readRelays,
+            subId = "foryou-zapped-notes-$gen",
+            filters = listOf(Filter(kinds = FEED_KINDS, ids = targetIds.toList(), limit = 15)),
+            timeoutMs = 4_500L
+        ) { re ->
+            if (gen != forYouGeneration || accepted.get() >= 15) return@queryRelays
+            val ev = re.event
+            if (!shouldAcceptForYouSupplement(ev)) return@queryRelays
+            if (accepted.incrementAndGet() > 15) return@queryRelays
+            eventRepo.tagForYouSource(ev.id, ForYouSource.WOT_ZAPPED)
+            eventRepo.addEvent(ev)
+            eventRepo.requestProfileIfMissing(ev.pubkey)
         }
     }
 
@@ -1606,6 +1678,7 @@ class FeedSubscriptionManager(
                 val ev = re.event
                 if (!shouldAcceptForYouSupplement(ev)) return@collect
                 if (sharedAccepted.incrementAndGet() > 15) return@collect
+                eventRepo.tagForYouSource(ev.id, ForYouSource.HASHTAGS)
                 eventRepo.addEvent(ev)
                 eventRepo.requestProfileIfMissing(ev.pubkey)
             }

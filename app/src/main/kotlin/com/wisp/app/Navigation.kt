@@ -2,6 +2,9 @@ package com.wisp.app
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -238,13 +241,9 @@ fun WispNavHost(
         }
     )
     val notificationsViewModel: NotificationsViewModel = viewModel()
-    val draftsViewModel: DraftsViewModel = viewModel()
     val searchViewModel: SearchViewModel = viewModel()
-    val consoleViewModel: ConsoleViewModel = viewModel()
-    val relayHealthViewModel: RelayHealthViewModel = viewModel()
     val onboardingViewModel: OnboardingViewModel = viewModel()
     val topicOnboardingViewModel: com.wisp.app.viewmodel.TopicOnboardingViewModel = viewModel()
-    val splashViewModel: SplashViewModel = viewModel()
 
     relayViewModel.relayPool = feedViewModel.relayPool
 
@@ -640,7 +639,12 @@ fun WispNavHost(
                 showCrashDialog = false
                 CrashHandler.clearCrashLog(context)
                 kotlinx.coroutines.MainScope().launch(kotlinx.coroutines.Dispatchers.Default) {
-                    CrashHandler.sendCrashDm(authViewModel.keyRepo, feedViewModel.relayPool, crashLog)
+                    CrashHandler.sendCrashDm(
+                        authViewModel.keyRepo,
+                        feedViewModel.relayPool,
+                        crashLog,
+                        feedViewModel.relayListRepo
+                    )
                 }
             },
             onDismiss = {
@@ -714,8 +718,12 @@ fun WispNavHost(
                             } else {
                                 if (tab == BottomTab.WALLET) walletViewModel.navigateHome()
                                 navController.navigate(tab.route) {
-                                    popUpTo(Routes.FEED) { inclusive = false }
+                                    popUpTo(Routes.FEED) {
+                                        inclusive = false
+                                        saveState = true
+                                    }
                                     launchSingleTop = true
+                                    restoreState = true
                                 }
                             }
                         }
@@ -739,9 +747,14 @@ fun WispNavHost(
     ) {
     NavHost(
         navController = navController,
-        startDestination = startDestination
+        startDestination = startDestination,
+        enterTransition = { fadeIn(tween(120)) },
+        exitTransition = { fadeOut(tween(100)) },
+        popEnterTransition = { fadeIn(tween(120)) },
+        popExitTransition = { fadeOut(tween(100)) }
     ) {
         composable(Routes.SPLASH) {
+            val splashViewModel: SplashViewModel = viewModel()
             SplashScreen(
                 viewModel = splashViewModel,
                 authViewModel = authViewModel,
@@ -1119,6 +1132,7 @@ fun WispNavHost(
         }
 
         composable(Routes.DRAFTS) {
+            val draftsViewModel: DraftsViewModel = viewModel()
             LaunchedEffect(Unit) {
                 draftsViewModel.loadDrafts(feedViewModel.relayPool, activeSigner, feedViewModel.deletedEventsRepo)
                 draftsViewModel.loadScheduledPosts(feedViewModel.relayPool, activeSigner)
@@ -2874,6 +2888,7 @@ fun WispNavHost(
         }
 
         composable(Routes.CONSOLE) {
+            val consoleViewModel: ConsoleViewModel = viewModel()
             consoleViewModel.init(feedViewModel.relayPool)
             ConsoleScreen(
                 viewModel = consoleViewModel,
@@ -2882,6 +2897,7 @@ fun WispNavHost(
         }
 
         composable(Routes.RELAY_HEALTH) {
+            val relayHealthViewModel: RelayHealthViewModel = viewModel()
             relayHealthViewModel.init(
                 feedViewModel.relayPool,
                 feedViewModel.healthTracker,

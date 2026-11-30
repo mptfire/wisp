@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -237,6 +238,11 @@ fun ThreadScreen(
     }
 
     val focalEvent = (flatThread.firstOrNull() as? ThreadItem.Post)?.event
+    val sortMode by viewModel.sortMode.collectAsState()
+    val hasCachedWot = remember(eventRepo.extendedNetworkRepo) {
+        eventRepo.extendedNetworkRepo?.hasCachedNetwork() == true
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -246,6 +252,24 @@ fun ThreadScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
+                },
+                actions = {
+                    FilterChip(
+                        selected = sortMode == com.wisp.app.viewmodel.ThreadSortMode.WOT_FIRST,
+                        onClick = { viewModel.toggleSortMode() },
+                        label = {
+                            Text(
+                                text = if (sortMode == com.wisp.app.viewmodel.ThreadSortMode.WOT_FIRST) {
+                                    stringResource(R.string.thread_sort_wot_first)
+                                } else {
+                                    stringResource(R.string.thread_sort_chronological)
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        enabled = hasCachedWot || sortMode == com.wisp.app.viewmodel.ThreadSortMode.CHRONOLOGICAL,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
@@ -448,6 +472,7 @@ fun ThreadScreen(
                                         onZapPollVote = { idx -> onZapPollVote(event.id, idx) },
                                         showDivider = !showConnector,
                                         startExpanded = event.id == viewModel.openedEventId,
+                                        selectable = true,
                                         modifier = Modifier.padding(start = indentPadding)
                                     )
                                 }

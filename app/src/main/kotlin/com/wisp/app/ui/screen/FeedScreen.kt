@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -65,6 +67,7 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -291,7 +294,6 @@ fun FeedScreen(
     var showRelayDropdown by remember { mutableStateOf(false) }
     var showOnlineSheet by remember { mutableStateOf(false) }
     val onlinePubkeys by viewModel.eventRepo.onlinePubkeys.collectAsState()
-    val globalOnlineCount by viewModel.globalOnlineCount.collectAsState()
     var showFeedTypeDropdown by remember { mutableStateOf(false) }
     var showSocialGraphDialog by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -431,6 +433,7 @@ fun FeedScreen(
     val ownRelaySets by viewModel.relaySetRepo.ownRelaySets.collectAsState()
 
     if (showOnlineSheet) {
+        val globalOnlineCount by viewModel.globalOnlineCount.collectAsState()
         androidx.compose.material3.ModalBottomSheet(
             onDismissRequest = { showOnlineSheet = false },
             containerColor = MaterialTheme.colorScheme.surface
@@ -1095,6 +1098,13 @@ fun FeedScreen(
                     .padding(padding)
             ) {
             // Relay feed header bar
+            if (feedType == FeedType.FOR_YOU) {
+                val forYouSources by viewModel.safetyPrefs.forYouSources.collectAsState()
+                ForYouSourcesBar(
+                    enabledSources = forYouSources,
+                    onToggleSource = { viewModel.safetyPrefs.toggleForYouSource(it) }
+                )
+            }
             if (feedType == FeedType.RELAY && selectedRelay != null) {
                 val isLocalRelay = com.wisp.app.relay.RelayConfig.isLocalRelayUrl(selectedRelay!!)
                 RelayFeedBar(
@@ -1227,6 +1237,12 @@ fun FeedScreen(
                         onRefresh = { viewModel.refreshFeed() },
                         modifier = Modifier.fillMaxSize()
                     ) {
+                        val isFeedScrolling by remember(listState) {
+                            derivedStateOf { listState.isScrollInProgress }
+                        }
+                        CompositionLocalProvider(
+                            com.wisp.app.ui.component.LocalIsFeedScrolling provides isFeedScrolling
+                        ) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize()
@@ -1240,7 +1256,20 @@ fun FeedScreen(
                                     )
                                 }
                             }
-                            items(items = feed, key = { it.id }, contentType = { if (it.kind == 30023) "article" else "post" }) { event ->
+                            items(
+                                items = feed,
+                                key = { it.id },
+                                contentType = { ev ->
+                                    when (ev.kind) {
+                                        30023 -> "article"
+                                        20 -> "gallery"
+                                        21, 22 -> "video"
+                                        1068, 6969 -> "poll"
+                                        6 -> "repost"
+                                        else -> "post"
+                                    }
+                                }
+                            ) { event ->
                                 val itemOnReply = { onReply(event) }
                                 val itemOnProfileClick = { onProfileClick(event.pubkey) }
                                 val itemOnNoteClick = { onNoteClick(event) }
@@ -1296,6 +1325,7 @@ fun FeedScreen(
                                 }
                             }
                         }
+                        } // CompositionLocalProvider
 
                         // Keys exclude headers/loaders and stay correct when the displayed feed changes.
                         LaunchedEffect(
@@ -1396,10 +1426,10 @@ private fun FeedItem(
     // Engagement on another post never recomposes this item.
     val engagement by remember(viewModel, event.id) {
         viewModel.eventRepo.engagementVersion(event.id)
-    }.collectAsState(initial = 0)
+    }.collectAsState(initial = viewModel.eventRepo.currentObservationVersion())
     val profileVersion by remember(viewModel, event.pubkey) {
         viewModel.eventRepo.profileVersionFor(event.pubkey)
-    }.collectAsState(initial = 0)
+    }.collectAsState(initial = viewModel.eventRepo.currentObservationVersion())
     val translationState by remember(viewModel, event.id) {
         viewModel.translationRepo.stateFor(event.id)
     }.collectAsState(initial = viewModel.translationRepo.getState(event.id))
@@ -2766,6 +2796,37 @@ private fun TrendingUsersContent(
 
         item {
             Spacer(Modifier.height(80.dp).navigationBarsPadding())
+        }
+    }
+}
+
+@Composable
+private fun ForYouSourcesBar(
+    enabledSources: Set<com.wisp.app.repo.ForYouSource>,
+    onToggleSource: (com.wisp.app.repo.ForYouSource) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        items(com.wisp.app.repo.ForYouSource.entries) { source ->
+            val selected = source in enabledSources
+            Surface(
+                onClick = { onToggleSource(source) },
+                shape = RoundedCornerShape(16.dp),
+                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+            ) {
+                Text(
+                    text = source.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
         }
     }
 }

@@ -17,10 +17,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * UI state for the onboarding topics step. Loads curated "trending" and
- * "all" hashtag sets (kind 30015) from feeds.nostrarchives.com and tracks
- * the user's selections. Publishing is delegated to the existing
- * FeedViewModel.followHashtag / createInterestSet APIs once the user
+ * UI state for the onboarding topics step. Seeds curated popular Nostr topics
+ * locally and tracks the user's selections. Publishing is delegated to the
+ * existing FeedViewModel.followHashtag / createInterestSet APIs once the user
  * continues — this class only owns the pick-list UI state.
  */
 class TopicOnboardingViewModel(app: Application) : AndroidViewModel(app) {
@@ -47,73 +46,39 @@ class TopicOnboardingViewModel(app: Application) : AndroidViewModel(app) {
     fun load(relayPool: RelayPool) {
         if (loadJob != null) return
         loadJob = viewModelScope.launch {
-            launch { loadTopicsFor(relayPool, TRENDING_RELAY, "trending", "topics-trending") }
-            launch { loadTopicsFor(relayPool, ALL_RELAY, "all", "topics-all") }
+            // Try loading NIP-51 curated interest sets from connected read relays,
+            // with an immediate curated local fallback so onboarding never stalls.
+            val relayTags = fetchRelayTopicSets(relayPool)
+            val resolved = (relayTags + CURATED_TOPICS).distinct()
+            _popularTopics.value = resolved.take(18)
+            allTopics = resolved
+            _loadingPopular.value = false
+            filterSuggestions(_query.value)
         }
     }
 
-    private suspend fun loadTopicsFor(
-        relayPool: RelayPool,
-        relayUrl: String,
-        dTag: String,
-        subId: String
-    ) {
-        try {
-            val filter = Filter(kinds = listOf(Nip51.KIND_INTEREST_SET), dTags = listOf(dTag))
-            relayPool.sendToRelayOrEphemeral(relayUrl, ClientMessage.req(subId, filter))
-
-            var newest: NostrEvent? = null
-            collectUntilEose(relayPool, subId, 1, 6_000) { event ->
-                if (event.kind != Nip51.KIND_INTEREST_SET) return@collectUntilEose
-                val curr = newest
-                if (curr == null || event.created_at > curr.created_at) newest = event
-            }
-
-            val tags = newest?.let { Nip51.parseInterestSet(it)?.hashtags?.toList() } ?: emptyList()
-            when (dTag) {
-                "trending" -> {
-                    _popularTopics.value = tags
-                    _loadingPopular.value = false
-                }
-                "all" -> {
-                    allTopics = tags
-                    filterSuggestions(_query.value)
+    private suspend fun fetchRelayTopicSets(relayPool: RelayPool): List<String> {
+        val urls = relayPool.getReadRelayUrls().take(3)
+        if (urls.isEmpty()) return emptyList()
+        val subId = "topics-onboarding-${System.currentTimeMillis()}"
+        val filter = Filter(kinds = listOf(Nip51.KIND_INTEREST_SET), dTags = listOf("trending", "all"), limit = 6)
+        val found = linkedSetOf<String>()
+        return try {
+            relayPool.queryRelays(
+                urls = urls,
+                subId = subId,
+                filters = listOf(filter),
+                timeoutMs = 2_500L
+            ) { re ->
+                if (re.event.kind == Nip51.KIND_INTEREST_SET) {
+                    Nip51.parseInterestSet(re.event)?.hashtags?.let { found.addAll(it) }
                 }
             }
+            found.toList()
         } catch (e: Exception) {
-            Log.e(TAG, "loadTopicsFor($dTag) failed: ${e.message}")
-            if (dTag == "trending") _loadingPopular.value = false
+            Log.d(TAG, "Relay topic fetch skipped: ${e.message}")
+            emptyList()
         }
-    }
-
-    private suspend fun collectUntilEose(
-        relayPool: RelayPool,
-        subId: String,
-        expectedEose: Int,
-        timeoutMs: Long,
-        onEvent: (NostrEvent) -> Unit
-    ) {
-        val done = CompletableDeferred<Unit>()
-        var eoseCount = 0
-
-        val collectJob = viewModelScope.launch {
-            relayPool.relayEvents.collect { relayEvent ->
-                if (relayEvent.subscriptionId == subId) onEvent(relayEvent.event)
-            }
-        }
-        val eoseJob = viewModelScope.launch {
-            relayPool.eoseSignals.collect { id ->
-                if (id == subId) {
-                    eoseCount++
-                    if (eoseCount >= expectedEose) done.complete(Unit)
-                }
-            }
-        }
-
-        withTimeoutOrNull(timeoutMs) { done.await() }
-        collectJob.cancel()
-        eoseJob.cancel()
-        relayPool.closeOnAllRelays(subId)
     }
 
     fun updateQuery(q: String) {
@@ -164,7 +129,11 @@ class TopicOnboardingViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val TAG = "TopicOnboarding"
-        private const val TRENDING_RELAY = "wss://feeds.nostrarchives.com/hashtags/trending"
-        private const val ALL_RELAY = "wss://feeds.nostrarchives.com/hashtags/all"
+        private val CURATED_TOPICS = listOf(
+            "nostr", "bitcoin", "lightning", "privacy", "photography",
+            "music", "art", "tech", "freedom", "opensource",
+            "linux", "security", "memes", "foodstr", "grownostr",
+            "coffeechain", "plebchain", "design", "science", "books"
+        )
     }
 }
