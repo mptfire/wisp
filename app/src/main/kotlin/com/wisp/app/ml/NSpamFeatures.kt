@@ -25,10 +25,6 @@ object NSpamFeatures {
     private val HASHTAG_PATTERN = Regex("""#\w+""")
     private val NONWS_TOKEN = Regex("""\S+""")
 
-    private val EMOJI_PATTERN = Regex(
-        "[\\p{IsEmoji_Presentation}\\p{IsExtended_Pictographic}]"
-    )
-
     private val UNICODE_DIGIT = Regex("\\p{N}")
     private val UNICODE_PUNCT = Regex("\\p{P}")
 
@@ -133,7 +129,7 @@ object NSpamFeatures {
             }
         }
 
-        val emojiCount = EMOJI_PATTERN.findAll(raw).count().toFloat()
+        val emojiCount = countEmojis(raw).toFloat()
         val emojiRatio = if (raw.isNotEmpty()) emojiCount / raw.length else 0f
         val zeroWidthCount = NSpamPreprocessor.countInvisibleChars(raw).toFloat()
         val alphaChars = raw.count { it.isLetter() }
@@ -182,6 +178,33 @@ object NSpamFeatures {
         val index = (absHash % nFeatures).toInt()
         val sign = if (hash >= 0) 1f else -1f
         features[offset + index] += sign
+    }
+
+    internal fun countEmojis(text: String): Int {
+        var count = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = Character.codePointAt(text, i)
+            if (isEmojiCodePoint(cp)) count++
+            i += Character.charCount(cp)
+        }
+        return count
+    }
+
+    private fun isEmojiCodePoint(cp: Int): Boolean = when {
+        cp in 0x1F300..0x1F64F -> true // Misc Symbols & Pictographs, Emoticons
+        cp in 0x1F680..0x1F6FF -> true // Transport & Map Symbols
+        cp in 0x1F7E0..0x1F7EB -> true // Geometric Shapes Extended (colored circles/squares)
+        cp in 0x1F900..0x1FAFF -> true // Supplemental Symbols & Pictographs, Extended-A
+        cp in 0x2600..0x27BF -> true   // Misc Symbols, Dingbats
+        cp in 0x231A..0x23FA -> true   // Watch, hourglass, media controls
+        cp in 0x25AA..0x25FE -> true   // Geometric emoji squares/triangles
+        cp in 0x2B05..0x2B55 -> true   // Arrows, squares, star, circle
+        cp in 0x1F004..0x1F251 -> true // Mahjong, Joker, enclosed emoji
+        cp == 0x203C || cp == 0x2049 || cp == 0x2122 || cp == 0x2139 ||
+            cp in 0x2194..0x21AA || cp == 0x24C2 || cp == 0x2934 || cp == 0x2935 ||
+            cp == 0x3030 || cp == 0x303D || cp == 0x3297 || cp == 0x3299 -> true
+        else -> false
     }
 
     private fun populationStdDev(values: List<Float>): Float {
