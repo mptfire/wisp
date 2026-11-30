@@ -2,6 +2,13 @@
 # Zapstore publisher for Fire Wisp (de.rtard.wisp).
 #
 # Modes:
+#   ./dist/publish-zapstore.sh --keepass [zsp args...]
+#       Fetches the scoped Umbrel release-bunker NIP-46 URI from KeePassXC
+#       (~/Vaults/billy-l1.kdbx / "Zapstore NIP-46 Bunker (Fire Wisp)").
+#
+#   ./dist/publish-zapstore.sh --keepass-check [zsp check args...]
+#       Verifies KeePassXC retrieval + Umbrel bunker via `zsp check`.
+#
 #   ./dist/publish-zapstore.sh --proton [zsp args...]
 #       Fetches the approval-gated NIP-46 bunker:// URI from Proton Pass
 #       (vault: "Billy Proton L2", item: "Zapstore NIP-46 Bunker (Fire Wisp)")
@@ -190,8 +197,26 @@ if [[ -z "${GITHUB_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
   export GITHUB_TOKEN
 fi
 
+load_bunker_from_keepass() {
+  if ! command -v billy-secret >/dev/null 2>&1; then
+    echo "Error: billy-secret not found in PATH ($HOME/.local/bin/billy-secret)" >&2
+    exit 1
+  fi
+  SIGN_WITH="$(billy-secret l1 "${ZSP_KEEPASS_ITEM:-Zapstore NIP-46 Bunker (Fire Wisp)}" Password | tr -d '[:space:]')"
+  if [[ "$SIGN_WITH" != bunker://* ]]; then
+    echo "Error: KeePassXC entry must contain a bunker:// URI." >&2
+    exit 1
+  fi
+}
+
 MODE="interactive"
-if [[ "${1:-}" == "--proton" ]]; then
+if [[ "${1:-}" == "--keepass" ]]; then
+  MODE="keepass"
+  shift
+elif [[ "${1:-}" == "--keepass-check" ]]; then
+  MODE="keepass-check"
+  shift
+elif [[ "${1:-}" == "--proton" ]]; then
   MODE="proton"
   shift
 elif [[ "${1:-}" == "--proton-check" ]]; then
@@ -203,6 +228,16 @@ elif [[ "${1:-}" == "--wizard" ]]; then
 fi
 
 case "$MODE" in
+  keepass)
+    load_bunker_from_keepass
+    echo "Publishing Fire Wisp to Zapstore via KeePassXC L1 + Umbrel release-bunker..."
+    SIGN_WITH="$SIGN_WITH" zsp publish "$@"
+    ;;
+  keepass-check)
+    load_bunker_from_keepass
+    echo "Checking Fire Wisp Zapstore setup via KeePassXC L1 + Umbrel release-bunker..."
+    SIGN_WITH="$SIGN_WITH" zsp check "$@"
+    ;;
   proton)
     load_bunker_from_proton
     echo "Publishing Fire Wisp to Zapstore via Proton Pass NIP-46 bunker ($PROTON_VAULT / $PROTON_ITEM)..."

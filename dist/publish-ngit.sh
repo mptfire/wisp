@@ -2,6 +2,13 @@
 # ngit publisher for Fire Wisp (Android + Web).
 #
 # Modes:
+#   ./dist/publish-ngit.sh --keepass [--relogin] [all|android|web]
+#       Pairs/uses a persistent Umbrel release-bunker profile ("umbrel-firewisp")
+#       backed by KeePassXC (~/Vaults/billy-l1.kdbx / "ngit NIP-46 Bunker (Fire Wisp)").
+#
+#   ./dist/publish-ngit.sh --keepass-check [--relogin]
+#       Verifies KeePassXC retrieval and ngit profile via `ngit account whoami`.
+#
 #   ./dist/publish-ngit.sh --proton [--relogin] [all|android|web]
 #       Pairs/uses a persistent Amber NIP-46 bunker profile ("amber-firewisp")
 #       backed by Proton Pass ("Billy Proton L2" / "ngit NIP-46 Bunker (Fire Wisp)"),
@@ -30,6 +37,14 @@ TARGET=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --keepass)
+      MODE="keepass"
+      shift
+      ;;
+    --keepass-check)
+      MODE="keepass-check"
+      shift
+      ;;
     --proton)
       MODE="proton"
       shift
@@ -48,18 +63,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     all|android|web)
       if [[ -n "$TARGET" ]]; then
-        echo "Usage: $0 [--proton [--relogin] | --proton-check [--relogin] | --use-login] [all|android|web]" >&2
+        echo "Usage: $0 [--keepass [--relogin] | --keepass-check [--relogin] | --proton [--relogin] | --proton-check [--relogin] | --use-login] [all|android|web]" >&2
         exit 2
       fi
       TARGET="$1"
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--proton [--relogin] | --proton-check [--relogin] | --use-login] [all|android|web]"
+      echo "Usage: $0 [--keepass [--relogin] | --keepass-check [--relogin] | --proton [--relogin] | --proton-check [--relogin] | --use-login] [all|android|web]"
       exit 0
       ;;
     *)
-      echo "Usage: $0 [--proton [--relogin] | --proton-check [--relogin] | --use-login] [all|android|web]" >&2
+      echo "Usage: $0 [--keepass [--relogin] | --keepass-check [--relogin] | --proton [--relogin] | --proton-check [--relogin] | --use-login] [all|android|web]" >&2
       exit 2
       ;;
   esac
@@ -303,7 +318,45 @@ ensure_proton_ngit_login() {
   NGIT_AUTH_ARGS=(--signer "$NGIT_PROFILE")
 }
 
+load_bunker_from_keepass() {
+  if ! command -v billy-secret >/dev/null 2>&1; then
+    echo "Error: billy-secret not found in PATH ($HOME/.local/bin/billy-secret)" >&2
+    exit 1
+  fi
+  BUNKER_URI="$(billy-secret l1 "${NGIT_KEEPASS_ITEM:-ngit NIP-46 Bunker (Fire Wisp)}" Password | tr -d '[:space:]')"
+  if [[ "$BUNKER_URI" != bunker://* ]]; then
+    echo "Error: KeePassXC entry must contain a bunker:// URI." >&2
+    exit 1
+  fi
+}
+
+ensure_keepass_ngit_login() {
+  NGIT_PROFILE="${NGIT_KEEPASS_PROFILE:-umbrel-firewisp}"
+  if [[ "$RELOGIN" == false ]] && has_ngit_profile; then
+    echo "Using existing paired ngit NIP-46 profile '$NGIT_PROFILE'."
+  else
+    load_bunker_from_keepass
+    echo "Pairing ngit profile '$NGIT_PROFILE' via KeePassXC L1 + Umbrel release-bunker..."
+    ngit account login --bunker-url "$BUNKER_URI" --profile "$NGIT_PROFILE"
+    unset BUNKER_URI
+    if ! has_ngit_profile; then
+      echo "Error: ngit profile '$NGIT_PROFILE' is not available after bunker login." >&2
+      exit 1
+    fi
+  fi
+  NGIT_AUTH_ARGS=(--signer "$NGIT_PROFILE")
+}
+
 case "$MODE" in
+  keepass)
+    ensure_keepass_ngit_login
+    ;;
+  keepass-check)
+    ensure_keepass_ngit_login
+    echo "=== ngit account whoami ==="
+    ngit account whoami --json
+    exit 0
+    ;;
   proton)
     ensure_proton_ngit_login
     ;;
