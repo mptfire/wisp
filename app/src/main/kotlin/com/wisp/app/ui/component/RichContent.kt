@@ -119,6 +119,7 @@ import com.wisp.app.nostr.toHex
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.NostrUriData
 import com.wisp.app.nostr.Nip29
+import com.wisp.app.nostr.SafeHttp
 import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.GroupPreview
 import com.wisp.app.repo.Nip05Repository
@@ -131,7 +132,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.net.URLEncoder
 
@@ -143,7 +144,9 @@ data class MediaSettings(
     val videoAutoPlay: Boolean = true,
     val videoLoop: Boolean = true,
     val mediaLayoutStyle: com.wisp.app.repo.InterfacePreferences.MediaLayoutStyle =
-        com.wisp.app.repo.InterfacePreferences.MediaLayoutStyle.GALLERY
+        com.wisp.app.repo.InterfacePreferences.MediaLayoutStyle.GALLERY,
+    val linkPreviewsEnabled: Boolean = false,
+    val dmLinkPreviewsEnabled: Boolean = false
 )
 
 val LocalMediaSettings = compositionLocalOf { MediaSettings() }
@@ -2355,9 +2358,11 @@ private fun UnknownMediaContent(
         LaunchedEffect(url) {
             val type = withContext(Dispatchers.IO) {
                 try {
-                    val request = Request.Builder().url(url).head().build()
-                    val client = HttpClientFactory.getShortTimeoutClient()
-                    client.newCall(request).execute().use { response ->
+                    SafeHttp.executeGuardedHead(
+                        url = url,
+                        baseClient = HttpClientFactory.getShortTimeoutClient(),
+                        torActive = HttpClientFactory.isTorActive()
+                    )?.use { response ->
                         response.header("Content-Type")
                     }
                 } catch (_: Exception) {
@@ -3412,52 +3417,59 @@ private val youtubeRegex = Regex(
 )
 
 private suspend fun fetchYoutubeOembed(url: String): OgData? = withContext(Dispatchers.IO) {
+    val safeTarget = SafeHttp.validatePreviewUrl(url) ?: return@withContext null
     try {
-        val encoded = URLEncoder.encode(url, "UTF-8")
-        val request = Request.Builder()
-            .url("https://www.youtube.com/oembed?url=$encoded&format=json")
-            .build()
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@withContext null
-            val body = response.body?.string() ?: return@withContext null
+        val encoded = URLEncoder.encode(safeTarget, "UTF-8")
+        val oembedUrl = "https://www.youtube.com/oembed?url=$encoded&format=json"
+        val response = SafeHttp.executeGuardedPreviewGet(httpClient, oembedUrl) ?: return@withContext null
+        response.use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            val ct = resp.header("Content-Type") ?: ""
+            if (!ct.contains("json", ignoreCase = true)) return@withContext null
+            val body = SafeHttp.readUtf8Capped(resp.body, 65_536) ?: return@withContext null
             val json = JSONObject(body)
-            val videoId = youtubeRegex.find(url)?.groupValues?.get(1)
+            val videoId = youtubeRegex.find(safeTarget)?.groupValues?.get(1)
+            val rawThumb = videoId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }
+                ?: json.optString("thumbnail_url").ifEmpty { null }
+            val safeThumb = rawThumb?.let { SafeHttp.validatePreviewUrl(it) }
             OgData(
                 title = json.optString("title").ifEmpty { null },
                 description = json.optString("author_name").ifEmpty { null },
-                image = videoId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }
-                    ?: json.optString("thumbnail_url").ifEmpty { null },
+                image = safeThumb,
                 siteName = "YouTube"
             )
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Exception) {
         null
     }
 }
 
 private suspend fun fetchOgData(url: String): OgData? = withContext(Dispatchers.IO) {
-    ogCache.get(url)?.let { return@withContext it }
+    val safeUrl = SafeHttp.validatePreviewUrl(url) ?: return@withContext null
+    ogCache.get(safeUrl)?.let { return@withContext it }
     val now = android.os.SystemClock.elapsedRealtime()
-    if ((ogRetryAfter.get(url) ?: 0L) > now) return@withContext null
+    if ((ogRetryAfter.get(safeUrl) ?: 0L) > now) return@withContext null
     // YouTube blocks bot User-Agents; use their oEmbed API instead
-    if (youtubeRegex.containsMatchIn(url)) {
-        val yt = fetchYoutubeOembed(url)
-        if (yt != null) { ogCache.put(url, yt); return@withContext yt }
+    if (youtubeRegex.containsMatchIn(safeUrl)) {
+        val yt = fetchYoutubeOembed(safeUrl)
+        if (yt != null) { ogCache.put(safeUrl, yt); return@withContext yt }
     }
     try {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Mozilla/5.0 (compatible; Wisp/1.0)")
-            .build()
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@withContext null
-            val contentType = response.header("Content-Type") ?: ""
-            if (!contentType.contains("text/html", ignoreCase = true)) return@withContext null
+        val response = SafeHttp.executeGuardedPreviewGet(
+            baseClient = httpClient,
+            rawUrl = safeUrl,
+            headers = mapOf("User-Agent" to "Mozilla/5.0 (compatible; Wisp/1.0)")
+        ) ?: return@withContext null
+        response.use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            val contentType = resp.header("Content-Type") ?: ""
+            val isHtml = contentType.contains("text/html", ignoreCase = true) ||
+                contentType.contains("application/xhtml+xml", ignoreCase = true)
+            if (!isHtml) return@withContext null
             // Read only the first 32KB — OG tags are in <head>
-            val body = response.body?.source()?.let { source ->
-                source.request(32 * 1024)
-                source.buffer.snapshot().utf8()
-            } ?: return@withContext null
+            val body = SafeHttp.readUtf8Capped(resp.body, 32 * 1024) ?: return@withContext null
 
             val ogProps = mutableMapOf<String, String>()
             for (match in ogTagRegex.findAll(body)) {
@@ -3468,16 +3480,20 @@ private suspend fun fetchOgData(url: String): OgData? = withContext(Dispatchers.
                 }
             }
 
+            val resolvedImage = ogProps["image"]?.let { rawImg ->
+                safeUrl.toHttpUrlOrNull()?.resolve(rawImg)?.toString()
+            }?.let { SafeHttp.validatePreviewUrl(it) }
+
             val title = ogProps["title"]
                 ?: titleTagRegex.find(body)?.groupValues?.get(1)?.trim()
             val ogData = OgData(
                 title = title?.let { unescapeHtml(it) },
                 description = ogProps["description"]?.let { unescapeHtml(it) },
-                image = ogProps["image"],
+                image = resolvedImage,
                 siteName = ogProps["site_name"]?.let { unescapeHtml(it) }
             )
             if (ogData.title != null || ogData.image != null) {
-                ogCache.put(url, ogData)
+                ogCache.put(safeUrl, ogData)
                 ogData
             } else null
         }
@@ -3486,8 +3502,8 @@ private suspend fun fetchOgData(url: String): OgData? = withContext(Dispatchers.
     } catch (_: Exception) {
         null
     } finally {
-        if (isActive && ogCache.get(url) == null) {
-            ogRetryAfter.put(url, android.os.SystemClock.elapsedRealtime() + OG_RETRY_DELAY_MS)
+        if (isActive && ogCache.get(safeUrl) == null) {
+            ogRetryAfter.put(safeUrl, android.os.SystemClock.elapsedRealtime() + OG_RETRY_DELAY_MS)
         }
     }
 }
@@ -3562,11 +3578,14 @@ private fun decodeEntity(body: String, named: Map<String, String>): String? {
 
 @Composable
 private fun LinkPreview(url: String) {
-    var ogData by remember(url) { mutableStateOf(ogCache.get(url)) }
+    val autoLoadPreviews = LocalMediaSettings.current.linkPreviewsEnabled
+    val cacheKey = remember(url) { SafeHttp.validatePreviewUrl(url) ?: url }
+    var ogData by remember(cacheKey) { mutableStateOf(ogCache.get(cacheKey)) }
+    var manuallyLoaded by remember(cacheKey) { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
 
-    LaunchedEffect(url) {
-        if (ogData == null) {
+    LaunchedEffect(cacheKey, autoLoadPreviews, manuallyLoaded) {
+        if (ogData == null && (autoLoadPreviews || manuallyLoaded)) {
             ogData = fetchOgData(url)
         }
     }
@@ -3642,10 +3661,13 @@ private fun LinkPreview(url: String) {
             }
         }
     } else {
-        // Loading and failure use the same compact link, without a collapsing spacer.
-        Box(
+        // Opt-in link preview: click URL directly or tap Preview to fetch metadata.
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = url,
@@ -3654,9 +3676,24 @@ private fun LinkPreview(url: String) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .padding(vertical = 2.dp)
+                    .weight(1f)
                     .clickable { uriHandler.openUri(url) }
             )
+            if (!autoLoadPreviews && !manuallyLoaded && SafeHttp.validatePreviewUrl(url) != null) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.clickable { manuallyLoaded = true }
+                ) {
+                    Text(
+                        text = "Preview",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
         }
     }
 }

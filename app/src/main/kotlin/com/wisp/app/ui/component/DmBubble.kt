@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -272,8 +273,30 @@ fun DmBubble(
                             }
                             if (caption.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
+                                val dmMediaSettings = LocalMediaSettings.current.let {
+                                    it.copy(linkPreviewsEnabled = it.dmLinkPreviewsEnabled)
+                                }
+                                CompositionLocalProvider(LocalMediaSettings provides dmMediaSettings) {
+                                    RichContent(
+                                        content = caption,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        linkColor = MaterialTheme.colorScheme.primary,
+                                        emojiMap = resolvedEmojis + message.emojiMap,
+                                        eventRepo = eventRepo,
+                                        onProfileClick = onProfileClick,
+                                        onNoteClick = onNoteClick,
+                                        noteActions = noteActions
+                                    )
+                                }
+                            }
+                        } else {
+                            val dmMediaSettings = LocalMediaSettings.current.let {
+                                it.copy(linkPreviewsEnabled = it.dmLinkPreviewsEnabled)
+                            }
+                            CompositionLocalProvider(LocalMediaSettings provides dmMediaSettings) {
                                 RichContent(
-                                    content = caption,
+                                    content = message.content,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     linkColor = MaterialTheme.colorScheme.primary,
@@ -284,18 +307,6 @@ fun DmBubble(
                                     noteActions = noteActions
                                 )
                             }
-                        } else {
-                            RichContent(
-                                content = message.content,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                linkColor = MaterialTheme.colorScheme.primary,
-                                emojiMap = resolvedEmojis + message.emojiMap,
-                                eventRepo = eventRepo,
-                                onProfileClick = onProfileClick,
-                                onNoteClick = onNoteClick,
-                                noteActions = noteActions
-                            )
                         }
                         // Timestamp at bottom only for sent messages (received shows it in header)
                         if (isSent) {

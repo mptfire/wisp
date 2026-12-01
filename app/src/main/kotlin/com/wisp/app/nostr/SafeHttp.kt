@@ -1,6 +1,7 @@
 package com.wisp.app.nostr
 
 import com.wisp.app.relay.HttpClientFactory
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -8,6 +9,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
+import java.net.UnknownHostException
 
 /**
  * Shared SSRF, redirect, and bounded-body guards for outbound HTTP requests
@@ -81,6 +83,12 @@ object SafeHttp {
                     b0 >= 224)                      // multicast + reserved
             }
             16 -> {
+                val isV4Mapped = (0..9).all { a[it].toInt() == 0 } &&
+                    (a[10].toInt() and 0xFF) == 0xFF &&
+                    (a[11].toInt() and 0xFF) == 0xFF
+                if (isV4Mapped) {
+                    return isPublicUnicast(InetAddress.getByAddress(a.copyOfRange(12, 16)))
+                }
                 val b0 = a[0].toInt() and 0xFF
                 val isGlobalUnicast = (b0 and 0xE0) == 0x20
                 val isUla = (b0 and 0xFE) == 0xFC
@@ -100,6 +108,149 @@ object SafeHttp {
         if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
         if (!isAllowedPublicHost(parsed.host)) return null
         return parsed.toString()
+    }
+
+    /**
+     * Validates untrusted preview / oEmbed URLs (`http` or `https` on standard ports only).
+     * Always rejects raw IP literals, numeric IP shorthands, `localhost`, `.local`, `.internal`,
+     * embedded credentials, and non-standard ports. Never invokes local DNS resolution so Tor
+     * traffic cannot leak clearnet DNS queries.
+     */
+    fun validatePreviewUrl(raw: String, torActive: Boolean = HttpClientFactory.isTorActive()): String? {
+        val parsed = raw.trim().toHttpUrlOrNull() ?: return null
+        val scheme = parsed.scheme.lowercase()
+        val expectedPort = when (scheme) {
+            "https" -> 443
+            "http" -> 80
+            else -> return null
+        }
+        if (parsed.port != expectedPort) return null
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+
+        val host = parsed.host.trim().lowercase().removeSuffix(".")
+        if (host.isEmpty() || host.length > 253) return null
+        if (host.any { it.isWhitespace() || it in setOf('@', '/', '\\', '?', '#') }) return null
+        if (host == "localhost" || host.endsWith(".localhost") ||
+            host.endsWith(".local") || host.endsWith(".internal")
+        ) return null
+
+        val unbracketed = host.removePrefix("[").removeSuffix("]")
+        // Reject raw IPv4, IPv6, and IPv4-mapped literals (plus numeric shorthand below).
+        if (':' in unbracketed || IPV4_LITERAL.matches(unbracketed)) return null
+        val labels = host.split('.')
+        if (labels.size < 2) return null
+        if (labels.all { it.all { ch -> ch.isDigit() } || it.startsWith("0x") }) return null
+        if (!labels.all { DOMAIN_LABEL.matches(it) }) return null
+        // Preserve unused param clarity for callers distinguishing Tor vs clearnet validation.
+        if (torActive && host.endsWith(".onion")) return parsed.toString()
+        return parsed.toString()
+    }
+
+    /**
+     * OkHttp [Dns] implementation that blocks DNS rebinding and resolution into
+     * loopback, RFC 1918, link-local, CGNAT, multicast, or IPv4-mapped private ranges.
+     * ONLY attach when Tor is OFF; when Tor is ON, SOCKS5h resolves remotely.
+     */
+    internal fun ssrfGuardingDns(
+        delegate: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
+    ): Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val addresses = try {
+                delegate(hostname)
+            } catch (e: UnknownHostException) {
+                throw e
+            } catch (e: Exception) {
+                throw UnknownHostException("DNS lookup failed for $hostname").apply { initCause(e) }
+            }
+            if (addresses.isEmpty() || addresses.any { !isPublicUnicast(it) }) {
+                throw UnknownHostException("Blocked non-public IP resolution for $hostname")
+            }
+            return addresses
+        }
+    }
+
+    /**
+     * Executes a Tor-aware SSRF-hardened GET for link previews and oEmbed metadata:
+     * - Tor OFF: attaches post-DNS [ssrfGuardingDns] + manual per-hop redirect validation.
+     * - Tor ON: NEVER resolves DNS locally (no clearnet DNS leak); validates URL syntax
+     *   and re-validates every 3xx `Location` hop while letting SOCKS5h resolve inside Tor.
+     *
+     * Caller owns and must close the returned [Response].
+     */
+    fun executeGuardedPreviewGet(
+        baseClient: OkHttpClient,
+        rawUrl: String,
+        headers: Map<String, String> = emptyMap(),
+        maxRedirects: Int = MAX_REDIRECTS,
+        torActive: Boolean = HttpClientFactory.isTorActive(),
+        dnsDelegate: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
+    ): Response? = executeGuardedPreviewRequest(
+        method = "GET",
+        baseClient = baseClient,
+        rawUrl = rawUrl,
+        headers = headers,
+        maxRedirects = maxRedirects,
+        torActive = torActive,
+        dnsDelegate = dnsDelegate
+    )
+
+    /**
+     * Executes a Tor-aware SSRF-hardened HEAD probe (used for resolving unknown media types).
+     *
+     * Caller owns and must close the returned [Response].
+     */
+    fun executeGuardedHead(
+        url: String,
+        baseClient: OkHttpClient,
+        torActive: Boolean = HttpClientFactory.isTorActive(),
+        maxRedirects: Int = MAX_REDIRECTS,
+        dnsDelegate: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
+    ): Response? = executeGuardedPreviewRequest(
+        method = "HEAD",
+        baseClient = baseClient,
+        rawUrl = url,
+        headers = emptyMap(),
+        maxRedirects = maxRedirects,
+        torActive = torActive,
+        dnsDelegate = dnsDelegate
+    )
+
+    private fun executeGuardedPreviewRequest(
+        method: String,
+        baseClient: OkHttpClient,
+        rawUrl: String,
+        headers: Map<String, String>,
+        maxRedirects: Int,
+        torActive: Boolean,
+        dnsDelegate: (String) -> List<InetAddress>
+    ): Response? {
+        var currentUrl = validatePreviewUrl(rawUrl, torActive) ?: return null
+        val builder = baseClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+        if (!torActive) {
+            builder.dns(ssrfGuardingDns(dnsDelegate))
+        }
+        val client = builder.build()
+
+        for (hop in 0..maxRedirects) {
+            val reqBuilder = Request.Builder().url(currentUrl)
+            if (method == "HEAD") {
+                reqBuilder.head()
+            }
+            for ((k, v) in headers) reqBuilder.header(k, v)
+            val resp = client.newCall(reqBuilder.build()).execute()
+            if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                val loc = resp.header("Location")
+                resp.close()
+                if (loc.isNullOrBlank() || hop == maxRedirects) return null
+                val resolved = currentUrl.toHttpUrlOrNull()?.resolve(loc)?.toString() ?: return null
+                currentUrl = validatePreviewUrl(resolved, torActive) ?: return null
+                continue
+            }
+            return resp
+        }
+        return null
     }
 
     /**

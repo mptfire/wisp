@@ -33,7 +33,7 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        val share = ShareIntentParser.parse(intent)
+        val share = ShareIntentParser.parse(intent, packageName)
         if (share != null) {
             pendingShare.value = share
             return
@@ -69,7 +69,9 @@ class MainActivity : FragmentActivity() {
                     autoLoadMedia = interfacePrefs.isAutoLoadMedia(),
                     videoAutoPlay = interfacePrefs.isVideoAutoPlay(),
                     videoLoop = interfacePrefs.isVideoLoop(),
-                    mediaLayoutStyle = interfacePrefs.getMediaLayoutStyle()
+                    mediaLayoutStyle = interfacePrefs.getMediaLayoutStyle(),
+                    linkPreviewsEnabled = interfacePrefs.isLinkPreviewsEnabled(),
+                    dmLinkPreviewsEnabled = interfacePrefs.isDmLinkPreviewsEnabled()
                 ))
             }
             var translationSettings by remember {
@@ -129,7 +131,9 @@ class MainActivity : FragmentActivity() {
                                 autoLoadMedia = interfacePrefs.isAutoLoadMedia(),
                                 videoAutoPlay = interfacePrefs.isVideoAutoPlay(),
                                 videoLoop = interfacePrefs.isVideoLoop(),
-                                mediaLayoutStyle = interfacePrefs.getMediaLayoutStyle()
+                                mediaLayoutStyle = interfacePrefs.getMediaLayoutStyle(),
+                                linkPreviewsEnabled = interfacePrefs.isLinkPreviewsEnabled(),
+                                dmLinkPreviewsEnabled = interfacePrefs.isDmLinkPreviewsEnabled()
                             )
                             translationSettings = com.wisp.app.translate.TranslationSettings(
                                 enabled = interfacePrefs.isTranslationEnabled(),

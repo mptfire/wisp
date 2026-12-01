@@ -177,6 +177,7 @@ fun ComposeScreen(
     val publishing by viewModel.publishing.collectAsState()
     val error by viewModel.error.collectAsState()
     val uploadedUrls by viewModel.uploadedUrls.collectAsState()
+    val pendingSharedMedia by viewModel.pendingSharedMedia.collectAsState()
     val uploadProgress by viewModel.uploadProgress.collectAsState()
     val countdownSeconds by viewModel.countdownSeconds.collectAsState()
     val countdownTotalSeconds by viewModel.countdownTotalSeconds.collectAsState()
@@ -1325,6 +1326,48 @@ fun ComposeScreen(
 
             // Bottom bar — always visible above keyboard (shared by both modes)
             Column(modifier = Modifier.padding(horizontal = 16.dp).padding(vertical = 12.dp)) {
+                    if (pendingSharedMedia.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            pendingSharedMedia.forEachIndexed { idx, item ->
+                                val kindLabel = when {
+                                    item.mimeType.startsWith("image/") -> "Image ${idx + 1}"
+                                    item.mimeType.startsWith("video/") -> "Video ${idx + 1}"
+                                    else -> "File ${idx + 1}"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "$kindLabel · Uploads on Send",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { viewModel.removePendingSharedMedia(item.uri) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (countdownSeconds != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

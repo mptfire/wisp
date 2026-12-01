@@ -1832,13 +1832,22 @@ fun WispNavHost(
                         for ((index, uri) in uris.withIndex()) {
                             try {
                                 groupRoomUploadProgress = if (total > 1) "Uploading ${index + 1}/$total..." else "Uploading..."
-                                val bytes = groupRoomContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                    ?: continue
-                                val mimeType = groupRoomContext.contentResolver.getType(uri) ?: "application/octet-stream"
-                                val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
-                                val url = feedViewModel.blossomRepo.uploadMedia(bytes, mimeType, ext, activeSigner)
-                                groupRoomViewModel.appendToText(url)
-                            } catch (_: Exception) { }
+                                val uploaded = com.wisp.app.ui.util.MediaUploadHelper.uploadUri(
+                                    context = groupRoomContext,
+                                    uri = uri,
+                                    blossomRepo = feedViewModel.blossomRepo,
+                                    signer = activeSigner
+                                )
+                                groupRoomViewModel.appendToText(uploaded.url)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                android.widget.Toast.makeText(
+                                    groupRoomContext,
+                                    e.message ?: "Media upload failed",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                         groupRoomUploadProgress = null
                     }
@@ -1871,13 +1880,22 @@ fun WispNavHost(
                         for ((index, uri) in uris.withIndex()) {
                             try {
                                 groupRoomUploadProgress = if (total > 1) "Uploading ${index + 1}/$total..." else "Uploading..."
-                                val bytes = groupRoomContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                    ?: continue
-                                val mimeType = groupRoomContext.contentResolver.getType(uri) ?: "application/octet-stream"
-                                val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
-                                val url = feedViewModel.blossomRepo.uploadMedia(bytes, mimeType, ext, activeSigner)
-                                onUrl(url)
-                            } catch (_: Exception) { }
+                                val uploaded = com.wisp.app.ui.util.MediaUploadHelper.uploadUri(
+                                    context = groupRoomContext,
+                                    uri = uri,
+                                    blossomRepo = feedViewModel.blossomRepo,
+                                    signer = activeSigner
+                                )
+                                onUrl(uploaded.url)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                android.widget.Toast.makeText(
+                                    groupRoomContext,
+                                    e.message ?: "Media upload failed",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                         groupRoomUploadProgress = null
                     }
@@ -1995,13 +2013,23 @@ fun WispNavHost(
                 uri ?: run { callback(""); return@rememberLauncherForActivityResult }
                 groupPictureUploadScope.launch {
                     try {
-                        val bytes = groupDetailContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?: return@launch
-                        val mimeType = groupDetailContext.contentResolver.getType(uri) ?: "image/jpeg"
-                        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "jpg"
-                        val url = feedViewModel.blossomRepo.uploadMedia(bytes, mimeType, ext, activeSigner)
-                        callback(url)
-                    } catch (_: Exception) { callback("") }
+                        val uploaded = com.wisp.app.ui.util.MediaUploadHelper.uploadUri(
+                            context = groupDetailContext,
+                            uri = uri,
+                            blossomRepo = feedViewModel.blossomRepo,
+                            signer = activeSigner
+                        )
+                        callback(uploaded.url)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(
+                            groupDetailContext,
+                            e.message ?: "Group picture upload failed",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                        callback("")
+                    }
                 }
             }
             com.wisp.app.ui.screen.GroupDetailScreen(
@@ -2907,14 +2935,22 @@ fun WispNavHost(
                 onUploadEmoji = { contentResolver, uri, onResult ->
                     emojiUploadScope.launch {
                         try {
-                            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                ?: throw Exception("Cannot read file")
-                            val mimeType = contentResolver.getType(uri) ?: "image/png"
-                            val ext = mimeType.substringAfter("/", "png")
-                            val url = feedViewModel.blossomRepo.uploadMedia(bytes, mimeType, ext, feedViewModel.signer)
-                            onResult(url)
+                            val uploaded = com.wisp.app.ui.util.MediaUploadHelper.uploadUri(
+                                context = appContext,
+                                uri = uri,
+                                blossomRepo = feedViewModel.blossomRepo,
+                                signer = feedViewModel.signer
+                            )
+                            onResult(uploaded.url)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             android.util.Log.e("CustomEmoji", "Upload failed: ${e.message}")
+                            android.widget.Toast.makeText(
+                                appContext,
+                                e.message ?: "Emoji upload failed",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
                             onResult("")
                         }
                     }
@@ -3516,13 +3552,22 @@ fun WispNavHost(
                     notifReplyScope.launch {
                         for (uri in uris) {
                             try {
-                                val inputStream = context.contentResolver.openInputStream(uri)
-                                val bytes = inputStream?.use { it.readBytes() } ?: continue
-                                val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                                val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
-                                val url = feedViewModel.blossomRepo.uploadMedia(bytes, mimeType, ext, activeSigner)
-                                onUrl(url)
-                            } catch (_: Exception) {}
+                                val uploaded = com.wisp.app.ui.util.MediaUploadHelper.uploadUri(
+                                    context = context,
+                                    uri = uri,
+                                    blossomRepo = feedViewModel.blossomRepo,
+                                    signer = activeSigner
+                                )
+                                onUrl(uploaded.url)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    e.message ?: "Media upload failed",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     }
                 },

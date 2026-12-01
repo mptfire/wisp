@@ -43,8 +43,10 @@ import com.wisp.app.repo.InterfacePreferences
 import com.wisp.app.repo.ProfileRepository
 import com.wisp.app.repo.RelayListRepository
 import com.wisp.app.R
+import com.wisp.app.ShareIntentParser
 import com.wisp.app.ui.util.GifToMp4Converter
 import com.wisp.app.ui.util.MediaCompressor
+import com.wisp.app.ui.util.MediaUploadHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -103,8 +105,16 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
     private val _uploadProgress = MutableStateFlow<String?>(null)
     val uploadProgress: StateFlow<String?> = _uploadProgress
 
+    data class PendingSharedMedia(
+        val uri: Uri,
+        val mimeType: String
+    )
+
     private val _uploadedUrls = MutableStateFlow<List<String>>(emptyList())
     val uploadedUrls: StateFlow<List<String>> = _uploadedUrls
+
+    private val _pendingSharedMedia = MutableStateFlow<List<PendingSharedMedia>>(emptyList())
+    val pendingSharedMedia: StateFlow<List<PendingSharedMedia>> = _pendingSharedMedia
 
     private val _countdownSeconds = MutableStateFlow<Int?>(null)
     val countdownSeconds: StateFlow<Int?> = _countdownSeconds
@@ -378,16 +388,30 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                 }
                 try {
                     _uploadProgress.value = if (total > 1) "Uploading ${index + 1}/$total..." else "Uploading..."
-                    val (rawBytes, rawMime, rawExt) = readFileFromUri(contentResolver, uri)
-                    val (bytes, mime, ext) = when {
-                        rawMime == "image/gif" -> GifToMp4Converter.convert(rawBytes, getApplication())
-                        rawMime.startsWith("image/") -> MediaCompressor.compressForContent(rawBytes, rawMime).asTriple()
-                        else -> Triple(rawBytes, rawMime, rawExt)
+                    val app = getApplication<Application>()
+                    MediaUploadHelper.validateReadableUri(app, uri)
+                    val detectedMime = contentResolver.getType(uri) ?: "application/octet-stream"
+                    val url: String
+                    val mime: String
+                    val dims: Pair<Int, Int>?
+                    val thumbhash: String?
+                    if (!detectedMime.startsWith("image/")) {
+                        val uploaded = MediaUploadHelper.uploadUri(app, uri, blossomRepo, signer)
+                        url = uploaded.url
+                        mime = uploaded.mimeType
+                        dims = uploaded.dimensions
+                        thumbhash = null
+                    } else {
+                        val (rawBytes, rawMime, _) = readFileFromUri(contentResolver, uri)
+                        val (bytes, outMime, ext) = when (rawMime) {
+                            "image/gif" -> GifToMp4Converter.convert(rawBytes, app)
+                            else -> MediaCompressor.compressForContent(rawBytes, rawMime).asTriple()
+                        }
+                        mime = outMime
+                        dims = extractDimensionsFromBytes(bytes, outMime)
+                        thumbhash = if (outMime.startsWith("image/")) createThumbhash(bytes) else null
+                        url = blossomRepo.uploadMedia(bytes, outMime, ext, signer)
                     }
-                    // Re-extract dimensions from post-pipeline bytes so dim tags match what's uploaded.
-                    val dims = extractDimensionsFromBytes(bytes, mime)
-                    val thumbhash = if (mime.startsWith("image/")) createThumbhash(bytes) else null
-                    val url = blossomRepo.uploadMedia(bytes, mime, ext, signer)
                     editDuringPublication()
                     _uploadedUrls.value = _uploadedUrls.value + url
                     _uploadedMediaMeta[url] = UploadedMediaMeta(
@@ -405,6 +429,8 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                         _content.value = TextFieldValue(newText, TextRange(newText.length))
                         savedStateHandle["draft_content"] = newText
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     _error.value = "Upload failed: ${e.message}"
                     break
@@ -442,8 +468,39 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
             updateContent(TextFieldValue(merged, TextRange(merged.length)))
         }
         if (mediaUris.isNotEmpty()) {
-            uploadMedia(mediaUris, contentResolver, signer)
+            val app = getApplication<Application>()
+            val accepted = mutableListOf<PendingSharedMedia>()
+            var rejectedCount = 0
+            for (uri in mediaUris) {
+                val safe = try {
+                    if (!ShareIntentParser.isSafeSharedUri(uri, app.packageName)) {
+                        false
+                    } else {
+                        MediaUploadHelper.validateReadableUri(app, uri)
+                        true
+                    }
+                } catch (_: SecurityException) {
+                    false
+                }
+                if (!safe) {
+                    rejectedCount++
+                    continue
+                }
+                val mime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
+                accepted.add(PendingSharedMedia(uri = uri, mimeType = mime))
+            }
+            if (accepted.isNotEmpty()) {
+                val existingUris = _pendingSharedMedia.value.map { it.uri }.toSet()
+                _pendingSharedMedia.value = _pendingSharedMedia.value + accepted.filter { it.uri !in existingUris }
+            }
+            if (rejectedCount > 0) {
+                _error.value = "Blocked unsafe or private shared file"
+            }
         }
+    }
+
+    fun removePendingSharedMedia(uri: Uri) {
+        _pendingSharedMedia.value = _pendingSharedMedia.value.filterNot { it.uri == uri }
     }
 
     fun updateContent(value: TextFieldValue) {
@@ -618,11 +675,11 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         val text = materialized.trim()
 
         // Gallery posts can have an empty caption — the media is the content
-        if (text.isBlank() && !_galleryMode.value) {
+        if (text.isBlank() && !_galleryMode.value && _pendingSharedMedia.value.isEmpty()) {
             _error.value = getApplication<Application>().getString(R.string.error_post_empty)
             return
         }
-        if (_galleryMode.value && _uploadedUrls.value.isEmpty()) {
+        if (_galleryMode.value && _uploadedUrls.value.isEmpty() && _pendingSharedMedia.value.isEmpty()) {
             _error.value = "Gallery post requires at least one uploaded image or video"
             return
         }
@@ -666,7 +723,9 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                     _countdownSeconds.value = null
                     _countdownStartedAt.value = null
                 }
-                val sentCount = publishNote(text, s, relayPool, replyTo, quoteTo, outboxRouter, powManager, powPrefs, resolvedEmojis)
+                val resolvedText = uploadPendingSharedMedia(text, s)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val sentCount = publishNote(resolvedText, s, relayPool, replyTo, quoteTo, outboxRouter, powManager, powPrefs, resolvedEmojis)
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (sentCount != 0) {
                     onNotePublished?.invoke()
@@ -689,6 +748,44 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         }
         publicationJob = task
         task.start()
+    }
+
+    private suspend fun uploadPendingSharedMedia(
+        initialText: String,
+        signer: NostrSigner
+    ): String {
+        val staged = _pendingSharedMedia.value
+        if (staged.isEmpty()) return initialText
+
+        val app = getApplication<Application>()
+        var updatedText = initialText
+        val remaining = staged.toMutableList()
+        try {
+            val total = staged.size
+            for ((index, item) in staged.withIndex()) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                _uploadProgress.value = if (total > 1) "Uploading ${index + 1}/$total..." else "Uploading..."
+                val uploaded = MediaUploadHelper.uploadUri(app, item.uri, blossomRepo, signer)
+                _uploadedUrls.value = _uploadedUrls.value + uploaded.url
+                _uploadedMediaMeta[uploaded.url] = UploadedMediaMeta(
+                    mimeType = uploaded.mimeType,
+                    dimensions = uploaded.dimensions
+                )
+                if (_galleryMode.value && uploaded.mimeType.startsWith("video/")) {
+                    _galleryHasVideo.value = true
+                }
+                if (!_galleryMode.value) {
+                    updatedText = if (updatedText.isBlank()) uploaded.url else "$updatedText\n${uploaded.url}"
+                    _content.value = TextFieldValue(updatedText, TextRange(updatedText.length))
+                    savedStateHandle["draft_content"] = updatedText
+                }
+                remaining.remove(item)
+                _pendingSharedMedia.value = remaining.toList()
+            }
+            return updatedText
+        } finally {
+            _uploadProgress.value = null
+        }
     }
 
     fun cancelPublish() {
@@ -1267,6 +1364,7 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         savedStateHandle.remove<Array<String>>("draft_mentions")
         _error.value = null
         _uploadedUrls.value = emptyList()
+        _pendingSharedMedia.value = emptyList()
         _uploadProgress.value = null
         _explicit.value = false
         _hashtags.value = emptyList()

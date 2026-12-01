@@ -61,6 +61,7 @@ class Nip46Signer(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val relays = mutableListOf<Relay>()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Nip46.RpcResponse>>()
+    private val inFlightPayloads = ConcurrentHashMap<String, String>()
     private val authTriggeredIds = ConcurrentHashMap.newKeySet<String>()
     private val subId = "nip46-${clientPubkeyHex.take(8)}"
 
@@ -88,33 +89,79 @@ class Nip46Signer(
     }
 
     private fun attachRelay(relay: Relay) {
+        relay.onConnectionStateChanged = { connected ->
+            if (connected && !disposed) {
+                relay.clearPendingMessages()
+                subscribeOnRelay(relay)
+                resendInFlightOnRelay(relay)
+            } else {
+                relay.clearPendingMessages()
+            }
+        }
         scope.launch {
-            relay.connectionState.collect { connected ->
-                if (connected && !disposed) {
-                    subscribeOnRelay(relay)
-                }
+            relay.authChallenges.collect {
+                Log.w(TAG, "Bunker relay ${relay.config.url} requested NIP-42 AUTH")
             }
         }
         scope.launch {
             relay.messages.collect { msg ->
-                if (msg is RelayMessage.EventMsg && msg.event.kind == Nip46.KIND_NOSTR_CONNECT) {
-                    val parsed = Nip46.parseResponseEvent(
-                        event = msg.event,
-                        clientPrivkey = clientPrivkey,
-                        expectedSignerPubkeyHex = session.remoteSignerPubkeyHex
-                    ) ?: return@collect
-                    val (resp, respondedNip04) = parsed
-                    if (respondedNip04) useNip04 = true
+                when (msg) {
+                    is RelayMessage.EventMsg -> {
+                        if (msg.event.kind == Nip46.KIND_NOSTR_CONNECT) {
+                            val parsed = Nip46.parseResponseEvent(
+                                event = msg.event,
+                                clientPrivkey = clientPrivkey,
+                                expectedSignerPubkeyHex = session.remoteSignerPubkeyHex
+                            )
+                            if (parsed == null) {
+                                Log.w(
+                                    TAG,
+                                    "Dropped kind-24133 from ${msg.event.pubkey.take(8)} on ${relay.config.url} " +
+                                        "(expected=${session.remoteSignerPubkeyHex.take(8)})"
+                                )
+                                return@collect
+                            }
+                            val (resp, respondedNip04) = parsed
+                            if (respondedNip04) useNip04 = true
 
-                    val authUrl = Nip46.extractSafeAuthUrl(resp)
-                    if (authUrl != null) {
-                        authTriggeredIds.add(resp.id)
-                        Nip46AuthBridge.requestAuthUrl(authUrl)
-                        return@collect
+                            val authUrl = Nip46.extractSafeAuthUrl(resp)
+                            if (authUrl != null) {
+                                authTriggeredIds.add(resp.id)
+                                inFlightPayloads.remove(resp.id)
+                                Nip46AuthBridge.requestAuthUrl(authUrl)
+                                return@collect
+                            }
+
+                            val target = pending.remove(resp.id)
+                            if (target == null) {
+                                Log.d(TAG, "Ignored late/unknown NIP-46 response req=${resp.id.take(8)} from ${relay.config.url}")
+                            } else {
+                                target.complete(resp)
+                            }
+                        }
                     }
-
-                    pending.remove(resp.id)?.complete(resp)
+                    is RelayMessage.Ok -> {
+                        if (!msg.accepted) {
+                            Log.w(TAG, "Bunker relay ${relay.config.url} rejected event=${msg.eventId.take(8)}: ${msg.message}")
+                        }
+                    }
+                    is RelayMessage.Closed -> {
+                        Log.w(TAG, "Bunker relay ${relay.config.url} closed sub=${msg.subscriptionId}: ${msg.message}")
+                    }
+                    is RelayMessage.Notice -> {
+                        Log.w(TAG, "Bunker relay ${relay.config.url} notice: ${msg.message}")
+                    }
+                    else -> {}
                 }
+            }
+        }
+    }
+
+    private fun resendInFlightOnRelay(relay: Relay) {
+        for ((reqId, msg) in inFlightPayloads.entries) {
+            if (pending.containsKey(reqId) && !authTriggeredIds.contains(reqId)) {
+                val sent = relay.send(msg, queueIfDisconnected = false)
+                Log.d(TAG, "Re-sent in-flight NIP-46 req=${reqId.take(8)} after reconnect to ${relay.config.url} sent=$sent")
             }
         }
     }
@@ -126,7 +173,8 @@ class Nip46Signer(
             pTags = listOf(clientPubkeyHex),
             since = since
         )
-        relay.send(ClientMessage.req(subId, filter))
+        relay.send(ClientMessage.req(subId, filter), queueIfDisconnected = false)
+        Log.d(TAG, "Subscribed $subId on ${relay.config.url} since=$since")
     }
 
     private suspend fun awaitAnyConnected(timeoutMs: Long = 15_000L): Boolean {
@@ -156,6 +204,8 @@ class Nip46Signer(
 
     internal fun pendingCountForTest(): Int = pending.size
 
+    internal fun inFlightCountForTest(): Int = inFlightPayloads.size
+
     private suspend fun sendRpc(
         method: String,
         params: List<String>,
@@ -180,13 +230,19 @@ class Nip46Signer(
                 )
             }
             val msg = ClientMessage.event(event)
-            var sentCount = relays.count { it.send(msg) }
+            inFlightPayloads[reqId] = msg
+            var sentCount = relays.count { it.send(msg, queueIfDisconnected = false) }
             if (sentCount == 0 && awaitAnyConnected(timeoutMs = 5_000L)) {
-                sentCount = relays.count { it.send(msg) }
+                sentCount = relays.count { it.send(msg, queueIfDisconnected = false) }
             }
             if (sentCount == 0) {
                 throw BunkerSignerException("Failed to send NIP-46 request to bunker relays")
             }
+            Log.d(
+                TAG,
+                "Sending NIP-46 method=$method req=${reqId.take(8)} relays=$sentCount/${relays.size} " +
+                    "nip04=$useNip04 timeoutMs=$timeoutMs"
+            )
 
             val response = try {
                 withTimeout(timeoutMs) { deferred.await() }
@@ -195,6 +251,11 @@ class Nip46Signer(
                 if (authTriggeredIds.contains(reqId)) {
                     withTimeout(60_000L) { deferred.await() }
                 } else {
+                    Log.w(
+                        TAG,
+                        "Timed out waiting for NIP-46 method=$method req=${reqId.take(8)} " +
+                            "connected=${relays.count { it.isConnected }}/${relays.size}"
+                    )
                     throw BunkerSignerException("Bunker timed out waiting for $method")
                 }
             }
@@ -206,6 +267,7 @@ class Nip46Signer(
                 ?: throw BunkerSignerException("Bunker returned empty result for $method")
         } finally {
             pending.remove(reqId)
+            inFlightPayloads.remove(reqId)
             authTriggeredIds.remove(reqId)
         }
     }
@@ -266,8 +328,12 @@ class Nip46Signer(
         disposed = true
         pending.values.forEach { it.cancel() }
         pending.clear()
+        inFlightPayloads.clear()
         authTriggeredIds.clear()
-        relays.forEach { it.forceDisconnect() }
+        relays.forEach {
+            it.onConnectionStateChanged = null
+            it.forceDisconnect()
+        }
         relays.clear()
         clientPrivkey.fill(0)
         scope.cancel()
@@ -373,7 +439,7 @@ object Nip46Connector {
                         )
                     }
                     val msg = ClientMessage.event(event)
-                    relays.forEach { it.send(msg) }
+                    relays.forEach { it.send(msg, queueIfDisconnected = false) }
                     val (resp, respondedNip04) = try {
                         withTimeout(timeoutMs) { deferred.await() }
                     } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
@@ -553,7 +619,7 @@ object Nip46Connector {
                 val pkMsg = ClientMessage.event(pkEvent)
                 relays.forEach { relay ->
                     if (!relay.isConnected) relay.connect()
-                    relay.send(pkMsg)
+                    relay.send(pkMsg, queueIfDisconnected = false)
                 }
 
                 (withTimeoutOrNull(8_000L) { pkDeferred.await() }
@@ -561,7 +627,7 @@ object Nip46Connector {
                         // Retry once in case sockets reconnected after returning from the signer app
                         relays.forEach { relay ->
                             if (!relay.isConnected) relay.connect()
-                            relay.send(pkMsg)
+                            relay.send(pkMsg, queueIfDisconnected = false)
                         }
                         withTimeoutOrNull(20_000L) { pkDeferred.await() }
                     })

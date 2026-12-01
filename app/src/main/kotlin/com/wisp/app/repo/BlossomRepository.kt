@@ -7,6 +7,7 @@ import com.wisp.app.nostr.EncryptedMedia
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.NostrSigner
 import com.wisp.app.nostr.SafeHttp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,10 +15,18 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.security.MessageDigest
 
-class BlossomRepository(private val context: Context, pubkeyHex: String? = null) {
+class BlossomRepository(
+    private val context: Context,
+    pubkeyHex: String? = null,
+    private val clientProvider: (() -> OkHttpClient)? = null
+) {
     private var activePubkey = pubkeyHex
     private var prefs: SharedPreferences =
         context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
@@ -36,12 +45,16 @@ class BlossomRepository(private val context: Context, pubkeyHex: String? = null)
         prefs.registerOnSharedPreferenceChangeListener(prefsListener)
     }
 
-    private val httpClient
-        get() = com.wisp.app.relay.HttpClientFactory.createHttpClient(
-            connectTimeoutSeconds = 30,
-            readTimeoutSeconds = 60,
-            writeTimeoutSeconds = 60
-        )
+    private val httpClient: OkHttpClient
+        get() {
+            clientProvider?.let { return it() }
+            val (connectSec, readSec, writeSec) = uploadTimeoutsSeconds()
+            return com.wisp.app.relay.HttpClientFactory.createHttpClient(
+                connectTimeoutSeconds = connectSec,
+                readTimeoutSeconds = readSec,
+                writeTimeoutSeconds = writeSec
+            )
+        }
 
     fun updateFromEvent(event: NostrEvent) {
         if (event.kind != Blossom.KIND_SERVER_LIST) return
@@ -106,14 +119,13 @@ class BlossomRepository(private val context: Context, pubkeyHex: String? = null)
         val mediaType = mimeType.toMediaType()
         val body = fileBytes.toRequestBody(mediaType)
 
-        // Build ordered server list with Primal as final fallback
-        // nostr.build uses blossom.band for their Blossom endpoint — substitute transparently
-        val serverList = loadServers().map { url ->
+        // Configured user servers only (fail closed — never silently fall back to third-party servers).
+        // nostr.build uses blossom.band for their Blossom endpoint — substitute transparently.
+        val candidates = loadServers().map { url ->
             if (url.trimEnd('/').equals("https://nostr.build", ignoreCase = true)) {
                 "https://blossom.band"
             } else url
-        }
-        val candidates = (serverList + Blossom.DEFAULT_SERVER + Blossom.FALLBACK_SERVER).distinct()
+        }.distinct()
 
         var lastException: Exception? = null
         for (server in candidates) {
@@ -121,11 +133,78 @@ class BlossomRepository(private val context: Context, pubkeyHex: String? = null)
                 return@withContext uploadToServer(
                     server, body, mediaAuthHeader, mimeType, sha256Hex, ::getUploadAuthHeader
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastException = e
             }
         }
-        throw lastException ?: Exception("Upload failed: no servers available")
+        throw lastException ?: Exception("Upload failed: no servers configured")
+    }
+
+    /**
+     * File-backed media upload that computes SHA-256 and streams the HTTP PUT body
+     * in chunks without loading large videos into a heap [ByteArray].
+     */
+    suspend fun uploadMediaFile(
+        file: File,
+        mimeType: String,
+        ext: String,
+        signer: NostrSigner? = null
+    ): String = withContext(Dispatchers.IO) {
+        val sha256Hex = sha256HexFile(file)
+        val mediaAuthHeader = if (signer != null) {
+            Blossom.createMediaAuth(signer, sha256Hex)
+        } else {
+            val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
+            Blossom.createMediaAuth(keypair.privkey, keypair.pubkey, sha256Hex)
+        }
+        var uploadAuthHeader: String? = null
+        suspend fun getUploadAuthHeader(): String {
+            uploadAuthHeader?.let { return it }
+            val header = if (signer != null) {
+                Blossom.createUploadAuth(signer, sha256Hex)
+            } else {
+                val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
+                Blossom.createUploadAuth(keypair.privkey, keypair.pubkey, sha256Hex)
+            }
+            uploadAuthHeader = header
+            return header
+        }
+        val body = file.asRequestBody(mimeType.toMediaType())
+
+        val candidates = loadServers().map { url ->
+            if (url.trimEnd('/').equals("https://nostr.build", ignoreCase = true)) {
+                "https://blossom.band"
+            } else url
+        }.distinct()
+
+        var lastException: Exception? = null
+        for (server in candidates) {
+            try {
+                return@withContext uploadToServer(
+                    server, body, mediaAuthHeader, mimeType, sha256Hex, ::getUploadAuthHeader
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastException = e
+            }
+        }
+        throw lastException ?: Exception("Upload failed: no servers configured")
+    }
+
+    private fun sha256HexFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(65_536)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     /**
@@ -202,7 +281,7 @@ class BlossomRepository(private val context: Context, pubkeyHex: String? = null)
                     urlField
                 }
                 response.code in unsupportedStatusCodes -> null
-                else -> throw Exception("Upload failed: ${response.code} ${response.message}")
+                else -> throw Exception(buildUploadError(response))
             }
         }
     }
@@ -235,12 +314,11 @@ class BlossomRepository(private val context: Context, pubkeyHex: String? = null)
         }
         val body = encrypted.encryptedBytes.toRequestBody("application/octet-stream".toMediaType())
 
-        val serverList = loadServers().map { url ->
+        val candidates = loadServers().map { url ->
             if (url.trimEnd('/').equals("https://nostr.build", ignoreCase = true)) {
                 "https://blossom.band"
             } else url
-        }
-        val candidates = (serverList + Blossom.DEFAULT_SERVER + Blossom.FALLBACK_SERVER).distinct()
+        }.distinct()
 
         var lastException: Exception? = null
         for (server in candidates) {
@@ -254,11 +332,13 @@ class BlossomRepository(private val context: Context, pubkeyHex: String? = null)
                     encryptedSha256Hex = encrypted.encryptedSha256Hex,
                     originalSize = fileBytes.size.toLong()
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastException = e
             }
         }
-        throw lastException ?: Exception("Upload failed: no servers available")
+        throw lastException ?: Exception("Upload failed: no servers configured")
     }
 
     /**
@@ -299,11 +379,29 @@ class BlossomRepository(private val context: Context, pubkeyHex: String? = null)
                 }
                 return urlField
             }
-            throw Exception("Upload failed: ${response.code} ${response.message}")
+            throw Exception(buildUploadError(response))
+        }
+    }
+
+    private fun buildUploadError(response: okhttp3.Response): String {
+        val xReason = response.header("X-Reason")?.trim()?.takeIf { it.isNotEmpty() }
+        val bodyReason = if (xReason == null) {
+            SafeHttp.readUtf8Capped(response.body, 512)?.trim()?.takeIf { it.isNotEmpty() }
+        } else null
+        val reason = xReason ?: bodyReason ?: response.message.trim().takeIf { it.isNotEmpty() }
+        return if (reason != null) {
+            "Upload failed (HTTP ${response.code}): $reason"
+        } else {
+            "Upload failed: HTTP ${response.code}"
         }
     }
 
     companion object {
+        internal fun uploadTimeoutsSeconds(
+            torEnabled: Boolean = TorPreferences.isEnabled()
+        ): Triple<Long, Long, Long> =
+            if (torEnabled) Triple(60L, 120L, 120L) else Triple(30L, 60L, 60L)
+
         private fun prefsName(pubkeyHex: String?): String =
             if (pubkeyHex != null) "wisp_prefs_$pubkeyHex" else "wisp_prefs"
 

@@ -113,6 +113,8 @@ fun InterfaceScreen(
     var newNotesHidden by remember { mutableStateOf(interfacePrefs.isNewNotesButtonHidden()) }
     var clientTagEnabled by remember { mutableStateOf(interfacePrefs.isClientTagEnabled()) }
     var autoLoadMedia by remember { mutableStateOf(interfacePrefs.isAutoLoadMedia()) }
+    var linkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isLinkPreviewsEnabled()) }
+    var dmLinkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isDmLinkPreviewsEnabled()) }
     var videoAutoPlay by remember { mutableStateOf(interfacePrefs.isVideoAutoPlay()) }
     var videoLoop by remember { mutableStateOf(interfacePrefs.isVideoLoop()) }
     var mediaLayout by remember { mutableStateOf(interfacePrefs.getMediaLayoutStyle()) }
@@ -457,6 +459,52 @@ fun InterfaceScreen(
                     onCheckedChange = {
                         autoLoadMedia = it
                         interfacePrefs.setAutoLoadMedia(it)
+                        onChanged()
+                    },
+                    colors = wispSwitchColors()
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-fetch feed link previews", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Fetches page titles and thumbnails for links in public posts (off by default for privacy)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = linkPreviewsEnabled,
+                    onCheckedChange = {
+                        linkPreviewsEnabled = it
+                        interfacePrefs.setLinkPreviewsEnabled(it)
+                        onChanged()
+                    },
+                    colors = wispSwitchColors()
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-fetch DM link previews", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Allows automatic link previews inside private messages (off by default to prevent IP/DNS leaks)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = dmLinkPreviewsEnabled,
+                    onCheckedChange = {
+                        dmLinkPreviewsEnabled = it
+                        interfacePrefs.setDmLinkPreviewsEnabled(it)
                         onChanged()
                     },
                     colors = wispSwitchColors()

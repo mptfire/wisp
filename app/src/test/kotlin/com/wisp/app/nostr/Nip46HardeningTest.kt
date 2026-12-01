@@ -111,6 +111,7 @@ class Nip46HardeningTest {
             }
             assertTrue("Expected BunkerSignerException, got $thrown", thrown is BunkerSignerException)
             assertEquals(0, signer.pendingCountForTest())
+            assertEquals(0, signer.inFlightCountForTest())
         } finally {
             signer.disconnect()
             server.close()
