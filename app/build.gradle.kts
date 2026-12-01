@@ -57,8 +57,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 97
-        versionName = "1.3.6"
+        versionCode = 98
+        versionName = "1.3.7"
         resValue("string", "app_name", "Fire Wisp")
 
         ndk {

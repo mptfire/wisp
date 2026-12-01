@@ -1,3 +1,18 @@
+## Fire Wisp 1.3.7 (versionCode 98)
+
+- **Onboarding & Multi-Account Isolation**:
+  - Scoped onboarding cancellation so pressing Back or Cancel during new-account profile setup never wipes existing accounts, local keys, signer sessions, or wallet seeds.
+- **NIP-46 Remote Signer (Bunker) Stability**:
+  - Fixed `pending` map leaks on request-build errors, moved NIP-44 encryption and JSON serialization off the main thread, added follow-list (`kind 3`) compaction with fail-closed 64 KB limits (no silent NIP-04 downgrade), scaled RPC timeouts for Tor, and wired UI error collection across `UserProfile`, `SocialActionManager`, `ListCrudManager`, `Compose`, `Feed`, and `Drafts`.
+  - Fixed bunker relay reconnect subscription races and stale-request queue floods, and added idempotent in-flight RPC resends across relay drops.
+- **Privacy, Backups & Link Previews**:
+  - Added Android `@xml/data_extraction_rules` (`allowBackup="false"`, `fullBackupContent="false"`) excluding ObjectBox databases, preferences, and media caches from cloud backups and Device-to-Device transfers.
+  - Defaulted link previews OFF in feeds and DMs with tap-to-preview chips and opt-in Interface settings, and routed YouTube oEmbed, OpenGraph previews, and unknown-media `HEAD` probes through a single Tor-aware SSRF-hardened HTTP client with per-hop redirect validation and zero clearnet DNS calls under Tor.
+- **Blossom Media Uploads & Android Share Hardening**:
+  - Removed silent third-party public Blossom fallbacks, added Tor-aware upload timeouts and real HTTP status/`X-Reason` error reporting, stripped EXIF/GPS metadata on static images across all upload flows while preserving animated GIFs and streaming large videos from temp files, and hardened `ACTION_SEND` sharing to reject `file://` and app-private URIs while staging shared media locally until explicit Send.
+
+---
+
 ## Fire Wisp 1.3.6 (versionCode 97)
 
 - **Crash Reporting & Predictive-Back Stability**:
