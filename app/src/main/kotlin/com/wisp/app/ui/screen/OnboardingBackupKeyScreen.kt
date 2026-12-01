@@ -55,6 +55,7 @@ fun OnboardingBackupKeyScreen(
     onCancel: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    com.wisp.app.ui.component.SecureWhileVisible()
     val scope = rememberCoroutineScope()
     val npub by authViewModel.npub.collectAsState()
     val nsec = remember { authViewModel.getCurrentNsec() }

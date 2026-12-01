@@ -244,6 +244,7 @@ private fun PrivateKeySection(
     avatarUrl: String? = null
 ) {
     val context = LocalContext.current
+    com.wisp.app.ui.component.SecureWhileVisible()
 
     Text(
         text = stringResource(R.string.settings_private_key),

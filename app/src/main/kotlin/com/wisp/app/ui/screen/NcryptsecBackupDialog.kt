@@ -41,6 +41,7 @@ fun NcryptsecBackupDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    com.wisp.app.ui.component.SecureWhileVisible()
     val scope = rememberCoroutineScope()
     var passphrase by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
