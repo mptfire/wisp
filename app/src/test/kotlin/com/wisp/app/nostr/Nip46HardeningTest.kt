@@ -1,0 +1,121 @@
+package com.wisp.app.nostr
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.ServerSocket
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.Executors
+
+class Nip46HardeningTest {
+
+    @Test
+    fun buildFollowTagsDeduplicatesPreservesHintsAndStripsTrailingBlanks() {
+        val pk1 = "a".repeat(64)
+        val pk2 = "b".repeat(64)
+        val tags = Nip02.buildFollowTags(
+            listOf(
+                Nip02.FollowEntry(pk1.uppercase(), relayHint = " ", petname = ""),
+                Nip02.FollowEntry(pk1, relayHint = "wss://relay.firewisp.de", petname = "alice"),
+                Nip02.FollowEntry(pk2, relayHint = null, petname = null)
+            )
+        )
+        assertEquals(
+            listOf(
+                listOf("p", pk1, "wss://relay.firewisp.de", "alice"),
+                listOf("p", pk2)
+            ),
+            tags
+        )
+    }
+
+    @Test
+    fun oversizedNip46PayloadFailsClosedWithoutNip04Downgrade() {
+        val clientKeys = Keys.generate()
+        val remoteKeys = Keys.generate()
+        val remotePubHex = remoteKeys.pubkey.toHex()
+        val huge = "x".repeat(Nip46.MAX_NIP44_PLAINTEXT_BYTES + 1)
+        val req = Nip46.RpcRequest(id = "req-huge", method = "sign_event", params = listOf(huge))
+
+        val ex = assertThrows(BunkerSignerException::class.java) {
+            Nip46.buildRequestEvent(
+                clientPrivkey = clientKeys.privkey,
+                remoteSignerPubkeyHex = remotePubHex,
+                request = req,
+                useNip04 = false
+            )
+        }
+        assertTrue(ex.message!!.contains("65535"))
+    }
+
+    @Test
+    fun rpcTimeoutsScaleUpUnderTor() {
+        assertEquals(90_000L, Nip46Signer.defaultRpcTimeoutMs(torEnabled = true))
+        assertEquals(45_000L, Nip46Signer.defaultRpcTimeoutMs(torEnabled = false))
+    }
+
+    @Test
+    fun pendingMapNeverLeaksWhenSendRpcFailsAtBuildRequestEvent() = runTest {
+        val clientKeys = Keys.generate()
+        val remoteKeys = Keys.generate()
+        val server = ServerSocket(0)
+        val executor = Executors.newSingleThreadExecutor()
+        val socketTask = executor.submit {
+            val client = server.accept()
+            val reader = BufferedReader(InputStreamReader(client.getInputStream()))
+            var wsKey: String? = null
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                if (line.startsWith("Sec-WebSocket-Key:", ignoreCase = true)) {
+                    wsKey = line.substringAfter(":").trim()
+                }
+            }
+            val accept = Base64.getEncoder().encodeToString(
+                MessageDigest.getInstance("SHA-1")
+                    .digest((wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.ISO_8859_1))
+            )
+            val response = ("HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: $accept\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+            client.getOutputStream().write(response)
+            client.getOutputStream().flush()
+            Thread.sleep(1500)
+            client.close()
+        }
+
+        val session = Nip46.BunkerSession(
+            userPubkeyHex = remoteKeys.pubkey.toHex(),
+            remoteSignerPubkeyHex = remoteKeys.pubkey.toHex(),
+            clientPrivkeyHex = clientKeys.privkey.toHex(),
+            relays = listOf("ws://127.0.0.1:${server.localPort}"),
+            useNip04 = false
+        )
+        val signer = Nip46Signer(session)
+        try {
+            // 900 follow tags pushes serialized unsigned event + JSON-RPC wrapper past 65,535 bytes
+            val manyFollows = (0 until 900).map { i ->
+                listOf("p", "%064x".format(i + 1))
+            }
+            var thrown: Throwable? = null
+            try {
+                signer.signEvent(kind = 3, content = "", tags = manyFollows)
+            } catch (t: Throwable) {
+                thrown = t
+            }
+            assertTrue("Expected BunkerSignerException, got $thrown", thrown is BunkerSignerException)
+            assertEquals(0, signer.pendingCountForTest())
+        } finally {
+            signer.disconnect()
+            server.close()
+            socketTask.cancel(true)
+            executor.shutdownNow()
+        }
+    }
+}

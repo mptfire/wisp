@@ -24,6 +24,7 @@ import java.security.SecureRandom
  */
 object Nip46 {
     const val KIND_NOSTR_CONNECT = 24133
+    const val MAX_NIP44_PLAINTEXT_BYTES = 65_535
 
     val DEFAULT_NOSTRCONNECT_RELAYS = listOf(
         "wss://bucket.coracle.social",
@@ -191,6 +192,12 @@ object Nip46 {
             val shared = Nip04.computeSharedSecret(privkey, peerBytes)
             Nip04.encrypt(plaintext, shared)
         } else {
+            val plaintextBytes = plaintext.toByteArray(Charsets.UTF_8).size
+            if (plaintextBytes !in 1..MAX_NIP44_PLAINTEXT_BYTES) {
+                throw BunkerSignerException(
+                    "Payload too large for remote signing ($plaintextBytes bytes; max $MAX_NIP44_PLAINTEXT_BYTES bytes)"
+                )
+            }
             val convKey = Nip44.getConversationKey(privkey, peerBytes)
             Nip44.encrypt(plaintext, convKey)
         }

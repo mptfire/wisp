@@ -204,6 +204,11 @@ class KeyRepository(private val context: Context) {
         editor.remove("signer_package_$pubkeyHex")
         editor.remove("bunker_session_$pubkeyHex")
 
+        context.getSharedPreferences("wisp_onboarding_flags", Context.MODE_PRIVATE)
+            .edit()
+            .remove(keyBackupConfirmedKey(pubkeyHex))
+            .apply()
+
         // If removing the active account, clear legacy keys
         if (getPubkeyHex() == pubkeyHex) {
             editor.remove("pubkey")
@@ -326,18 +331,40 @@ class KeyRepository(private val context: Context) {
     }
 
     /**
-     * Whether the current key has been backed up (or needs no backup, e.g.
-     * read-only). Global, not per-account: a fresh signup resets it, and the
-     * mandatory backup step on relaunch depends on it surviving process death.
+     * Whether the key for [pubkeyHex] has been backed up (or needs no backup, e.g.
+     * read-only). Scoped per pubkey so starting/cancelling onboarding for a second
+     * account never clobbers another account's state across process death.
      */
-    fun setKeyBackupConfirmed(confirmed: Boolean) {
-        context.getSharedPreferences("wisp_onboarding_flags", Context.MODE_PRIVATE)
-            .edit().putBoolean("key_backup_confirmed", confirmed).apply()
+    fun setKeyBackupConfirmed(confirmed: Boolean, pubkeyHex: String? = getPubkeyHex()) {
+        val sp = context.getSharedPreferences("wisp_onboarding_flags", Context.MODE_PRIVATE)
+        val editor = sp.edit()
+        if (pubkeyHex != null) {
+            editor.putBoolean(keyBackupConfirmedKey(pubkeyHex), confirmed)
+        } else {
+            editor.putBoolean("key_backup_confirmed", confirmed)
+        }
+        editor.apply()
     }
 
-    fun isKeyBackupConfirmed(): Boolean =
+    fun isKeyBackupConfirmed(pubkeyHex: String? = getPubkeyHex()): Boolean {
+        val sp = context.getSharedPreferences("wisp_onboarding_flags", Context.MODE_PRIVATE)
+        return if (pubkeyHex != null) {
+            sp.getBoolean(keyBackupConfirmedKey(pubkeyHex), false)
+        } else {
+            sp.getBoolean("key_backup_confirmed", false)
+        }
+    }
+
+    fun clearOnboardingStateForAccount(pubkeyHex: String) {
         context.getSharedPreferences("wisp_onboarding_flags", Context.MODE_PRIVATE)
-            .getBoolean("key_backup_confirmed", false)
+            .edit()
+            .remove(keyBackupConfirmedKey(pubkeyHex))
+            .apply()
+        context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
+            .edit()
+            .remove("onboarding_done")
+            .apply()
+    }
 
     fun getSigningMode(): SigningMode {
         val mode = encPrefs.getString("signing_mode", null) ?: return SigningMode.LOCAL
@@ -492,5 +519,8 @@ class KeyRepository(private val context: Context) {
     companion object {
         private fun prefsName(pubkeyHex: String?): String =
             if (pubkeyHex != null) "wisp_prefs_$pubkeyHex" else "wisp_prefs"
+
+        private fun keyBackupConfirmedKey(pubkeyHex: String): String =
+            "key_backup_confirmed_$pubkeyHex"
     }
 }

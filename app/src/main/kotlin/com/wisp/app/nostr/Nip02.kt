@@ -20,20 +20,35 @@ object Nip02 {
     }
 
     fun buildFollowTags(follows: List<FollowEntry>): List<List<String>> {
-        return follows.map { entry ->
-            listOfNotNull("p", entry.pubkey, entry.relayHint ?: "", entry.petname).let { parts ->
-                // Trim trailing empty strings
-                parts.dropLastWhile { it.isEmpty() }
+        val deduped = LinkedHashMap<String, FollowEntry>(follows.size)
+        for (entry in follows) {
+            val normalized = entry.pubkey.trim().lowercase()
+            if (normalized.isEmpty()) continue
+            val relayHint = entry.relayHint?.trim()?.ifBlank { null }
+            val petname = entry.petname?.trim()?.ifBlank { null }
+            val existing = deduped[normalized]
+            if (existing == null) {
+                deduped[normalized] = FollowEntry(normalized, relayHint, petname)
+            } else {
+                deduped[normalized] = FollowEntry(
+                    pubkey = normalized,
+                    relayHint = existing.relayHint ?: relayHint,
+                    petname = existing.petname ?: petname
+                )
             }
+        }
+        return deduped.values.map { entry ->
+            listOfNotNull("p", entry.pubkey, entry.relayHint ?: "", entry.petname)
+                .dropLastWhile { it.isEmpty() }
         }
     }
 
     fun addFollow(current: List<FollowEntry>, pubkey: String): List<FollowEntry> {
-        if (current.any { it.pubkey == pubkey }) return current
-        return current + FollowEntry(pubkey)
+        if (current.any { it.pubkey.equals(pubkey, ignoreCase = true) }) return current
+        return current + FollowEntry(pubkey.lowercase())
     }
 
     fun removeFollow(current: List<FollowEntry>, pubkey: String): List<FollowEntry> {
-        return current.filter { it.pubkey != pubkey }
+        return current.filter { !it.pubkey.equals(pubkey, ignoreCase = true) }
     }
 }

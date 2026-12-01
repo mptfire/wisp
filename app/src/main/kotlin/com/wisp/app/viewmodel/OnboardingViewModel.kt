@@ -510,7 +510,15 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
             follows = Nip02.addFollow(follows, pubkey)
         }
         val tags = Nip02.buildFollowTags(follows)
-        val event = s.signEvent(kind = 3, content = "", tags = tags)
+        val event = try {
+            s.signEvent(kind = 3, content = "", tags = tags)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _error.value = com.wisp.app.nostr.formatSigningError("Onboarding follow list", e)
+            keyRepo.markOnboardingComplete()
+            return
+        }
         contactRepo.updateFromEvent(event)
         keyRepo.markOnboardingComplete()
 

@@ -58,6 +58,16 @@ class LocalSigner(
 // --- NIP-55 Remote Signer (Content Resolver + Intent Fallback) ---
 
 class SignerRejectedException(message: String) : Exception(message)
+
+internal fun formatSigningError(action: String, error: Throwable): String {
+    val detail = error.message?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        error is BunkerSignerException && detail != null -> detail
+        error is SignerRejectedException && detail != null -> detail
+        detail != null -> "$action failed: $detail"
+        else -> "$action failed"
+    }
+}
 class SignerCancelledException(message: String) : Exception(message)
 
 /**

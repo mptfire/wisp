@@ -11,10 +11,13 @@ import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.NostrSigner
 import com.wisp.app.relay.RelayPool
 import com.wisp.app.repo.DeletedEventsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -30,6 +33,9 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _scheduledLoading = MutableStateFlow(false)
     val scheduledLoading: StateFlow<Boolean> = _scheduledLoading
+
+    private val _actionError = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val actionError: SharedFlow<String> = _actionError
 
     private var draftsLoaded = false
     private val draftsSubId = "drafts_${System.currentTimeMillis()}"
@@ -59,6 +65,13 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
                 if (dTag != null &&
                     deletedEventsRepo?.isAddressDeleted(Nip37.KIND_DRAFT, signer.pubkeyHex, dTag) == true) {
                     _drafts.value = _drafts.value.filter { it.dTag != dTag }
+                    return@collect
+                }
+
+                if (event.content.isBlank()) {
+                    if (dTag != null) {
+                        _drafts.value = _drafts.value.filter { it.dTag != dTag }
+                    }
                     return@collect
                 }
 
@@ -155,8 +168,10 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
                 val tags = Nip09.buildDeletionTags(eventId, 1)
                 val event = signer.signEvent(kind = 5, content = "", tags = tags)
                 relayPool.sendToRelayOrEphemeral(relayUrl, ClientMessage.event(event), skipBadCheck = true)
-            } catch (_: Exception) {
-                // Best effort
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Delete scheduled post", e))
             }
         }
     }
@@ -182,16 +197,18 @@ class DraftsViewModel(app: Application) : AndroidViewModel(app) {
 
                 // Also publish an empty-content replacement so clients that don't honor NIP-09
                 // (or that use the replace-by-address semantics of NIP-37) still observe deletion.
+                // Blank content goes unencrypted because NIP-44 requires 1..65535 plaintext bytes.
                 val replacementTags = Nip37.buildDraftTags(dTag, 1)
-                val encrypted = signer.nip44Encrypt("", signer.pubkeyHex)
                 val replacement = signer.signEvent(
                     kind = Nip37.KIND_DRAFT,
-                    content = encrypted,
+                    content = "",
                     tags = replacementTags
                 )
                 relayPool.sendToWriteRelays(ClientMessage.event(replacement))
-            } catch (_: Exception) {
-                // Best effort
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Delete draft", e))
             }
         }
     }

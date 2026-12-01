@@ -45,9 +45,12 @@ import com.wisp.app.repo.RelayListRepository
 import com.wisp.app.R
 import com.wisp.app.ui.util.GifToMp4Converter
 import com.wisp.app.ui.util.MediaCompressor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -93,6 +96,9 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
+
+    private val _actionError = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val actionError: SharedFlow<String> = _actionError
 
     private val _uploadProgress = MutableStateFlow<String?>(null)
     val uploadProgress: StateFlow<String?> = _uploadProgress
@@ -1221,8 +1227,10 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                     tags = wrapperTags
                 )
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
-            } catch (_: Exception) {
-                // Best effort
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Save draft", e))
             }
         }
     }
@@ -1234,16 +1242,18 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
 
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
             try {
+                // Blank content goes unencrypted because NIP-44 requires 1..65535 plaintext bytes.
                 val tags = Nip37.buildDraftTags(dTag, 1)
-                val encrypted = signer.nip44Encrypt("", signer.pubkeyHex)
                 val event = signer.signEvent(
                     kind = Nip37.KIND_DRAFT,
-                    content = encrypted,
+                    content = "",
                     tags = tags
                 )
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
-            } catch (_: Exception) {
-                // Best effort
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Clear draft", e))
             }
         }
     }

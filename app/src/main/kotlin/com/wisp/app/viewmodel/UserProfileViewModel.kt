@@ -28,10 +28,13 @@ import com.wisp.app.repo.KeyRepository
 import com.wisp.app.repo.RelayHintStore
 import com.wisp.app.repo.RelayListRepository
 import com.wisp.app.relay.SubscriptionManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -98,6 +101,9 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _followProfileVersion = MutableStateFlow(0)
     val followProfileVersion: StateFlow<Int> = _followProfileVersion
+
+    private val _actionError = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val actionError: SharedFlow<String> = _actionError
 
     private val _notesSortMode = MutableStateFlow(ProfileSortMode.RECENCY)
     val notesSortMode: StateFlow<ProfileSortMode> = _notesSortMode
@@ -822,10 +828,16 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
 
         val tags = Nip02.buildFollowTags(newList)
         viewModelScope.launch {
-            val event = s.signEvent(kind = 3, content = "", tags = tags)
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
-            contactRepo.updateFromEvent(event)
-            _isFollowing.value = contactRepo.isFollowing(targetPubkey)
+            try {
+                val event = s.signEvent(kind = 3, content = "", tags = tags)
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                contactRepo.updateFromEvent(event)
+                _isFollowing.value = contactRepo.isFollowing(targetPubkey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Follow update", e))
+            }
         }
     }
 }

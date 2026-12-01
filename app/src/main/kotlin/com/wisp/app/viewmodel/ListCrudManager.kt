@@ -17,6 +17,7 @@ import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.InterestRepository
 import com.wisp.app.repo.ListRepository
 import com.wisp.app.repo.MetadataFetcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,8 +40,21 @@ class ListCrudManager(
     private val scope: CoroutineScope,
     private val processingContext: CoroutineContext,
     private val getSigner: () -> NostrSigner?,
-    private val getUserPubkey: () -> String?
+    private val getUserPubkey: () -> String?,
+    private val onError: (String) -> Unit = {}
 ) {
+    private fun launchSigned(action: String, block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(com.wisp.app.nostr.formatSigningError(action, e))
+            }
+        }
+    }
+
     // -- Follow Set (kind 30000) CRUD --
 
     fun createList(name: String, isPrivate: Boolean = false) {
@@ -49,7 +63,7 @@ class ListCrudManager(
         val dTag = title.lowercase().replace(Regex("[^a-z0-9-_]"), "-")
         if (isPrivate) {
             val (tags, plaintext) = Nip51.buildFollowSetPrivate(dTag, emptySet(), title = title)
-            scope.launch {
+            launchSigned("Create list") {
                 val encrypted = s.nip44Encrypt(plaintext, s.pubkeyHex)
                 val event = s.signEvent(kind = Nip51.KIND_FOLLOW_SET, content = encrypted, tags = tags)
                 eventRepo.cacheEvent(event)
@@ -58,7 +72,7 @@ class ListCrudManager(
             }
         } else {
             val tags = Nip51.buildFollowSetTags(dTag, emptySet(), title = title)
-            scope.launch {
+            launchSigned("Create list") {
                 val event = s.signEvent(kind = Nip51.KIND_FOLLOW_SET, content = "", tags = tags)
                 eventRepo.cacheEvent(event)
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -75,7 +89,7 @@ class ListCrudManager(
         val title = existing.name.takeIf { it != existing.dTag }
         if (existing.isPrivate) {
             val (tags, plaintext) = Nip51.buildFollowSetPrivate(dTag, newMembers, title = title)
-            scope.launch {
+            launchSigned("Add to list") {
                 val encrypted = s.nip44Encrypt(plaintext, myPubkey)
                 val event = s.signEvent(kind = Nip51.KIND_FOLLOW_SET, content = encrypted, tags = tags)
                 eventRepo.cacheEvent(event)
@@ -84,7 +98,7 @@ class ListCrudManager(
             }
         } else {
             val tags = Nip51.buildFollowSetTags(dTag, newMembers, title = title)
-            scope.launch {
+            launchSigned("Add to list") {
                 val event = s.signEvent(kind = Nip51.KIND_FOLLOW_SET, content = "", tags = tags)
                 eventRepo.cacheEvent(event)
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -101,7 +115,7 @@ class ListCrudManager(
         val title = existing.name.takeIf { it != existing.dTag }
         if (existing.isPrivate) {
             val (tags, plaintext) = Nip51.buildFollowSetPrivate(dTag, newMembers, title = title)
-            scope.launch {
+            launchSigned("Remove from list") {
                 val hasContent = newMembers.isNotEmpty() || title != null
                 val encrypted = if (hasContent) s.nip44Encrypt(plaintext, myPubkey) else ""
                 val event = s.signEvent(kind = Nip51.KIND_FOLLOW_SET, content = encrypted, tags = tags)
@@ -111,7 +125,7 @@ class ListCrudManager(
             }
         } else {
             val tags = Nip51.buildFollowSetTags(dTag, newMembers, title = title)
-            scope.launch {
+            launchSigned("Remove from list") {
                 val event = s.signEvent(kind = Nip51.KIND_FOLLOW_SET, content = "", tags = tags)
                 eventRepo.cacheEvent(event)
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -124,7 +138,7 @@ class ListCrudManager(
         val s = getSigner() ?: return
         val myPubkey = s.pubkeyHex
         val deletionTags = Nip09.buildAddressableDeletionTags(Nip51.KIND_FOLLOW_SET, myPubkey, dTag)
-        scope.launch {
+        launchSigned("Delete list") {
             val deleteEvent = s.signEvent(kind = 5, content = "", tags = deletionTags)
             relayPool.sendToWriteRelays(ClientMessage.event(deleteEvent))
             listRepo.removeList(myPubkey, dTag)
@@ -149,7 +163,7 @@ class ListCrudManager(
         val dTag = title.lowercase().replace(Regex("[^a-z0-9-_]"), "-")
         if (isPrivate) {
             val (tags, plaintext) = Nip51.buildBookmarkSetPrivate(dTag, emptySet(), title = title)
-            scope.launch {
+            launchSigned("Create bookmark set") {
                 val encrypted = s.nip44Encrypt(plaintext, s.pubkeyHex)
                 val event = s.signEvent(kind = Nip51.KIND_BOOKMARK_SET, content = encrypted, tags = tags)
                 eventRepo.cacheEvent(event)
@@ -158,7 +172,7 @@ class ListCrudManager(
             }
         } else {
             val tags = Nip51.buildBookmarkSetTags(dTag, emptySet(), title = title)
-            scope.launch {
+            launchSigned("Create bookmark set") {
                 val event = s.signEvent(kind = Nip51.KIND_BOOKMARK_SET, content = "", tags = tags)
                 eventRepo.cacheEvent(event)
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -176,7 +190,7 @@ class ListCrudManager(
         val hints = eventRepo.getRelayHintsForEvents(newIds)
         if (existing.isPrivate) {
             val (tags, plaintext) = Nip51.buildBookmarkSetPrivate(dTag, newIds, existing.coordinates, existing.hashtags, title = title, relayHints = hints)
-            scope.launch {
+            launchSigned("Add bookmark") {
                 val encrypted = s.nip44Encrypt(plaintext, myPubkey)
                 val event = s.signEvent(kind = Nip51.KIND_BOOKMARK_SET, content = encrypted, tags = tags)
                 eventRepo.cacheEvent(event)
@@ -185,7 +199,7 @@ class ListCrudManager(
             }
         } else {
             val tags = Nip51.buildBookmarkSetTags(dTag, newIds, existing.coordinates, existing.hashtags, title = title, relayHints = hints)
-            scope.launch {
+            launchSigned("Add bookmark") {
                 val event = s.signEvent(kind = Nip51.KIND_BOOKMARK_SET, content = "", tags = tags)
                 eventRepo.cacheEvent(event)
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -203,7 +217,7 @@ class ListCrudManager(
         val hints = eventRepo.getRelayHintsForEvents(newIds)
         if (existing.isPrivate) {
             val (tags, plaintext) = Nip51.buildBookmarkSetPrivate(dTag, newIds, existing.coordinates, existing.hashtags, title = title, relayHints = hints)
-            scope.launch {
+            launchSigned("Remove bookmark") {
                 val hasContent = newIds.isNotEmpty() || existing.coordinates.isNotEmpty() || existing.hashtags.isNotEmpty() || title != null
                 val encrypted = if (hasContent) s.nip44Encrypt(plaintext, myPubkey) else ""
                 val event = s.signEvent(kind = Nip51.KIND_BOOKMARK_SET, content = encrypted, tags = tags)
@@ -213,7 +227,7 @@ class ListCrudManager(
             }
         } else {
             val tags = Nip51.buildBookmarkSetTags(dTag, newIds, existing.coordinates, existing.hashtags, title = title, relayHints = hints)
-            scope.launch {
+            launchSigned("Remove bookmark") {
                 val event = s.signEvent(kind = Nip51.KIND_BOOKMARK_SET, content = "", tags = tags)
                 eventRepo.cacheEvent(event)
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -226,7 +240,7 @@ class ListCrudManager(
         val s = getSigner() ?: return
         val myPubkey = s.pubkeyHex
         val deletionTags = Nip09.buildAddressableDeletionTags(Nip51.KIND_BOOKMARK_SET, myPubkey, dTag)
-        scope.launch {
+        launchSigned("Delete bookmark set") {
             val deleteEvent = s.signEvent(kind = 5, content = "", tags = deletionTags)
             relayPool.sendToWriteRelays(ClientMessage.event(deleteEvent))
             bookmarkSetRepo.removeSet(myPubkey, dTag)
@@ -261,7 +275,7 @@ class ListCrudManager(
         val newHashtags = (existing?.hashtags ?: emptySet()) + hashtag.lowercase()
         val title = existing?.name?.takeIf { it != dTag }
         val tags = Nip51.buildInterestSetTags(dTag, newHashtags, title = title)
-        scope.launch {
+        launchSigned("Follow hashtag") {
             val event = s.signEvent(kind = Nip51.KIND_INTEREST_SET, content = "", tags = tags)
             eventRepo.cacheEvent(event)
             relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -276,7 +290,7 @@ class ListCrudManager(
         val newHashtags = (existing?.hashtags ?: emptySet()) + hashtags.map { it.lowercase() }
         val title = setTitle ?: existing?.name?.takeIf { it != dTag }
         val tags = Nip51.buildInterestSetTags(dTag, newHashtags, title = title)
-        scope.launch {
+        launchSigned("Follow hashtags") {
             val event = s.signEvent(kind = Nip51.KIND_INTEREST_SET, content = "", tags = tags)
             eventRepo.cacheEvent(event)
             relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -290,7 +304,7 @@ class ListCrudManager(
         val newHashtags = existing.hashtags - hashtag.lowercase()
         val title = existing.name.takeIf { it != dTag }
         val tags = Nip51.buildInterestSetTags(dTag, newHashtags, title = title)
-        scope.launch {
+        launchSigned("Unfollow hashtag") {
             val event = s.signEvent(kind = Nip51.KIND_INTEREST_SET, content = "", tags = tags)
             eventRepo.cacheEvent(event)
             relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -303,7 +317,7 @@ class ListCrudManager(
         val title = name.trim()
         val dTag = title.lowercase().replace(Regex("[^a-z0-9-_]"), "-")
         val tags = Nip51.buildInterestSetTags(dTag, emptySet(), title = title)
-        scope.launch {
+        launchSigned("Create interest set") {
             val event = s.signEvent(kind = Nip51.KIND_INTEREST_SET, content = "", tags = tags)
             eventRepo.cacheEvent(event)
             relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -315,7 +329,7 @@ class ListCrudManager(
         val s = getSigner() ?: return
         val existing = interestRepo.getSet(dTag) ?: return
         val tags = Nip51.buildInterestSetTags(dTag, existing.hashtags, title = newName.trim())
-        scope.launch {
+        launchSigned("Rename interest set") {
             val event = s.signEvent(kind = Nip51.KIND_INTEREST_SET, content = "", tags = tags)
             eventRepo.cacheEvent(event)
             relayPool.sendToWriteRelays(ClientMessage.event(event))
@@ -329,7 +343,7 @@ class ListCrudManager(
         // Persist the deletion locally so any future event for this coord returned by a relay is silently dropped.
         eventRepo.deletedEventsRepo?.markDeletedAddress(Nip51.KIND_INTEREST_SET, myPubkey, dTag)
         val deletionTags = Nip09.buildAddressableDeletionTags(Nip51.KIND_INTEREST_SET, myPubkey, dTag)
-        scope.launch {
+        launchSigned("Delete interest set") {
             val deleteEvent = s.signEvent(kind = 5, content = "", tags = deletionTags)
             relayPool.sendToWriteRelays(ClientMessage.event(deleteEvent))
             interestRepo.removeSet(dTag)
@@ -342,7 +356,7 @@ class ListCrudManager(
         val s = getSigner() ?: return
         val dTag = name.trim().lowercase().replace(Regex("[^a-z0-9-_]"), "-")
         val tags = Nip30.buildEmojiSetTags(dTag, name.trim(), emojis)
-        scope.launch {
+        launchSigned("Create emoji set") {
             val event = s.signEvent(kind = Nip30.KIND_EMOJI_SET, content = "", tags = tags)
             relayPool.sendToWriteRelays(ClientMessage.event(event))
             customEmojiRepo.updateFromEvent(event)
@@ -352,7 +366,7 @@ class ListCrudManager(
     fun updateEmojiSet(dTag: String, title: String, emojis: List<CustomEmoji>) {
         val s = getSigner() ?: return
         val tags = Nip30.buildEmojiSetTags(dTag, title, emojis)
-        scope.launch {
+        launchSigned("Update emoji set") {
             val event = s.signEvent(kind = Nip30.KIND_EMOJI_SET, content = "", tags = tags)
             relayPool.sendToWriteRelays(ClientMessage.event(event))
             customEmojiRepo.updateFromEvent(event)
@@ -363,7 +377,7 @@ class ListCrudManager(
         val s = getSigner() ?: return
         val myPubkey = s.pubkeyHex
         val deletionTags = Nip09.buildAddressableDeletionTags(Nip30.KIND_EMOJI_SET, myPubkey, dTag)
-        scope.launch {
+        launchSigned("Delete emoji set") {
             val deleteEvent = s.signEvent(kind = 5, content = "", tags = deletionTags)
             relayPool.sendToWriteRelays(ClientMessage.event(deleteEvent))
         }
@@ -372,7 +386,7 @@ class ListCrudManager(
     fun publishUserEmojiList(emojis: List<CustomEmoji>, setRefs: List<String>) {
         val s = getSigner() ?: return
         val tags = Nip30.buildUserEmojiListTags(emojis, setRefs)
-        scope.launch {
+        launchSigned("Update emoji list") {
             val event = s.signEvent(kind = Nip30.KIND_USER_EMOJI_LIST, content = "", tags = tags)
             relayPool.sendToWriteRelays(ClientMessage.event(event))
             customEmojiRepo.updateFromEvent(event)

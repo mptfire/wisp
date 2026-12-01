@@ -30,6 +30,7 @@ import com.wisp.app.repo.DeletedEventsRepository
 import com.wisp.app.repo.InterfacePreferences
 import com.wisp.app.repo.PowPreferences
 import com.wisp.app.repo.ZapSender
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,7 +71,8 @@ class SocialActionManager(
     private val relayListRepo: RelayListRepository,
     private val scope: CoroutineScope,
     private val getSigner: () -> NostrSigner?,
-    private val getUserPubkey: () -> String?
+    private val getUserPubkey: () -> String?,
+    private val onError: (String) -> Unit = {}
 ) {
     private val _zapInProgress = MutableStateFlow<Set<String>>(emptySet())
     val zapInProgress: StateFlow<Set<String>> = _zapInProgress
@@ -80,6 +82,15 @@ class SocialActionManager(
 
     private val _zapError = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val zapError: SharedFlow<String> = _zapError
+
+    private val _actionError = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val actionError: SharedFlow<String> = _actionError
+
+    private fun emitActionError(action: String, error: Throwable) {
+        val msg = com.wisp.app.nostr.formatSigningError(action, error)
+        _actionError.tryEmit(msg)
+        onError(msg)
+    }
 
     // Prevent rapid repeated taps from publishing multiple kind-6 events for one note.
     private val repostActionsInProgress = ConcurrentHashMap.newKeySet<String>()
@@ -113,20 +124,28 @@ class SocialActionManager(
 
             followCheckJob?.cancel()
             followCheckJob = scope.launch {
-                val relayList = fetchMyFollowListFromRelays()
-                if (_pendingFirstFollow.value == null) return@launch // user already dismissed
-                if (!relayList.isNullOrEmpty()) {
-                    // Relay returned an existing follow list — add and publish silently.
+                try {
+                    val relayList = fetchMyFollowListFromRelays()
+                    if (_pendingFirstFollow.value == null) return@launch // user already dismissed
+                    if (!relayList.isNullOrEmpty()) {
+                        // Relay returned an existing follow list — add and publish silently.
+                        _pendingFirstFollow.value = null
+                        _firstFollowCheckDone.value = false
+                        val newList = Nip02.addFollow(relayList, pubkey)
+                        val tags = Nip02.buildFollowTags(newList)
+                        val event = s.signEvent(kind = 3, content = "", tags = tags)
+                        relayPool.sendToWriteRelays(ClientMessage.event(event))
+                        contactRepo.updateFromEvent(event)
+                    } else {
+                        // Confirmed no existing list — let user decide.
+                        _firstFollowCheckDone.value = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
                     _pendingFirstFollow.value = null
                     _firstFollowCheckDone.value = false
-                    val newList = Nip02.addFollow(relayList, pubkey)
-                    val tags = Nip02.buildFollowTags(newList)
-                    val event = s.signEvent(kind = 3, content = "", tags = tags)
-                    relayPool.sendToWriteRelays(ClientMessage.event(event))
-                    contactRepo.updateFromEvent(event)
-                } else {
-                    // Confirmed no existing list — let user decide.
-                    _firstFollowCheckDone.value = true
+                    emitActionError("Follow", e)
                 }
             }
             return
@@ -139,9 +158,15 @@ class SocialActionManager(
         }
         val tags = Nip02.buildFollowTags(newList)
         scope.launch {
-            val event = s.signEvent(kind = 3, content = "", tags = tags)
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
-            contactRepo.updateFromEvent(event)
+            try {
+                val event = s.signEvent(kind = 3, content = "", tags = tags)
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                contactRepo.updateFromEvent(event)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Follow update", e)
+            }
         }
     }
 
@@ -156,9 +181,15 @@ class SocialActionManager(
         val newList = Nip02.addFollow(currentList, pubkey)
         val tags = Nip02.buildFollowTags(newList)
         scope.launch {
-            val event = s.signEvent(kind = 3, content = "", tags = tags)
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
-            contactRepo.updateFromEvent(event)
+            try {
+                val event = s.signEvent(kind = 3, content = "", tags = tags)
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                contactRepo.updateFromEvent(event)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Follow", e)
+            }
         }
     }
 
@@ -190,9 +221,15 @@ class SocialActionManager(
         }
         val tags = Nip02.buildFollowTags(currentList)
         scope.launch {
-            val event = s.signEvent(kind = 3, content = "", tags = tags)
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
-            contactRepo.updateFromEvent(event)
+            try {
+                val event = s.signEvent(kind = 3, content = "", tags = tags)
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                contactRepo.updateFromEvent(event)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Follow all", e)
+            }
         }
     }
 
@@ -243,19 +280,25 @@ class SocialActionManager(
             return
         }
         scope.launch {
-            val privateJson = Nip51.buildMuteListContent(
-                blockedPubkeys = muteRepo.getBlockedPubkeys(),
-                mutedWords = muteRepo.getMutedWords(),
-                mutedThreads = muteRepo.getMutedThreads(),
-                extraTags = muteRepo.getPreservedPrivateOtherTags()
-            )
-            val encrypted = s.nip44Encrypt(privateJson, s.pubkeyHex)
-            val event = s.signEvent(
-                kind = Nip51.KIND_MUTE_LIST,
-                content = encrypted,
-                tags = muteRepo.getPreservedPublicTags()
-            )
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
+            try {
+                val privateJson = Nip51.buildMuteListContent(
+                    blockedPubkeys = muteRepo.getBlockedPubkeys(),
+                    mutedWords = muteRepo.getMutedWords(),
+                    mutedThreads = muteRepo.getMutedThreads(),
+                    extraTags = muteRepo.getPreservedPrivateOtherTags()
+                )
+                val encrypted = s.nip44Encrypt(privateJson, s.pubkeyHex)
+                val event = s.signEvent(
+                    kind = Nip51.KIND_MUTE_LIST,
+                    content = encrypted,
+                    tags = muteRepo.getPreservedPublicTags()
+                )
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Mute list update", e)
+            }
         }
     }
 
@@ -294,7 +337,10 @@ class SocialActionManager(
                     outboxRouter.publishToInbox(msg, event.pubkey)
                     eventRepo.addEvent(repostEvent)
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Repost", e)
             } finally {
                 repostActionsInProgress.remove(event.id)
             }
@@ -335,7 +381,11 @@ class SocialActionManager(
                     )
                     _reactionSent.tryEmit(Unit)
                     customEmojiRepo.recordEmojiUsage(emoji)
-                } catch (_: Exception) {}
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emitActionError("Private reaction", e)
+                }
             }
             return
         }
@@ -395,7 +445,11 @@ class SocialActionManager(
                     _reactionSent.tryEmit(Unit)
                     customEmojiRepo.recordEmojiUsage(emoji)
                 }
-            } catch (_: Exception) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Reaction", e)
+            }
         }
     }
 
@@ -414,8 +468,14 @@ class SocialActionManager(
         val hints = eventRepo.getRelayHintsForEvents(ids)
         val tags = Nip51.buildPinListTags(ids, relayHints = hints)
         scope.launch {
-            val event = s.signEvent(kind = Nip51.KIND_PIN_LIST, content = "", tags = tags)
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
+            try {
+                val event = s.signEvent(kind = Nip51.KIND_PIN_LIST, content = "", tags = tags)
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Pin list update", e)
+            }
         }
     }
 
@@ -428,7 +488,11 @@ class SocialActionManager(
                 relayPool.sendToWriteRelays(ClientMessage.event(deletionEvent))
                 deletedEventsRepo.markDeleted(eventId)
                 eventRepo.removeEvent(eventId)
-            } catch (_: Exception) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Delete note", e)
+            }
         }
     }
 
@@ -632,7 +696,11 @@ class SocialActionManager(
                 }
                 // Optimistically add to eventRepo so UI updates immediately
                 eventRepo.addEvent(event)
-            } catch (_: Exception) {}
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emitActionError("Poll vote", e)
+            }
         }
     }
 

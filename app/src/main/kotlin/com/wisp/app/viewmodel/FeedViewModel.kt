@@ -59,12 +59,14 @@ import com.wisp.app.repo.TranslationRepository
 import com.wisp.app.repo.RelayListRepository
 import com.wisp.app.repo.RelaySetRepository
 import com.wisp.app.repo.ZapSender
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.Nip51
 import com.wisp.app.nostr.RelaySet
 import android.content.Context
 import com.wisp.app.nostr.Filter
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -387,19 +389,24 @@ class FeedViewModel @JvmOverloads constructor(
         onRelayFeedEventReceived = { feedSub.onRelayFeedEventReceived() }
     )
 
+    private val _actionError = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val actionError: SharedFlow<String> = _actionError
+
     val socialActions: SocialActionManager = SocialActionManager(
         relayPool, outboxRouter, eventRepo, contactRepo, muteRepo, notifRepo, dmRepo,
         pinRepo, deletedEventsRepo, { activeWalletProvider }, customEmojiRepo, zapSender, powPrefs, interfacePrefs,
         relayListRepo, accountScope,
         getSigner = { signer },
-        getUserPubkey = { getUserPubkey() }
+        getUserPubkey = { getUserPubkey() },
+        onError = { _actionError.tryEmit(it) }
     )
 
     val listCrud: ListCrudManager = ListCrudManager(
         relayPool, subManager, eventRepo, listRepo, interestRepo, bookmarkSetRepo, customEmojiRepo,
         metadataFetcher, outboxRouter, accountScope, processingDispatcher,
         getSigner = { signer },
-        getUserPubkey = { getUserPubkey() }
+        getUserPubkey = { getUserPubkey() },
+        onError = { _actionError.tryEmit(it) }
     )
 
     val startup: StartupCoordinator = StartupCoordinator(
@@ -671,10 +678,16 @@ class FeedViewModel @JvmOverloads constructor(
         eventRepo.setUserStatus(pubkey, status.ifBlank { null })
         val s = signer ?: return
         accountScope.launch {
-            val tags = mutableListOf(listOf("d", "general"))
-            val event = s.signEvent(kind = 30315, content = status, tags = tags)
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
-            eventRepo.addEvent(event)
+            try {
+                val tags = mutableListOf(listOf("d", "general"))
+                val event = s.signEvent(kind = 30315, content = status, tags = tags)
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                eventRepo.addEvent(event)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Status update", e))
+            }
         }
     }
 
@@ -734,13 +747,19 @@ class FeedViewModel @JvmOverloads constructor(
             relayHints = hints
         )
         accountScope.launch {
-            val event = s.signEvent(
-                kind = com.wisp.app.nostr.Nip51.KIND_BOOKMARK_LIST,
-                content = "",
-                tags = tags
-            )
-            eventRepo.cacheEvent(event)
-            relayPool.sendToWriteRelays(com.wisp.app.nostr.ClientMessage.event(event))
+            try {
+                val event = s.signEvent(
+                    kind = com.wisp.app.nostr.Nip51.KIND_BOOKMARK_LIST,
+                    content = "",
+                    tags = tags
+                )
+                eventRepo.cacheEvent(event)
+                relayPool.sendToWriteRelays(com.wisp.app.nostr.ClientMessage.event(event))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Bookmark update", e))
+            }
         }
     }
     fun createEmojiSet(name: String, emojis: List<com.wisp.app.nostr.CustomEmoji>) = listCrud.createEmojiSet(name, emojis)
@@ -844,26 +863,38 @@ class FeedViewModel @JvmOverloads constructor(
     private fun publishFavoriteRelays(urls: List<String>) {
         val s = signer ?: return
         accountScope.launch {
-            val tags = Nip51.buildRelaySetTags(urls)
-            val event = s.signEvent(
-                kind = Nip51.KIND_FAVORITE_RELAYS,
-                content = "",
-                tags = tags
-            )
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
+            try {
+                val tags = Nip51.buildRelaySetTags(urls)
+                val event = s.signEvent(
+                    kind = Nip51.KIND_FAVORITE_RELAYS,
+                    content = "",
+                    tags = tags
+                )
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Favorite relays update", e))
+            }
         }
     }
 
     private fun publishRelaySet(relaySet: RelaySet) {
         val s = signer ?: return
         accountScope.launch {
-            val tags = Nip51.buildRelaySetNamedTags(relaySet.dTag, relaySet.relays, relaySet.name)
-            val event = s.signEvent(
-                kind = Nip51.KIND_RELAY_SET,
-                content = "",
-                tags = tags
-            )
-            relayPool.sendToWriteRelays(ClientMessage.event(event))
+            try {
+                val tags = Nip51.buildRelaySetNamedTags(relaySet.dTag, relaySet.relays, relaySet.name)
+                val event = s.signEvent(
+                    kind = Nip51.KIND_RELAY_SET,
+                    content = "",
+                    tags = tags
+                )
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Relay set update", e))
+            }
         }
     }
 

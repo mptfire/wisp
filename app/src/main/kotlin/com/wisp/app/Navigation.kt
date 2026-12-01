@@ -361,6 +361,18 @@ fun WispNavHost(
         }
     }
 
+    val onCancelOnboarding: () -> Unit = {
+        val restored = authViewModel.cancelPendingOnboarding()
+        if (restored != null) {
+            onSwitchAccount(restored)
+        } else {
+            feedViewModel.clearSigner()
+            navController.navigate(Routes.SPLASH) {
+                popUpTo(0) { inclusive = true }
+            }
+        }
+    }
+
     val startDestination = rememberSaveable {
         when {
             !authViewModel.isLoggedIn -> Routes.SPLASH
@@ -418,6 +430,17 @@ fun WispNavHost(
             feedViewModel.dmRepo,
             feedViewModel.relayListRepo
         )
+    }
+
+    LaunchedEffect(feedViewModel) {
+        feedViewModel.actionError.collect { msg ->
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    LaunchedEffect(composeViewModel) {
+        composeViewModel.actionError.collect { msg ->
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     // Initialize DM list viewmodel with shared repo
@@ -883,13 +906,15 @@ fun WispNavHost(
         }
 
         composable(Routes.ONBOARDING_BACKUP_KEY) {
+            BackHandler(onBack = onCancelOnboarding)
             OnboardingBackupKeyScreen(
                 authViewModel = authViewModel,
                 onContinue = {
                     navController.navigate(Routes.ONBOARDING_PROFILE) {
                         popUpTo(Routes.ONBOARDING_BACKUP_KEY) { inclusive = true }
                     }
-                }
+                },
+                onCancel = onCancelOnboarding
             )
         }
 
@@ -1133,6 +1158,11 @@ fun WispNavHost(
 
         composable(Routes.DRAFTS) {
             val draftsViewModel: DraftsViewModel = viewModel()
+            LaunchedEffect(draftsViewModel) {
+                draftsViewModel.actionError.collect { msg ->
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
             LaunchedEffect(Unit) {
                 draftsViewModel.loadDrafts(feedViewModel.relayPool, activeSigner, feedViewModel.deletedEventsRepo)
                 draftsViewModel.loadScheduledPosts(feedViewModel.relayPool, activeSigner)
@@ -1230,6 +1260,11 @@ fun WispNavHost(
             val pubkey = backStackEntry.arguments?.getString("pubkey") ?: return@composable
             val isOwnProfile = pubkey == feedViewModel.getUserPubkey()
             val userProfileViewModel: UserProfileViewModel = viewModel()
+            LaunchedEffect(userProfileViewModel) {
+                userProfileViewModel.actionError.collect { msg ->
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
             LaunchedEffect(pubkey) {
                 userProfileViewModel.loadProfile(
                     pubkey = pubkey,
@@ -3133,12 +3168,8 @@ fun WispNavHost(
         }
 
         composable(Routes.ONBOARDING_PROFILE) {
-            val onBack: () -> Unit = {
-                authViewModel.keyRepo.clearKeypair()
-                navController.popBackStack()
-            }
             val scope = rememberCoroutineScope()
-            BackHandler(onBack = onBack)
+            BackHandler(onBack = onCancelOnboarding)
             LaunchedEffect(Unit) {
                 onboardingViewModel.startDiscovery(feedViewModel.sparkRepo, feedViewModel.walletModeRepo)
             }
@@ -3158,7 +3189,7 @@ fun WispNavHost(
                         }
                     }
                 },
-                onBack = onBack,
+                onBack = onCancelOnboarding,
                 signer = activeSigner
             )
         }

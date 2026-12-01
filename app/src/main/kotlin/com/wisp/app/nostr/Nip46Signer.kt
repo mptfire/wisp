@@ -14,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -148,10 +149,17 @@ class Nip46Signer(
         return ok
     }
 
+    companion object {
+        internal fun defaultRpcTimeoutMs(torEnabled: Boolean = TorPreferences.isEnabled()): Long =
+            if (torEnabled) 90_000L else 45_000L
+    }
+
+    internal fun pendingCountForTest(): Int = pending.size
+
     private suspend fun sendRpc(
         method: String,
         params: List<String>,
-        timeoutMs: Long = 30_000L
+        timeoutMs: Long = defaultRpcTimeoutMs()
     ): String {
         if (disposed) throw BunkerSignerException("Bunker signer has been disconnected")
         if (!awaitAnyConnected()) {
@@ -162,23 +170,24 @@ class Nip46Signer(
         val deferred = CompletableDeferred<Nip46.RpcResponse>()
         pending[reqId] = deferred
 
-        val event = Nip46.buildRequestEvent(
-            clientPrivkey = clientPrivkey,
-            remoteSignerPubkeyHex = session.remoteSignerPubkeyHex,
-            request = Nip46.RpcRequest(id = reqId, method = method, params = params),
-            useNip04 = useNip04
-        )
-        val msg = ClientMessage.event(event)
-        var sentCount = 0
-        for (relay in relays) {
-            if (relay.send(msg)) sentCount++
-        }
-        if (sentCount == 0) {
-            pending.remove(reqId)
-            throw BunkerSignerException("Failed to send NIP-46 request to bunker relays")
-        }
-
         try {
+            val event = withContext(Dispatchers.Default) {
+                Nip46.buildRequestEvent(
+                    clientPrivkey = clientPrivkey,
+                    remoteSignerPubkeyHex = session.remoteSignerPubkeyHex,
+                    request = Nip46.RpcRequest(id = reqId, method = method, params = params),
+                    useNip04 = useNip04
+                )
+            }
+            val msg = ClientMessage.event(event)
+            var sentCount = relays.count { it.send(msg) }
+            if (sentCount == 0 && awaitAnyConnected(timeoutMs = 5_000L)) {
+                sentCount = relays.count { it.send(msg) }
+            }
+            if (sentCount == 0) {
+                throw BunkerSignerException("Failed to send NIP-46 request to bunker relays")
+            }
+
             val response = try {
                 withTimeout(timeoutMs) { deferred.await() }
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
@@ -207,9 +216,13 @@ class Nip46Signer(
         tags: List<List<String>>,
         createdAt: Long
     ): NostrEvent {
-        val unsignedJson = Nip46.buildUnsignedEventJson(kind, content, tags, createdAt)
+        val unsignedJson = withContext(Dispatchers.Default) {
+            Nip46.buildUnsignedEventJson(kind, content, tags, createdAt)
+        }
         val signedJson = sendRpc("sign_event", listOf(unsignedJson))
-        val signed = NostrEvent.fromJson(signedJson)
+        val signed = withContext(Dispatchers.Default) {
+            NostrEvent.fromJson(signedJson)
+        }
         if (!signed.pubkey.equals(pubkeyHex, ignoreCase = true)) {
             throw BunkerSignerException("Bunker signed event with unexpected pubkey")
         }
@@ -350,15 +363,17 @@ object Nip46Connector {
                 val id = Nip46.generateRequestId()
                 val deferred = CompletableDeferred<Pair<Nip46.RpcResponse, Boolean>>()
                 pending[id] = deferred
-                val event = Nip46.buildRequestEvent(
-                    clientPrivkey = clientPriv,
-                    remoteSignerPubkeyHex = parsed.remoteSignerPubkey,
-                    request = Nip46.RpcRequest(id = id, method = method, params = params),
-                    useNip04 = useNip04
-                )
-                val msg = ClientMessage.event(event)
-                relays.forEach { it.send(msg) }
                 try {
+                    val event = withContext(Dispatchers.Default) {
+                        Nip46.buildRequestEvent(
+                            clientPrivkey = clientPriv,
+                            remoteSignerPubkeyHex = parsed.remoteSignerPubkey,
+                            request = Nip46.RpcRequest(id = id, method = method, params = params),
+                            useNip04 = useNip04
+                        )
+                    }
+                    val msg = ClientMessage.event(event)
+                    relays.forEach { it.send(msg) }
                     val (resp, respondedNip04) = try {
                         withTimeout(timeoutMs) { deferred.await() }
                     } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
@@ -385,14 +400,16 @@ object Nip46Connector {
                 parsed.secret ?: "",
                 Nip46.DEFAULT_PERMISSIONS
             )
-            val connectResp = call("connect", connectParams, timeoutMs = 45_000L)
+            val connectRpcTimeoutMs = Nip46Signer.defaultRpcTimeoutMs()
+            val pkRpcTimeoutMs = if (TorPreferences.isEnabled()) 45_000L else 20_000L
+            val connectResp = call("connect", connectParams, timeoutMs = connectRpcTimeoutMs)
             val connectResult = connectResp.result.orEmpty()
             if (connectResult != "ack" && (parsed.secret == null || connectResult != parsed.secret)) {
                 throw BunkerSignerException("Unexpected bunker connect response: $connectResult")
             }
 
             onStatus("Fetching account public key…")
-            val pkResp = call("get_public_key", emptyList(), timeoutMs = 20_000L)
+            val pkResp = call("get_public_key", emptyList(), timeoutMs = pkRpcTimeoutMs)
             val userPubkeyHex = pkResp.result?.trim()?.lowercase()
                 ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
                 ?: throw BunkerSignerException("Bunker returned invalid public key")
@@ -524,28 +541,34 @@ object Nip46Connector {
             val pkReqId = Nip46.generateRequestId()
             val pkDeferred = CompletableDeferred<Pair<Nip46.RpcResponse, Boolean>>()
             pending[pkReqId] = pkDeferred
-            val pkEvent = Nip46.buildRequestEvent(
-                clientPrivkey = clientPriv,
-                remoteSignerPubkeyHex = remoteSignerPubkey,
-                request = Nip46.RpcRequest(id = pkReqId, method = "get_public_key", params = emptyList()),
-                useNip04 = usedNip04
-            )
-            val pkMsg = ClientMessage.event(pkEvent)
-            relays.forEach { relay ->
-                if (!relay.isConnected) relay.connect()
-                relay.send(pkMsg)
-            }
+            val (pkResp, finalNip04) = try {
+                val pkEvent = withContext(Dispatchers.Default) {
+                    Nip46.buildRequestEvent(
+                        clientPrivkey = clientPriv,
+                        remoteSignerPubkeyHex = remoteSignerPubkey,
+                        request = Nip46.RpcRequest(id = pkReqId, method = "get_public_key", params = emptyList()),
+                        useNip04 = usedNip04
+                    )
+                }
+                val pkMsg = ClientMessage.event(pkEvent)
+                relays.forEach { relay ->
+                    if (!relay.isConnected) relay.connect()
+                    relay.send(pkMsg)
+                }
 
-            val (pkResp, finalNip04) = (withTimeoutOrNull(8_000L) { pkDeferred.await() }
-                ?: run {
-                    // Retry once in case sockets reconnected after returning from the signer app
-                    relays.forEach { relay ->
-                        if (!relay.isConnected) relay.connect()
-                        relay.send(pkMsg)
-                    }
-                    withTimeoutOrNull(20_000L) { pkDeferred.await() }
-                })
-                ?: throw BunkerSignerException("Timed out fetching public key from signer")
+                (withTimeoutOrNull(8_000L) { pkDeferred.await() }
+                    ?: run {
+                        // Retry once in case sockets reconnected after returning from the signer app
+                        relays.forEach { relay ->
+                            if (!relay.isConnected) relay.connect()
+                            relay.send(pkMsg)
+                        }
+                        withTimeoutOrNull(20_000L) { pkDeferred.await() }
+                    })
+                    ?: throw BunkerSignerException("Timed out fetching public key from signer")
+            } finally {
+                pending.remove(pkReqId)
+            }
             if (!pkResp.error.isNullOrBlank()) {
                 throw BunkerSignerException(pkResp.error)
             }

@@ -63,19 +63,27 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
 
     fun signUp(): Boolean {
         return try {
+            val existingCount = keyRepo.getAccountList().size
             val keypair = Keys.generate()
-            keyRepo.saveKeypair(keypair)
-            keyRepo.setKeyBackupConfirmed(false)
-            keyRepo.reloadPrefs(keypair.pubkey.toHex())
-            _npub.value = Nip19.npubEncode(keypair.pubkey)
+            val pubkeyHex = keypair.pubkey.toHex()
+            val npub = Nip19.npubEncode(keypair.pubkey)
+            try {
+                keyRepo.saveKeypair(keypair)
+                keyRepo.setKeyBackupConfirmed(false, pubkeyHex)
+                keyRepo.reloadPrefs(pubkeyHex)
+            } finally {
+                keypair.wipe()
+            }
+            _npub.value = npub
             _signingMode.value = SigningMode.LOCAL
             _error.value = null
-            // Brand-new accounts default to Fiat Mode (USD). Existing-account
-            // logins do not touch these prefs, so a returning user's choice is
-            // preserved and unknown-preference logins stay in Bitcoin mode.
-            val fiatPrefs = FiatPreferences.get(getApplication())
-            fiatPrefs.setFiatMode(true)
-            fiatPrefs.setCurrency("USD")
+            // Brand-new first accounts default to Fiat Mode (USD). Adding a secondary
+            // account or returning-user logins do not overwrite existing preferences.
+            if (!isAddingAccount && existingCount == 0) {
+                val fiatPrefs = FiatPreferences.get(getApplication())
+                fiatPrefs.setFiatMode(true)
+                fiatPrefs.setCurrency("USD")
+            }
             true
         } catch (e: Exception) {
             _error.value = "Failed to generate keys: ${e.message}"
@@ -319,7 +327,7 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loginWithBunkerSession(session: Nip46.BunkerSession) {
-        keyRepo.setKeyBackupConfirmed(true)
+        keyRepo.setKeyBackupConfirmed(true, session.userPubkeyHex)
         keyRepo.saveBunkerSession(session)
         keyRepo.reloadPrefs(session.userPubkeyHex)
         _npub.value = Nip19.npubEncode(session.userPubkeyHex.hexToByteArray())
@@ -328,7 +336,7 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loginWithSigner(pubkeyHex: String, signerPackage: String?) {
-        keyRepo.setKeyBackupConfirmed(true)
+        keyRepo.setKeyBackupConfirmed(true, pubkeyHex)
         keyRepo.savePubkeyOnly(pubkeyHex, signerPackage)
         keyRepo.reloadPrefs(pubkeyHex)
         _npub.value = Nip19.npubEncode(pubkeyHex.hexToByteArray())
@@ -346,6 +354,39 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
     /** Reorder the account list in the switcher — offset -1 moves it up, +1 moves it down. */
     fun moveAccount(pubkeyHex: String, offset: Int) {
         keyRepo.moveAccount(pubkeyHex, offset)
+    }
+
+    /**
+     * Cancels an in-progress onboarding flow (Back / Up / Cancel / post-process-death abort)
+     * strictly for the pending account [pendingPubkey], leaving any previously signed-in
+     * accounts, signer sessions, and Spark wallet prefs untouched.
+     *
+     * Returns the pubkeyHex of the restored previous/remaining account, or null if none remain.
+     */
+    fun cancelPendingOnboarding(pendingPubkey: String? = null): String? {
+        val aborted = pendingPubkey ?: keyRepo.getPubkeyHex()
+        if (aborted != null) {
+            keyRepo.removeAccount(aborted)
+            keyRepo.clearOnboardingStateForAccount(aborted)
+        }
+        val preferred = previousAccountPubkey
+        isAddingAccount = false
+        previousAccountPubkey = null
+
+        val remaining = keyRepo.getAccountList()
+        val fallback = preferred
+            ?.takeIf { p -> remaining.any { it.pubkeyHex == p } }
+            ?: remaining.firstOrNull()?.pubkeyHex
+
+        if (fallback != null) {
+            switchAccount(fallback)
+            return fallback
+        }
+
+        keyRepo.reloadPrefs(null)
+        _npub.value = null
+        _signingMode.value = null
+        return null
     }
 
     /**

@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 fun OnboardingBackupKeyScreen(
     authViewModel: AuthViewModel,
     onContinue: () -> Unit,
+    onCancel: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -135,6 +136,13 @@ fun OnboardingBackupKeyScreen(
             enabled = confirmedSaved,
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) { Text("Continue") }
+        if (onCancel != null) {
+            Spacer(Modifier.height(8.dp))
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Cancel") }
+        }
     }
 
     if (showCredentialWarning) {
