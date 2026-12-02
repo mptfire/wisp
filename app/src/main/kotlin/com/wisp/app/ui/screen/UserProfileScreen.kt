@@ -869,6 +869,9 @@ fun UserProfileScreen(
                             val profileRepostPubkeys = remember(repostPubkey) {
                                 if (repostPubkey != null) listOf(repostPubkey) else emptyList()
                             }
+                            val profileRepostBlockHeight = remember(repostPubkey, repostVersion, event.id) {
+                                if (repostPubkey != null) eventRepo?.getRepostBlockHeight(event.id) else null
+                            }
                             val hasUserReposted = eventRepo?.hasUserReposted(event.id) == true
                             val hasUserZapped = zapVersion.let { eventRepo?.hasUserZapped(event.id) == true }
                             val eventReactionEmojiUrls = reactionVersion.let { eventRepo?.getReactionEmojiUrls(event.id) ?: emptyMap() }
@@ -917,6 +920,7 @@ fun UserProfileScreen(
                                     isZapInProgress = event.id in zapInProgressIds,
                                     eventRepo = eventRepo,
                                     repostPubkeys = profileRepostPubkeys,
+                                    repostBlockHeight = profileRepostBlockHeight,
                                     reactionDetails = reactionDetails,
                                     zapDetails = zapDetails,
                                     reactionEmojiUrls = eventReactionEmojiUrls,
@@ -962,6 +966,7 @@ fun UserProfileScreen(
                                 isZapInProgress = event.id in zapInProgressIds,
                                 eventRepo = eventRepo,
                                 repostPubkeys = profileRepostPubkeys,
+                                repostBlockHeight = profileRepostBlockHeight,
                                 reactionDetails = reactionDetails,
                                 zapDetails = zapDetails,
                                 reactionEmojiUrls = eventReactionEmojiUrls,

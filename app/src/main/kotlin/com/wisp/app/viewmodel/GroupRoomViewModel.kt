@@ -137,7 +137,8 @@ class GroupRoomViewModel(app: Application) : AndroidViewModel(app) {
                 if (emojiUrl != null) {
                     tags.add(listOf("emoji", emoji.removeSurrounding(":"), emojiUrl))
                 }
-                val event = signer.signEvent(kind = 7, content = emoji, tags = tags)
+                val stampedTags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(tags)
+                val event = signer.signEvent(kind = 7, content = emoji, tags = stampedTags)
                 pool.sendToRelayOrEphemeral(relayUrl, ClientMessage.event(event), skipBadCheck = true)
             } catch (_: Exception) { }
         }

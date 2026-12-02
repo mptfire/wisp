@@ -14,6 +14,7 @@ import com.wisp.app.db.WispObjectBox
 import com.wisp.app.nostr.BlossomUri
 import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.TorManager
+import com.wisp.app.repo.BlockClockRepository
 import com.wisp.app.repo.BlossomRepository
 import com.wisp.app.repo.BlossomUriResolver
 import com.wisp.app.repo.DiagnosticLogger
@@ -51,6 +52,7 @@ class WispApp : Application(), SingletonImageLoader.Factory {
         }
         WispObjectBox.init(this)
         ZapSender.init(this)
+        BlockClockRepository.init(applicationContext)
         MainScope().launch(Dispatchers.IO) {
             ExchangeRateRepository.init(applicationContext)
         }

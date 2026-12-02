@@ -959,6 +959,19 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
             tags.add(listOf("client", "Wisp"))
         }
 
+        if ((eventKind == 1 || eventKind == Nip22.KIND_COMMENT) &&
+            !(_scheduleEnabled.value && _scheduleTimestamp.value != null)
+        ) {
+            val stamped = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
+                tags,
+                enabled = interfacePrefs.isBlockHeightTagEnabled()
+            )
+            if (stamped !== tags) {
+                tags.clear()
+                tags.addAll(stamped)
+            }
+        }
+
         // Scheduled post — sign with future created_at and send to scheduler relays
         if (_scheduleEnabled.value && _scheduleTimestamp.value != null) {
             val scheduledAt = _scheduleTimestamp.value!!

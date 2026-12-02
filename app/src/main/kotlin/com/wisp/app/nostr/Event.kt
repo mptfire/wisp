@@ -132,6 +132,9 @@ data class NostrEvent(
 
     fun withSignature(sig: String): NostrEvent = copy(sig = sig)
 
+    fun blockHeight(): Long? =
+        com.wisp.app.repo.BlockClockRepository.extractEventBlockHeight(tags)
+
     /**
      * Verify the Schnorr signature of this event.
      * Recomputes the event ID and checks the sig against the pubkey.

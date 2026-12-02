@@ -25,6 +25,7 @@ data class FlatNotificationItem(
     val groupChatId: String? = null,
     /** Zap poll option index — when set, this zap was a vote on a kind 6969 zap poll. */
     val zapPollOptionIndex: Int? = null,
+    val blockHeight: Long? = null,
     /**
      * Additional zaps from the same actor against the same referenced event,
      * folded into this row by NotificationsViewModel so a spammer can't push

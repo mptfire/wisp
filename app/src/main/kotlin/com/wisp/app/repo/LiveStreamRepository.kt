@@ -12,6 +12,7 @@ data class LiveChatMessage(
     val senderPubkey: String,
     val content: String,
     val createdAt: Long,
+    val blockHeight: Long? = null,
     val replyToId: String? = null,
     val reactions: Map<String, List<String>> = emptyMap(),
     val emojiTags: Map<String, String> = emptyMap(),
@@ -113,6 +114,7 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
             senderPubkey = event.pubkey,
             content = event.content,
             createdAt = event.created_at,
+            blockHeight = event.blockHeight(),
             replyToId = replyToId,
             emojiTags = emojiTags
         )

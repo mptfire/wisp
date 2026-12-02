@@ -47,6 +47,9 @@ class InterfacePreferences(context: Context) {
     fun isClientTagEnabled(): Boolean = prefs.getBoolean("client_tag_enabled", true)
     fun setClientTagEnabled(enabled: Boolean) = prefs.edit().putBoolean("client_tag_enabled", enabled).apply()
 
+    fun isBlockHeightTagEnabled(): Boolean = prefs.getBoolean("blockheight_tag_enabled", true)
+    fun setBlockHeightTagEnabled(enabled: Boolean) = prefs.edit().putBoolean("blockheight_tag_enabled", enabled).apply()
+
     fun isAutoLoadMedia(): Boolean = prefs.getBoolean("auto_load_media", true)
     fun setAutoLoadMedia(enabled: Boolean) = prefs.edit().putBoolean("auto_load_media", enabled).apply()
 
@@ -171,6 +174,7 @@ class InterfacePreferences(context: Context) {
             .remove("translation_target_lang")
             .remove("auto_translate")
             .remove("media_layout_style")
+            .remove("blockheight_tag_enabled")
             .remove(KEY_NOTIFICATION_FEED_STYLE)
             .apply()
     }

@@ -903,6 +903,17 @@ private fun LiveChatBubble(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 10.sp
                     )
+                    message.blockHeight?.let { bh ->
+                        Text(
+                            text = " \u00B7 ${com.wisp.app.repo.BlockClockRepository.formatBlockHeight(bh)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
 
                 // Reply quote block

@@ -328,10 +328,14 @@ class SocialActionManager(
                     return@launch
                 } else {
                     val hint = outboxRouter.getRelayHint(event.pubkey)
-                    val tags = Nip18.buildRepostTags(event, hint).toMutableList()
+                    val baseTags = Nip18.buildRepostTags(event, hint).toMutableList()
                     if (interfacePrefs.isClientTagEnabled()) {
-                        tags.add(listOf("client", "Wisp"))
+                        baseTags.add(listOf("client", "Wisp"))
                     }
+                    val tags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
+                        baseTags,
+                        enabled = interfacePrefs.isBlockHeightTagEnabled()
+                    )
                     val repostEvent = s.signEvent(kind = 6, content = event.toJson(), tags = tags)
                     val msg = ClientMessage.event(repostEvent)
                     outboxRouter.publishToInbox(msg, event.pubkey)
@@ -418,6 +422,10 @@ class SocialActionManager(
                     if (interfacePrefs.isClientTagEnabled()) {
                         tags = tags + listOf(listOf("client", "Wisp"))
                     }
+                    tags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
+                        tags,
+                        enabled = interfacePrefs.isBlockHeightTagEnabled()
+                    )
 
                     val createdAt: Long
                     if (powPrefs.isReactionPowEnabled()) {

@@ -3,14 +3,12 @@ package com.wisp.app.nostr
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
-import java.security.SecureRandom
 
 class NostrSignerSecurityTest {
 
     private fun testKeypair(): Pair<ByteArray, ByteArray> {
-        val priv = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val pub = Keys.pubkeyFromPrivkey(priv)
-        return priv to pub
+        val kp = Keys.generate()
+        return kp.privkey to kp.pubkey
     }
 
     @Test

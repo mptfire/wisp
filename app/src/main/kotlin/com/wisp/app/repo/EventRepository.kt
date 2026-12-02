@@ -226,7 +226,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     // Repost tracking: distinct reposters for avatars, plus every repost event for
     // accurate counts and NIP-09 undo. Keys are the embedded/original event IDs.
     private val repostAuthors = LruCache<String, MutableSet<String>>(15000)
-    private data class RepostRecord(val author: String, val createdAt: Long)
+    private data class RepostRecord(val author: String, val createdAt: Long, val blockHeight: Long? = null)
     private val repostEvents = LruCache<String, ConcurrentHashMap<String, RepostRecord>>(15000)
     // Reverse index lets a kind-5 deletion remove the repost from its target's counters.
     private val repostTargetsByEventId = LruCache<String, String>(30000)
@@ -1644,7 +1644,11 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     private fun recordRepost(repostEvent: NostrEvent, inner: NostrEvent) {
         val records = repostEvents.get(inner.id)
             ?: ConcurrentHashMap<String, RepostRecord>().also { repostEvents.put(inner.id, it) }
-        records[repostEvent.id] = RepostRecord(repostEvent.pubkey, repostEvent.created_at)
+        records[repostEvent.id] = RepostRecord(
+            author = repostEvent.pubkey,
+            createdAt = repostEvent.created_at,
+            blockHeight = repostEvent.blockHeight()
+        )
         repostTargetsByEventId.put(repostEvent.id, inner.id)
 
         val authors = repostAuthors.get(inner.id)
@@ -1761,6 +1765,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         repostEvents.get(eventId)?.size ?: repostAuthors.get(eventId)?.size ?: 0
 
     fun getRepostTime(eventId: String): Long? = feedSortTime.get(eventId)
+
+    fun getRepostBlockHeight(eventId: String): Long? =
+        repostEvents.get(eventId)?.values?.maxByOrNull { it.createdAt }?.blockHeight
 
     fun markUserRepost(eventId: String) {
         userReposts.put(eventId, true)

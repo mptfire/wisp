@@ -1406,11 +1406,22 @@ fun QuotedNote(
                             )
                         }
                     }
+                    val quotedBlockHeight = remember(event.id) { event.blockHeight() }
                     Text(
                         text = formatQuotedTimestamp(event.created_at),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
+                    if (quotedBlockHeight != null) {
+                        Text(
+                            text = " \u00B7 ${com.wisp.app.repo.BlockClockRepository.formatBlockHeight(quotedBlockHeight)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 RichContent(

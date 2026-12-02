@@ -3482,11 +3482,16 @@ fun WispNavHost(
                             return@launch
                         }
 
+                        val stampedTags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
+                            tags,
+                            enabled = notifInterfacePrefs.isBlockHeightTagEnabled()
+                        )
+
                         if (feedViewModel.powPrefs.isNotePowEnabled()) {
                             feedViewModel.powManager.submitNote(
                                 signer = signer,
                                 content = content,
-                                tags = tags,
+                                tags = stampedTags,
                                 kind = replyKind,
                                 replyToPubkey = replyToEvent.pubkey,
                                 onPublished = {
@@ -3498,7 +3503,7 @@ fun WispNavHost(
                                 }
                             )
                         } else {
-                            val event = signer.signEvent(kind = replyKind, content = content, tags = tags)
+                            val event = signer.signEvent(kind = replyKind, content = content, tags = stampedTags)
                             val msg = com.wisp.app.nostr.ClientMessage.event(event)
                             if (feedViewModel.outboxRouter != null) {
                                 feedViewModel.outboxRouter!!.publishToInbox(msg, replyToEvent.pubkey)

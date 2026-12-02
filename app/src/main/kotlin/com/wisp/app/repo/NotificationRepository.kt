@@ -148,7 +148,8 @@ class NotificationRepository(
                     referencedEventId = replyToId,
                     timestamp = event.created_at,
                     replyEventId = event.id,
-                    groupChatId = groupId
+                    groupChatId = groupId,
+                    blockHeight = event.blockHeight()
                 ))
             }
 
@@ -743,7 +744,8 @@ class NotificationRepository(
                 emoji = emoji,
                 emojiUrl = flatEmojiUrl,
                 isPrivateReaction = eventRepo?.isPrivate(event.id) == true,
-                groupChatId = groupChatId
+                groupChatId = groupChatId,
+                blockHeight = event.blockHeight()
             ))
         }
 
@@ -813,7 +815,8 @@ class NotificationRepository(
                 zapMessage = message,
                 isPrivateZap = isPrivate,
                 groupChatId = groupChatId,
-                zapPollOptionIndex = zapPollOptionIndex
+                zapPollOptionIndex = zapPollOptionIndex,
+                blockHeight = event.blockHeight()
             ))
         }
 
@@ -832,7 +835,8 @@ class NotificationRepository(
                 referencedEventId = recipientPubkey,
                 timestamp = event.created_at,
                 zapSats = amount,
-                zapMessage = message
+                zapMessage = message,
+                blockHeight = event.blockHeight()
             ))
         }
         return true
@@ -921,7 +925,8 @@ class NotificationRepository(
                 timestamp = event.created_at,
                 replyEventId = event.id,
                 isPrivateReply = eventRepo?.isPrivate(event.id) == true,
-                groupChatId = groupChatId
+                groupChatId = groupChatId,
+                blockHeight = event.blockHeight()
             ))
         }
 
@@ -949,7 +954,8 @@ class NotificationRepository(
                 actorPubkey = event.pubkey,
                 referencedEventId = quotedEventId,
                 timestamp = event.created_at,
-                quoteEventId = event.id
+                quoteEventId = event.id,
+                blockHeight = event.blockHeight()
             ))
         }
 
@@ -973,7 +979,8 @@ class NotificationRepository(
                 type = NotificationType.MENTION,
                 actorPubkey = event.pubkey,
                 referencedEventId = event.id,
-                timestamp = event.created_at
+                timestamp = event.created_at,
+                blockHeight = event.blockHeight()
             ))
         }
 
@@ -1018,7 +1025,8 @@ class NotificationRepository(
                 type = NotificationType.REPOST,
                 actorPubkey = event.pubkey,
                 referencedEventId = repostedId,
-                timestamp = event.created_at
+                timestamp = event.created_at,
+                blockHeight = event.blockHeight()
             ))
         }
 
@@ -1038,7 +1046,8 @@ class NotificationRepository(
                 actorPubkey = event.pubkey,
                 referencedEventId = pollEventId,
                 timestamp = event.created_at,
-                voteOptionIds = optionIds
+                voteOptionIds = optionIds,
+                blockHeight = event.blockHeight()
             ))
         }
 

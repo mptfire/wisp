@@ -269,10 +269,11 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                         tags.add(listOf("p", pubkey))
                     }
                 }
+                val stampedTags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(tags)
                 val event = signer.signEvent(
                     kind = Nip53.KIND_LIVE_CHAT_MESSAGE,
                     content = text,
-                    tags = tags
+                    tags = stampedTags
                 )
                 eventId = event.id
 
@@ -354,7 +355,8 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                 if (emojiUrl != null) {
                     tags.add(listOf("emoji", emoji.removeSurrounding(":"), emojiUrl))
                 }
-                val event = signer.signEvent(kind = 7, content = emoji, tags = tags)
+                val stampedTags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(tags)
+                val event = signer.signEvent(kind = 7, content = emoji, tags = stampedTags)
                 for (url in chatRelays) {
                     relayPool?.sendToRelayOrEphemeral(url, ClientMessage.event(event))
                 }

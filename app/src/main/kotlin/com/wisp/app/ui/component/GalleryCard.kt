@@ -132,6 +132,7 @@ fun GalleryCard(
     onRelayClick: (String) -> Unit = {},
     repostPubkeys: List<String> = emptyList(),
     repostTime: Long? = null,
+    repostBlockHeight: Long? = null,
     reactionDetails: Map<String, List<String>> = emptyMap(),
     zapDetails: List<ZapDetail> = emptyList(),
     repostDetails: List<String> = emptyList(),
@@ -311,6 +312,16 @@ fun GalleryCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
                 }
+                if (repostBlockHeight != null) {
+                    Text(
+                        text = " \u00B7 ${com.wisp.app.repo.BlockClockRepository.formatBlockHeight(repostBlockHeight)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 
@@ -347,11 +358,22 @@ fun GalleryCard(
                     }
                 }
             }
+            val noteBlockHeight = remember(event.id) { event.blockHeight() }
             Text(
                 text = timestamp,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
             )
+            if (noteBlockHeight != null) {
+                Text(
+                    text = " \u00B7 ${com.wisp.app.repo.BlockClockRepository.formatBlockHeight(noteBlockHeight)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
             val powBits = remember(event.id) { Nip13.verifyDifficulty(event) }
             if (powBits >= 16) {
                 Spacer(Modifier.width(4.dp))

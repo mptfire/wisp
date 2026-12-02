@@ -1456,6 +1456,9 @@ private fun FeedItem(
     val repostTime = remember(viewModel, engagement, event.id) {
         viewModel.eventRepo.getRepostTime(event.id)
     }
+    val repostBlockHeight = remember(viewModel, engagement, event.id) {
+        viewModel.eventRepo.getRepostBlockHeight(event.id)
+    }
     // Category revisions are sampled, not collected, so unrelated posts do not invalidate this item.
     val reactionRevision = remember(viewModel, engagement, event.id) { viewModel.eventRepo.reactionVersion.value }
     val zapRevision = remember(viewModel, engagement, event.id) { viewModel.eventRepo.zapVersion.value }
@@ -1536,6 +1539,7 @@ private fun FeedItem(
             onRelayClick = onRelayClick,
             repostPubkeys = repostPubkeys,
             repostTime = repostTime,
+            repostBlockHeight = repostBlockHeight,
             reactionDetails = reactionDetails,
             zapDetails = zapDetails,
             repostDetails = repostPubkeys,
@@ -1582,6 +1586,7 @@ private fun FeedItem(
             relayIcons = relayIcons,
             repostPubkeys = repostPubkeys,
             repostTime = repostTime,
+            repostBlockHeight = repostBlockHeight,
             reactionDetails = reactionDetails,
             zapDetails = zapDetails,
             repostDetails = repostPubkeys,

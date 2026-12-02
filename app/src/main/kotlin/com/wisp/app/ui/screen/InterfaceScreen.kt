@@ -112,6 +112,7 @@ fun InterfaceScreen(
     var isLargeText by remember { mutableStateOf(interfacePrefs.isLargeText()) }
     var newNotesHidden by remember { mutableStateOf(interfacePrefs.isNewNotesButtonHidden()) }
     var clientTagEnabled by remember { mutableStateOf(interfacePrefs.isClientTagEnabled()) }
+    var blockHeightTagEnabled by remember { mutableStateOf(interfacePrefs.isBlockHeightTagEnabled()) }
     var autoLoadMedia by remember { mutableStateOf(interfacePrefs.isAutoLoadMedia()) }
     var linkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isLinkPreviewsEnabled()) }
     var dmLinkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isDmLinkPreviewsEnabled()) }
@@ -1060,6 +1061,31 @@ fun InterfaceScreen(
                     onCheckedChange = {
                         clientTagEnabled = it
                         interfacePrefs.setClientTagEnabled(it)
+                    },
+                    colors = wispSwitchColors()
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Bitcoin Block Timestamp", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Stamp posts, replies, quotes, reposts, reactions, and live chat with the current Bitcoin block height",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = blockHeightTagEnabled,
+                    onCheckedChange = {
+                        blockHeightTagEnabled = it
+                        interfacePrefs.setBlockHeightTagEnabled(it)
+                        com.wisp.app.repo.BlockClockRepository.setEnabled(it)
                     },
                     colors = wispSwitchColors()
                 )

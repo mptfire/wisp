@@ -789,11 +789,23 @@ private fun ZenNotificationRow(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = formatNotifTimestamp(item.timestamp),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                item.blockHeight?.let { bh ->
+                    Text(
+                        text = "${com.wisp.app.repo.BlockClockRepository.formatBlockHeight(bh)} \u00B7 ",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Text(
+                    text = formatNotifTimestamp(item.timestamp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         // Expanded section
