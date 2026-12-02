@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <!--
-      Allow cleartext (ws://) at the Android XML layer so local relays (Citrine on
-      127.0.0.1/localhost and LAN relays on RFC 1918 192.168.* / 10.* / 172.16-31.*
-      or *.local) can connect — Android's <domain-config> does not support IP ranges.
-      Clearnet safety is enforced in Kotlin:
-      - SafeHttp rejects all http:// and private/loopback HTTP hosts.
-      - RelayConfig.isValidUrl requires wss:// for all network relays.
-      - Only RelayConfig.isLocalRelayUrl + HttpClientFactory.getLocalRelayClient()
-        accept ws://, and the local client's interceptor blocks any non-local host.
+      L-1 security invariant:
+      Cleartext traffic is permitted at the Android XML layer solely because Android's
+      <domain-config> does not support CIDR or IP ranges for on-device Citrine
+      (127.0.0.1 / localhost / ::1) or LAN relays (RFC 1918 10.* / 172.16-31.* / 192.168.*
+      and *.local). All clearnet safety is enforced in Kotlin before any socket is opened:
+      - SafeHttp.validateHttpsUrl / executeGuardedGet reject http:// and non-public hosts.
+      - SafeHttp.validateMediaUrl / createGuardedMediaClient (used by HttpClientFactory.getMediaClient()
+        for ExoPlayer/Media3) validate every initial request, redirect hop, and HLS subrequest,
+        enforcing ssrfGuardingDns when Tor is OFF and remote SOCKS5h DNS when Tor is ON.
+      - RelayConfig.isValidUrl requires wss:// for all network relays; only
+        RelayConfig.isLocalRelayUrl + HttpClientFactory.getLocalRelayClient() accept ws://,
+        and getLocalRelayClient's host-guard interceptor rejects non-local hosts.
     -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>

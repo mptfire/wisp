@@ -23,6 +23,7 @@
         </intent>
     </queries>
 
+    <!-- L-2: largeHeap retained intentionally for ObjectBox DB, 180 MiB Coil/Media3 caches, and native Bergamot/SentencePiece translation models. -->
     <application
         android:name=".WispApp"
         android:allowBackup="false"
