@@ -566,7 +566,7 @@ fun InterfaceScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Mobile Data Saving Mode", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Cap live streams to <= 480p (~1.5 Mbps) to reduce mobile data usage",
+                        "Prefer <= 480p (~1.5 Mbps) when available; manual quality selection overrides",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

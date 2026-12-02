@@ -9,11 +9,13 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 
 /**
- * Bounded on-disk LRU cache (180 MB) for Media3 VOD video playback so looping clips
- * and feed re-scrolls do not re-download bytes over the network.
+ * Bounded on-disk LRU cache (180 MB) for public, immutable VOD video playback.
+ * Live streams, HLS manifests/keys, signed/query-parameterized URLs, and
+ * private-context media (DMs/groups) explicitly bypass disk caching.
  */
 @OptIn(UnstableApi::class)
 object VideoCache {
@@ -22,6 +24,36 @@ object VideoCache {
 
     @Volatile private var cacheInstance: SimpleCache? = null
     @Volatile private var initFailed = false
+
+    fun isHlsMedia(url: String, mime: String? = null): Boolean {
+        val m = mime?.trim()?.lowercase()
+        if (m != null && (m.contains("mpegurl") || m.contains("vnd.apple.mpegurl"))) {
+            return true
+        }
+        val path = url.trim().toHttpUrlOrNull()?.encodedPath?.lowercase()
+            ?: url.trim().substringBefore('?').substringBefore('#').lowercase()
+        return path.endsWith(".m3u8") || path.endsWith(".m3u")
+    }
+
+    /**
+     * Allow on-disk caching only for clean, non-live, non-HLS public HTTP(S) URLs
+     * without query tokens/signatures or embedded credentials, and only when the
+     * caller surface permits disk caching (e.g. false in DMs and private groups).
+     */
+    fun isCacheEligible(
+        url: String,
+        mime: String? = null,
+        isLiveStream: Boolean = false,
+        allowDiskCache: Boolean = true
+    ): Boolean {
+        if (!allowDiskCache || isLiveStream || isHlsMedia(url, mime)) return false
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        val scheme = parsed.scheme.lowercase()
+        if (scheme != "http" && scheme != "https") return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        if (parsed.encodedQuery != null) return false
+        return true
+    }
 
     private fun getOrCreate(context: Context): SimpleCache? {
         cacheInstance?.let { return it }
@@ -53,5 +85,35 @@ object VideoCache {
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    /**
+     * Releases the active cache instance and deletes both cached media bytes and
+     * Media3's SQLite cache index from disk (used on logout and account switch).
+     */
+    fun clear(context: Context) {
+        synchronized(this) {
+            val active = cacheInstance
+            cacheInstance = null
+            initFailed = false
+            runCatching { active?.release() }
+
+            val appContext = context.applicationContext
+            val dir = File(appContext.cacheDir, "video_cache")
+            runCatching {
+                val dbProvider = StandaloneDatabaseProvider(appContext)
+                try {
+                    SimpleCache.delete(dir, dbProvider)
+                } finally {
+                    dbProvider.close()
+                }
+            }
+            runCatching { dir.deleteRecursively() }
+            runCatching {
+                appContext.databaseList()
+                    ?.filter { it.startsWith("exoplayer_internal") }
+                    ?.forEach { dbName -> appContext.deleteDatabase(dbName) }
+            }
+        }
     }
 }

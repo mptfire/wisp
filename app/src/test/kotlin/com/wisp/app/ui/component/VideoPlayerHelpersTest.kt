@@ -1,17 +1,30 @@
 package com.wisp.app.ui.component
 
 import android.app.Application
+import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
+import com.wisp.app.nostr.SafeHttp
 import com.wisp.app.relay.HttpClientFactory
+import com.wisp.app.relay.VideoCache
 import com.wisp.app.repo.InterfacePreferences
+import com.wisp.app.viewmodel.LiveStreamViewModel
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -59,5 +72,127 @@ class VideoPlayerHelpersTest {
         prefs.reset()
         assertTrue(prefs.isVideoMutedByDefault())
         assertFalse(prefs.isMobileDataSaving())
+    }
+
+    @Test
+    fun formatVideoClock_formatsSecondsMinutesAndHours() {
+        assertEquals("0:00", formatVideoClock(-500L))
+        assertEquals("0:00", formatVideoClock(0L))
+        assertEquals("0:05", formatVideoClock(5_000L))
+        assertEquals("1:05", formatVideoClock(65_000L))
+        assertEquals("1:02:03", formatVideoClock(3_723_000L))
+    }
+
+    @Test
+    fun computeDoubleTapSeekMs_clampsWithinClipBounds() {
+        assertEquals(0L, computeDoubleTapSeekMs(3_000L, 60_000L, -10_000L))
+        assertEquals(60_000L, computeDoubleTapSeekMs(55_000L, 60_000L, 10_000L))
+        assertEquals(35_000L, computeDoubleTapSeekMs(25_000L, 60_000L, 10_000L))
+        assertEquals(15_000L, computeDoubleTapSeekMs(25_000L, 60_000L, -10_000L))
+        assertEquals(0L, computeDoubleTapSeekMs(3_000L, -1L, -10_000L))
+        assertEquals(13_000L, computeDoubleTapSeekMs(3_000L, 0L, 10_000L))
+    }
+
+    @Test
+    fun classifyTapSeekZone_splitsLeftCenterRightAndHandlesZeroWidth() {
+        assertEquals(TapSeekZone.LEFT, classifyTapSeekZone(10f, 100f))
+        assertEquals(TapSeekZone.CENTER, classifyTapSeekZone(50f, 100f))
+        assertEquals(TapSeekZone.RIGHT, classifyTapSeekZone(90f, 100f))
+        assertEquals(TapSeekZone.CENTER, classifyTapSeekZone(10f, 0f))
+        assertEquals(TapSeekZone.CENTER, classifyTapSeekZone(10f, -50f))
+    }
+
+    @Test
+    fun videoCache_rejectsPrivateContextSignedUrlsAndHlsAndClearsDisk() {
+        assertTrue(VideoCache.isCacheEligible("https://cdn.example.com/media/clip.mp4"))
+        assertFalse(VideoCache.isCacheEligible("https://cdn.example.com/media/clip.mp4", allowDiskCache = false))
+        assertFalse(VideoCache.isCacheEligible("https://cdn.example.com/media/clip.mp4?token=secret"))
+        assertFalse(VideoCache.isCacheEligible("https://cdn.example.com/live/stream.m3u8"))
+        assertFalse(VideoCache.isCacheEligible("https://cdn.example.com/live/stream", mime = "application/vnd.apple.mpegurl"))
+        assertFalse(VideoCache.isCacheEligible("https://cdn.example.com/live/stream", isLiveStream = true))
+        assertFalse(VideoCache.isCacheEligible("https://user:pass@cdn.example.com/media/clip.mp4"))
+
+        val app = RuntimeEnvironment.getApplication() as Application
+        val cacheDir = File(app.cacheDir, "video_cache").apply { mkdirs() }
+        val sentinel = File(cacheDir, "cached_dm_clip.exo").apply { writeText("secret-dm-bytes") }
+        assertTrue(sentinel.exists())
+
+        VideoCache.clear(app)
+        assertFalse(sentinel.exists())
+        assertFalse(cacheDir.exists())
+    }
+
+    @Test
+    fun buildVideoMediaItem_preservesHlsMimeForLiveAndExtensionlessHls() {
+        val live = HttpClientFactory.buildVideoMediaItem("https://stream.example.com/feed/123", isLiveStream = true)
+        assertEquals(MimeTypes.APPLICATION_M3U8, live.localConfiguration?.mimeType)
+
+        val hlsByExt = HttpClientFactory.buildVideoMediaItem("https://cdn.example.com/video/master.m3u8?foo=1")
+        assertEquals(MimeTypes.APPLICATION_M3U8, hlsByExt.localConfiguration?.mimeType)
+
+        val hlsByMime = HttpClientFactory.buildVideoMediaItem(
+            url = "https://cdn.example.com/video/noext",
+            mime = "application/x-mpegURL"
+        )
+        assertEquals(MimeTypes.APPLICATION_M3U8, hlsByMime.localConfiguration?.mimeType)
+    }
+
+    @Test
+    fun safeHttpMediaGuard_blocksPrivateTargetsAndPreservesTorRemoteDns() {
+        assertNull(SafeHttp.validateMediaUrl("http://127.0.0.1/clip.mp4", torActive = false))
+        assertNull(SafeHttp.validateMediaUrl("http://192.168.1.50/clip.mp4", torActive = false))
+        assertNull(SafeHttp.validateMediaUrl("http://localhost:8080/clip.mp4", torActive = false))
+        assertNull(SafeHttp.validateMediaUrl("http://169.254.169.254/latest", torActive = false))
+        assertNull(SafeHttp.validateMediaUrl("https://user:pass@cdn.example.com/clip.mp4", torActive = false))
+        assertNull(SafeHttp.validateMediaUrl("http://relaytestabcdef.onion/live.m3u8", torActive = false))
+        assertNotNull(SafeHttp.validateMediaUrl("http://relaytestabcdef.onion/live.m3u8", torActive = true))
+        assertNotNull(SafeHttp.validateMediaUrl("https://cdn.example.com:8443/live.m3u8", torActive = false))
+
+        val base = OkHttpClient()
+        val clearnetClient = SafeHttp.createGuardedMediaClient(
+            baseClient = base,
+            torActive = false,
+            dnsDelegate = { listOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))) }
+        )
+        val blockedLiteral = runCatching {
+            clearnetClient.newCall(Request.Builder().url("http://127.0.0.1:9999/clip.mp4").build()).execute()
+        }.exceptionOrNull()
+        assertTrue(blockedLiteral is IOException)
+
+        val blockedDnsRebind = runCatching {
+            clearnetClient.newCall(Request.Builder().url("https://rebind.example.com/clip.mp4").build()).execute()
+        }.exceptionOrNull()
+        assertTrue(blockedDnsRebind is IOException)
+
+        val localDnsCalled = AtomicBoolean(false)
+        SafeHttp.createGuardedMediaClient(
+            baseClient = base,
+            torActive = true,
+            dnsDelegate = {
+                localDnsCalled.set(true)
+                listOf(InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))
+            }
+        )
+        assertFalse(localDnsCalled.get())
+    }
+
+    @Test
+    fun liveRetryGateAndAudioBoostAndEmojiTags_behaveSafely() {
+        assertTrue(shouldRetryLivePlayback(isAlive = true, userPaused = false, isVisible = true, playerMatches = true))
+        assertFalse(shouldRetryLivePlayback(isAlive = false, userPaused = false, isVisible = true, playerMatches = true))
+        assertFalse(shouldRetryLivePlayback(isAlive = true, userPaused = true, isVisible = true, playerMatches = true))
+        assertFalse(shouldRetryLivePlayback(isAlive = true, userPaused = false, isVisible = false, playerMatches = true))
+        assertFalse(shouldRetryLivePlayback(isAlive = true, userPaused = false, isVisible = true, playerMatches = false))
+
+        val boost = VideoAudioBoost()
+        assertFalse(boost.apply(0, true))
+        assertFalse(boost.apply(C.AUDIO_SESSION_ID_UNSET, true))
+        assertFalse(boost.apply(42, false))
+
+        val tags = LiveStreamViewModel.buildEmojiTags(
+            content = "gm :fire_wisp: :unknown: :fire_wisp: !",
+            resolvedEmojis = mapOf("fire_wisp" to "https://cdn.example.com/fw.png", "other" to "https://cdn.example.com/o.png")
+        )
+        assertEquals(listOf(listOf("emoji", "fire_wisp", "https://cdn.example.com/fw.png")), tags)
     }
 }

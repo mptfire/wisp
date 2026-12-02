@@ -19,6 +19,12 @@ object VideoMediaSession {
         ctx.startService(Intent(ctx, WispPlaybackService::class.java))
     }
 
+    fun releaseIfPlayer(player: Player) {
+        if (session?.player === player) {
+            release()
+        }
+    }
+
     fun release() {
         session?.release()
         session = null

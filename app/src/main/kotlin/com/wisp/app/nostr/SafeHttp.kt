@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
 
@@ -311,6 +312,98 @@ object SafeHttp {
             }
         }
         return out.toByteArray()
+    }
+
+    /**
+     * Structural check for untrusted streaming media URLs (initial URL, redirect hops,
+     * and HLS playlist/segment/key subrequests). Permits standard & custom public ports,
+     * blocks `localhost`/`.local`/`.internal`, embedded credentials, numeric IP
+     * shorthands, and non-public IP literals without triggering clearnet DNS resolution.
+     */
+    fun validateMediaUrl(raw: String, torActive: Boolean = HttpClientFactory.isTorActive()): String? {
+        val parsed = raw.trim().toHttpUrlOrNull() ?: return null
+        val scheme = parsed.scheme.lowercase()
+        if (scheme != "https" && scheme != "http") return null
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+
+        val host = parsed.host.trim().lowercase().removeSuffix(".")
+        if (host.isEmpty() || host.length > 253) return null
+        if (host.any { it.isWhitespace() || it in setOf('@', '/', '\\', '?', '#') }) return null
+        if (host == "localhost" || host.endsWith(".localhost") ||
+            host.endsWith(".local") || host.endsWith(".internal")
+        ) return null
+
+        val unbracketed = host.removePrefix("[").removeSuffix("]")
+        if (':' in unbracketed || IPV4_LITERAL.matches(unbracketed)) {
+            val publicIp = try {
+                isPublicUnicast(InetAddress.getByName(unbracketed))
+            } catch (_: Exception) {
+                false
+            }
+            return if (publicIp) parsed.toString() else null
+        }
+
+        val labels = host.split('.')
+        if (labels.size < 2) return null
+        if (labels.all { it.all { ch -> ch.isDigit() } || it.startsWith("0x") }) return null
+        if (!labels.all { DOMAIN_LABEL.matches(it) }) return null
+        if (host.endsWith(".onion") && !torActive) return null
+        return parsed.toString()
+    }
+
+    /**
+     * Wraps [baseClient] so every media request, redirect hop, and HLS subrequest
+     * enforces [validateMediaUrl] (and [ssrfGuardingDns] when Tor is OFF). When Tor
+     * is active, keeps remote SOCKS5h DNS resolution so clearnet DNS never leaks.
+     */
+    fun createGuardedMediaClient(
+        baseClient: OkHttpClient,
+        torActive: Boolean = HttpClientFactory.isTorActive(),
+        maxRedirects: Int = MAX_REDIRECTS,
+        dnsDelegate: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
+    ): OkHttpClient {
+        val builder = baseClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+        if (!torActive) {
+            builder.dns(ssrfGuardingDns(dnsDelegate))
+        }
+        builder.addInterceptor { chain ->
+            var currentReq = chain.request()
+            var currentUrl = validateMediaUrl(currentReq.url.toString(), torActive)
+                ?: throw IOException("Blocked non-public media URL: ${currentReq.url.host}")
+
+            var resp = chain.proceed(currentReq)
+            var hops = 0
+            while (resp.code in listOf(301, 302, 303, 307, 308)) {
+                val loc = resp.header("Location")
+                val code = resp.code
+                val prevHost = currentReq.url.host
+                resp.close()
+                if (loc.isNullOrBlank() || hops >= maxRedirects) {
+                    throw IOException("Blocked or excessive media redirects")
+                }
+                val resolved = currentUrl.toHttpUrlOrNull()?.resolve(loc)?.toString()
+                    ?: throw IOException("Invalid media redirect location")
+                currentUrl = validateMediaUrl(resolved, torActive)
+                    ?: throw IOException("Blocked media redirect destination")
+                val nextUrl = currentUrl.toHttpUrlOrNull()
+                    ?: throw IOException("Invalid resolved media URL")
+                val nextBuilder = currentReq.newBuilder().url(nextUrl)
+                if (!prevHost.equals(nextUrl.host, ignoreCase = true)) {
+                    nextBuilder.removeHeader("Authorization")
+                    nextBuilder.removeHeader("Cookie")
+                }
+                if (code == 303 && currentReq.method !in listOf("GET", "HEAD")) {
+                    nextBuilder.method("GET", null)
+                }
+                currentReq = nextBuilder.build()
+                hops++
+                resp = chain.proceed(currentReq)
+            }
+            resp
+        }
+        return builder.build()
     }
 
     fun readUtf8Capped(body: ResponseBody?, maxBytes: Int): String? {

@@ -1,15 +1,19 @@
 package com.wisp.app.relay
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.wisp.app.nostr.SafeHttp
 import okhttp3.ConnectionSpec
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -244,10 +248,14 @@ object HttpClientFactory {
     fun getMediaClient(): OkHttpClient {
         mediaClient?.let { return it }
         return synchronized(this) {
-            mediaClient ?: createHttpClient(
-                connectTimeoutSeconds = 10,
-                readTimeoutSeconds = 30
-            ).also { mediaClient = it }
+            mediaClient ?: run {
+                val base = createHttpClient(
+                    connectTimeoutSeconds = 10,
+                    readTimeoutSeconds = 30,
+                    followRedirects = false
+                )
+                track(SafeHttp.createGuardedMediaClient(base, isTorActive())).also { mediaClient = it }
+            }
         }
     }
 
@@ -282,18 +290,45 @@ object HttpClientFactory {
             intArrayOf(15_000, 35_000, 1_000, 2_000)
         }
 
+    fun mediaAudioAttributes(): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
+
+    internal fun buildVideoMediaItem(
+        url: String,
+        mime: String? = null,
+        isLiveStream: Boolean = false
+    ): MediaItem {
+        val builder = MediaItem.Builder().setUri(Uri.parse(url))
+        when {
+            isLiveStream || VideoCache.isHlsMedia(url, mime) ->
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            !mime.isNullOrBlank() ->
+                builder.setMimeType(mime.trim())
+        }
+        return builder.build()
+    }
+
     @OptIn(UnstableApi::class)
     fun createExoPlayer(
         context: Context,
         isLiveStream: Boolean = false,
-        dataSaver: Boolean = false
+        dataSaver: Boolean = false,
+        allowDiskCache: Boolean = true,
+        url: String? = null,
+        mime: String? = null,
+        initialMuted: Boolean = true
     ): ExoPlayer {
         val client = getMediaClient()
         val upstream = OkHttpDataSource.Factory(client)
-        val dataSourceFactory = if (isLiveStream) {
-            upstream
-        } else {
+        val useCache = !isLiveStream &&
+            allowDiskCache &&
+            (url == null || VideoCache.isCacheEligible(url, mime, isLiveStream, allowDiskCache))
+        val dataSourceFactory = if (useCache) {
             VideoCache.buildDataSourceFactory(context, upstream)
+        } else {
+            upstream
         }
         val trackSelector = DefaultTrackSelector(context).apply {
             if (dataSaver) {
@@ -307,15 +342,11 @@ object HttpClientFactory {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(b[0], b[1], b[2], b[3])
             .build()
-        val audioAttrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
         return ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .setAudioAttributes(audioAttrs, true)
+            .setAudioAttributes(mediaAudioAttributes(), !initialMuted)
             .build()
     }
 

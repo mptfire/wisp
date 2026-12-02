@@ -274,7 +274,10 @@ fun DmBubble(
                             if (caption.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 val dmMediaSettings = LocalMediaSettings.current.let {
-                                    it.copy(linkPreviewsEnabled = it.dmLinkPreviewsEnabled)
+                                    it.copy(
+                                        linkPreviewsEnabled = it.dmLinkPreviewsEnabled,
+                                        allowVideoDiskCache = false
+                                    )
                                 }
                                 CompositionLocalProvider(LocalMediaSettings provides dmMediaSettings) {
                                     RichContent(
@@ -292,7 +295,10 @@ fun DmBubble(
                             }
                         } else {
                             val dmMediaSettings = LocalMediaSettings.current.let {
-                                it.copy(linkPreviewsEnabled = it.dmLinkPreviewsEnabled)
+                                it.copy(
+                                    linkPreviewsEnabled = it.dmLinkPreviewsEnabled,
+                                    allowVideoDiskCache = false
+                                )
                             }
                             CompositionLocalProvider(LocalMediaSettings provides dmMediaSettings) {
                                 RichContent(

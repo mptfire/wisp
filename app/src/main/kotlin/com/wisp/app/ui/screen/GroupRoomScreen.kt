@@ -1409,16 +1409,23 @@ private fun GroupMessageBubble(
                         }
 
                         Spacer(Modifier.height(5.dp))
-                        RichContent(
-                            content = message.content,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            emojiMap = messageEmojiMap,
-                            eventRepo = eventRepo,
-                            onProfileClick = onProfileClick,
-                            onNoteClick = onNoteClick,
-                            noteActions = noteActions
+                        val groupMediaSettings = com.wisp.app.ui.component.LocalMediaSettings.current.copy(
+                            allowVideoDiskCache = false
                         )
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            com.wisp.app.ui.component.LocalMediaSettings provides groupMediaSettings
+                        ) {
+                            RichContent(
+                                content = message.content,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                emojiMap = messageEmojiMap,
+                                eventRepo = eventRepo,
+                                onProfileClick = onProfileClick,
+                                onNoteClick = onNoteClick,
+                                noteActions = noteActions
+                            )
+                        }
 
                         if (message.reactions.isNotEmpty()) {
                             val reactionScrollState = rememberScrollState()

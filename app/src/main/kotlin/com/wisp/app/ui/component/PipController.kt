@@ -1,36 +1,52 @@
 package com.wisp.app.ui.component
 
+import android.content.Context
+import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,13 +54,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import android.content.Context
-import android.view.TextureView
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -55,13 +74,18 @@ import kotlin.math.roundToInt
 data class PipState(
     val url: String,
     val player: ExoPlayer,
-    val aspectRatio: Float
+    val aspectRatio: Float,
+    val isLiveStream: Boolean = false,
+    val liveHostPubkey: String? = null,
+    val liveDTag: String? = null,
+    val streamTitle: String? = null
 )
 
 object PipController {
     val globalMuted = MutableStateFlow(true)
     val activeVideoUrl = MutableStateFlow<String?>(null)
     val pipState = MutableStateFlow<PipState?>(null)
+    private var pendingReclaim: Pair<String, ExoPlayer>? = null
 
     fun initMuteFromPrefs(context: Context) {
         globalMuted.value = com.wisp.app.repo.InterfacePreferences(context).isVideoMutedByDefault()
@@ -72,17 +96,61 @@ object PipController {
         com.wisp.app.repo.InterfacePreferences(context).setVideoMutedByDefault(muted)
     }
 
-    fun enterPip(url: String, player: ExoPlayer, aspectRatio: Float) {
+    fun enterPip(
+        url: String,
+        player: ExoPlayer,
+        aspectRatio: Float,
+        isLiveStream: Boolean = false,
+        liveHostPubkey: String? = null,
+        liveDTag: String? = null,
+        streamTitle: String? = null
+    ) {
+        val pending = pendingReclaim
+        if (pending != null) {
+            if (pending.first != url && pending.second !== player) {
+                pending.second.release()
+            }
+            pendingReclaim = null
+        }
         val old = pipState.value
-        if (old != null && old.url != url) {
+        if (old != null && old.url != url && old.player !== player) {
             old.player.release()
         }
-        pipState.value = PipState(url, player, aspectRatio)
+        pipState.value = PipState(
+            url = url,
+            player = player,
+            aspectRatio = aspectRatio,
+            isLiveStream = isLiveStream,
+            liveHostPubkey = liveHostPubkey,
+            liveDTag = liveDTag,
+            streamTitle = streamTitle
+        )
         activeVideoUrl.value = url
     }
 
-    fun exitPip() {
+    fun hasPendingReclaim(url: String): Boolean = pendingReclaim?.first == url
+
+    fun prepareReclaim(url: String) {
         val state = pipState.value ?: return
+        if (state.url != url) return
+        val prev = pendingReclaim
+        if (prev != null && prev.first != url && prev.second !== state.player) {
+            prev.second.release()
+        }
+        pendingReclaim = url to state.player
+        pipState.value = null
+    }
+
+    fun exitPip() {
+        val pending = pendingReclaim
+        val state = pipState.value
+        if (pending != null) {
+            if (pending.second !== state?.player) {
+                pending.second.release()
+            }
+            pendingReclaim = null
+        }
+        if (state == null) return
         VideoMediaSession.release()
         state.player.release()
         pipState.value = null
@@ -90,6 +158,11 @@ object PipController {
     }
 
     fun reclaimPlayer(url: String): ExoPlayer? {
+        val pending = pendingReclaim
+        if (pending != null && pending.first == url) {
+            pendingReclaim = null
+            return pending.second
+        }
         val state = pipState.value ?: return null
         if (state.url != url) return null
         pipState.value = null
@@ -99,7 +172,8 @@ object PipController {
 
 @Composable
 fun FloatingVideoPlayer(
-    onExpandToFullScreen: (url: String, positionMs: Long, player: ExoPlayer, aspectRatio: Float) -> Unit,
+    onExpandToFullScreen: (pipState: PipState, positionMs: Long) -> Unit,
+    onReturnToLiveStream: ((hostPubkey: String, dTag: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by PipController.pipState.collectAsState()
@@ -123,6 +197,10 @@ fun FloatingVideoPlayer(
 
         LaunchedEffect(isMuted) {
             pipState.player.volume = if (isMuted) 0f else 1f
+            pipState.player.setAudioAttributes(
+                com.wisp.app.relay.HttpClientFactory.mediaAudioAttributes(),
+                !isMuted
+            )
         }
 
         DisposableEffect(pipState.url) {
@@ -134,29 +212,40 @@ fun FloatingVideoPlayer(
             }
         }
 
-        val pipWidth = 200.dp
-        val pipHeight = (200f / pipState.aspectRatio).dp.coerceAtMost(260.dp)
+        val pipWidth = if (pipState.isLiveStream) 224.dp else 200.dp
+        val baseWidthPx = if (pipState.isLiveStream) 224f else 200f
+        val pipHeight = (baseWidthPx / pipState.aspectRatio.coerceIn(0.5f, 2.5f))
+            .dp
+            .coerceIn(112.dp, 260.dp)
 
         var offsetX by remember { mutableFloatStateOf(0f) }
         var offsetY by remember { mutableFloatStateOf(0f) }
 
         var showControls by remember { mutableStateOf(false) }
-        var controlsTrigger by remember { mutableStateOf(0) }
+        var controlsTrigger by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(controlsTrigger, showControls) {
             if (showControls) {
-                delay(2000)
+                delay(2_400L)
                 showControls = false
             }
         }
 
+        val shape = RoundedCornerShape(12.dp)
         Box(
             modifier = Modifier
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .width(pipWidth)
                 .height(pipHeight)
-                .shadow(8.dp, RoundedCornerShape(12.dp))
-                .clip(RoundedCornerShape(12.dp))
+                .shadow(8.dp, shape)
+                .clip(shape)
+                .then(
+                    if (pipState.isLiveStream) {
+                        Modifier.border(1.dp, Color(0x99FF922B), shape)
+                    } else {
+                        Modifier
+                    }
+                )
                 .background(Color.Black)
                 .pointerInput(Unit) {
                     detectDragGestures { change, dragAmount ->
@@ -207,6 +296,36 @@ fun FloatingVideoPlayer(
                     }
             )
 
+            if (pipState.isLiveStream && !showControls) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xAA000000),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF4ADE80))
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "LIVE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF4ADE80)
+                        )
+                    }
+                }
+            }
+
             AnimatedVisibility(
                 visible = showControls,
                 enter = fadeIn(),
@@ -233,11 +352,9 @@ fun FloatingVideoPlayer(
                     IconButton(
                         onClick = {
                             val position = pipState.player.currentPosition
-                            val url = pipState.url
-                            val player = pipState.player
-                            val ratio = pipState.aspectRatio
+                            val snapshot = pipState
                             PipController.pipState.value = null
-                            onExpandToFullScreen(url, position, player, ratio)
+                            onExpandToFullScreen(snapshot, position)
                         },
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -267,6 +384,87 @@ fun FloatingVideoPlayer(
                             contentDescription = if (isPlaying) "Pause" else "Play",
                             Modifier.size(22.dp)
                         )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color(0xCC000000))
+                                )
+                            )
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        if (pipState.isLiveStream && !pipState.streamTitle.isNullOrBlank()) {
+                            Text(
+                                text = pipState.streamTitle,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = Color.White.copy(alpha = 0.92f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 2.dp)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    PipController.setGlobalMuted(context, !isMuted)
+                                    controlsTrigger++
+                                },
+                                modifier = Modifier.size(26.dp),
+                                colors = buttonColors
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff
+                                    else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = if (isMuted) "Unmute" else "Mute",
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+
+                            val hostPubkey = pipState.liveHostPubkey
+                            val dTag = pipState.liveDTag
+                            if (
+                                pipState.isLiveStream &&
+                                !hostPubkey.isNullOrBlank() &&
+                                !dTag.isNullOrBlank() &&
+                                onReturnToLiveStream != null
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xD97C2D12),
+                                    modifier = Modifier.clickable {
+                                        PipController.prepareReclaim(pipState.url)
+                                        onReturnToLiveStream(hostPubkey, dTag)
+                                    }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                                            contentDescription = "Return to stream and chat",
+                                            tint = Color(0xFFFF922B),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "Chat",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color(0xFFFF922B)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

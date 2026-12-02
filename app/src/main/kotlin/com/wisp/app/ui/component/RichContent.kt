@@ -93,6 +93,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -151,7 +152,8 @@ data class MediaSettings(
     val mediaLayoutStyle: com.wisp.app.repo.InterfacePreferences.MediaLayoutStyle =
         com.wisp.app.repo.InterfacePreferences.MediaLayoutStyle.GALLERY,
     val linkPreviewsEnabled: Boolean = false,
-    val dmLinkPreviewsEnabled: Boolean = false
+    val dmLinkPreviewsEnabled: Boolean = false,
+    val allowVideoDiskCache: Boolean = true
 )
 
 val LocalMediaSettings = compositionLocalOf { MediaSettings() }
@@ -2663,11 +2665,16 @@ private fun ImageWithContextMenu(meta: MediaMeta, onFullScreen: () -> Unit) {
 internal fun InlineVideoPlayerWithFullscreen(
     meta: MediaMeta,
     isLiveStream: Boolean = false,
+    liveHostPubkey: String? = null,
+    liveDTag: String? = null,
+    streamTitle: String? = null,
     onFullScreen: ((positionMs: Long) -> Unit)? = null
 ) {
     val url = meta.url
     val mediaSettings = LocalMediaSettings.current
-    var loaded by remember { mutableStateOf(mediaSettings.autoLoadMedia) }
+    var loaded by remember(url) {
+        mutableStateOf(mediaSettings.autoLoadMedia || PipController.hasPendingReclaim(url))
+    }
 
     if (!loaded) {
         Surface(
@@ -2709,14 +2716,15 @@ internal fun InlineVideoPlayerWithFullscreen(
         return
     }
 
-    // Show placeholder when this video is playing in PiP
+    // Show placeholder when this video is playing in PiP; tapping docks it back inline
     val pipState by PipController.pipState.collectAsState()
     if (pipState?.url == url) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(200.dp)
-                .clip(RoundedCornerShape(12.dp)),
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { PipController.prepareReclaim(url) },
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
             val blurPainter = rememberMediaPlaceholderPainter(meta.thumbhash, meta.blurhash, meta.dimension)
@@ -2741,7 +2749,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Playing in mini player",
+                    "Playing in mini player — tap to dock",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (blurPainter != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2757,7 +2765,6 @@ internal fun InlineVideoPlayerWithFullscreen(
     val dataSaver = interfacePrefs.isMobileDataSaving()
     var videoAspectRatio by remember { mutableFloatStateOf(parseAspectRatio(meta.dimension) ?: (16f / 9f)) }
     val isMuted by globalMuted.collectAsState()
-    var showControls by remember { mutableStateOf(false) }
     var userPaused by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
@@ -2768,9 +2775,8 @@ internal fun InlineVideoPlayerWithFullscreen(
     var audioOnly by remember(url) { mutableStateOf(false) }
     var selectedQualityHeight by remember(url) { mutableStateOf<Int?>(null) }
     var qualityOptions by remember(url) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
-    var qualityMenuExpanded by remember(url) { mutableStateOf(false) }
     var isBehindLive by remember(url) { mutableStateOf(false) }
-    var retryCount by remember(url) { mutableStateOf(0) }
+    var retryCount by remember(url) { mutableIntStateOf(0) }
     var streamError by remember(url) { mutableStateOf<String?>(null) }
 
     // A note can carry an arbitrary number of video URLs, and a prepared
@@ -2780,11 +2786,20 @@ internal fun InlineVideoPlayerWithFullscreen(
     // (or after an explicit tap); scrolling fully off-screen releases it
     // and remembers the position.
     var isNearViewport by remember(url) { mutableStateOf(false) }
-    var playerWanted by remember(url) { mutableStateOf(false) }
+    var playerWanted by remember(url) { mutableStateOf(PipController.hasPendingReclaim(url)) }
     var playOnCreate by remember(url) { mutableStateOf(false) }
     var resumePositionMs by remember(url) { mutableLongStateOf(0L) }
     var exoPlayer by remember(url) { mutableStateOf<ExoPlayer?>(null) }
     val isFeedScrolling = LocalIsFeedScrolling.current
+
+    LaunchedEffect(url, pipState?.url) {
+        if (PipController.hasPendingReclaim(url)) {
+            loaded = true
+            userPaused = false
+            playOnCreate = false
+            playerWanted = true
+        }
+    }
 
     // Gate player allocation until feed scroll settles so fast flings past videos don't spin up codecs.
     LaunchedEffect(url, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, userPaused) {
@@ -2797,14 +2812,21 @@ internal fun InlineVideoPlayerWithFullscreen(
         }
     }
 
-    // Sync volume with global mute state
+    // Sync volume and audio focus with global mute state (never interrupt external audio while muted)
     LaunchedEffect(isMuted) {
-        exoPlayer?.volume = if (isMuted) 0f else 1f
+        exoPlayer?.let { player ->
+            player.volume = if (isMuted) 0f else 1f
+            player.setAudioAttributes(HttpClientFactory.mediaAudioAttributes(), !isMuted)
+        }
     }
 
     LaunchedEffect(boostEnabled, exoPlayer) {
         val player = exoPlayer ?: return@LaunchedEffect
-        audioBoost.apply(player.audioSessionId, boostEnabled)
+        if (boostEnabled && !audioBoost.apply(player.audioSessionId, true)) {
+            boostEnabled = false
+        } else if (!boostEnabled) {
+            audioBoost.apply(player.audioSessionId, false)
+        }
     }
 
     LaunchedEffect(isLiveStream, isPlaying, exoPlayer) {
@@ -2828,20 +2850,40 @@ internal fun InlineVideoPlayerWithFullscreen(
         if (!playerWanted) return@DisposableEffect onDispose {}
         inlineAlive.set(true)
         var retryJob: kotlinx.coroutines.Job? = null
-        val player = (PipController.reclaimPlayer(url)
+        val reclaimed = PipController.reclaimPlayer(url)
+        val initialMuted = globalMuted.value
+        val player = (reclaimed
             ?: HttpClientFactory.createExoPlayer(
                 context = context,
                 isLiveStream = isLiveStream,
-                dataSaver = dataSaver
+                dataSaver = dataSaver,
+                allowDiskCache = mediaSettings.allowVideoDiskCache,
+                url = url,
+                mime = meta.mime,
+                initialMuted = initialMuted
             ).apply {
-                setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+                setMediaItem(HttpClientFactory.buildVideoMediaItem(url, meta.mime, isLiveStream))
                 prepare()
-                volume = if (globalMuted.value) 0f else 1f
+                volume = if (initialMuted) 0f else 1f
                 playWhenReady = false
             }).apply {
                 repeatMode = if (mediaSettings.videoLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             }
-        if (!isLiveStream && resumePositionMs > 0) player.seekTo(resumePositionMs)
+        if (reclaimed != null) {
+            val size = player.videoSize
+            if (size.width > 0 && size.height > 0) {
+                videoAspectRatio = size.width.toFloat() / size.height.toFloat()
+            }
+            isPlaying = player.isPlaying
+            isBuffering = player.playbackState == Player.STATE_BUFFERING
+            playbackSpeed = player.playbackParameters.speed
+            audioOnly = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)
+            if (isLiveStream) {
+                qualityOptions = extractQualityOptions(player.currentTracks)
+            }
+        } else if (!isLiveStream && resumePositionMs > 0) {
+            player.seekTo(resumePositionMs)
+        }
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
@@ -2869,7 +2911,9 @@ internal fun InlineVideoPlayerWithFullscreen(
                 }
             }
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                audioBoost.apply(audioSessionId, boostEnabled)
+                if (boostEnabled && !audioBoost.apply(audioSessionId, true)) {
+                    boostEnabled = false
+                }
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (isLiveStream && retryCount < 3) {
@@ -2883,7 +2927,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                     retryJob?.cancel()
                     retryJob = scope.launch {
                         delay(backoffMs)
-                        if (inlineAlive.get()) {
+                        if (shouldRetryLivePlayback(inlineAlive.get(), userPaused, isNearViewport, exoPlayer === player)) {
                             player.prepare()
                             player.play()
                         }
@@ -3007,330 +3051,138 @@ internal fun InlineVideoPlayerWithFullscreen(
                 )
             }
         } else {
+        var inlinePlayerView by remember(url) { mutableStateOf<PlayerView?>(null) }
+        val activeFullScreen by FullScreenVideoState.request.collectAsState()
+        val inFullScreen = activeFullScreen?.existingPlayer === player
+        var wasInFullScreen by remember(url) { mutableStateOf(false) }
+
+        // Force PlayerView surface rebind when returning from fullscreen (same player reference no-ops in Media3).
+        LaunchedEffect(inFullScreen, player, inlinePlayerView) {
+            if (inFullScreen) {
+                wasInFullScreen = true
+            } else if (wasInFullScreen) {
+                wasInFullScreen = false
+                inlinePlayerView?.let { pv ->
+                    pv.player = null
+                    pv.player = player
+                }
+            }
+        }
+
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    useController = true
-                    controllerAutoShow = false
-                    controllerShowTimeoutMs = 2000
-                    setControllerVisibilityListener(
-                        PlayerView.ControllerVisibilityListener { visibility ->
-                            showControls = visibility == android.view.View.VISIBLE
-                        }
-                    )
-                    hideController()
+                    useController = false
+                }.also { inlinePlayerView = it }
+            },
+            update = { pv ->
+                inlinePlayerView = pv
+                if (!inFullScreen && pv.player !== player) {
+                    pv.player = player
                 }
             },
-            update = { it.player = player },
             modifier = Modifier.fillMaxSize()
         )
 
-        if (streamError != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.72f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = streamError ?: "Stream unavailable",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            retryCount = 0
-                            streamError = null
-                            player.prepare()
-                            player.play()
-                        }
-                    ) {
-                        Text("Retry stream")
-                    }
-                }
-            }
-        } else if (isBuffering) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f), strokeWidth = 2.dp)
-            }
-        }
-
-        AnimatedVisibility(
-            visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopEnd)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(8.dp)
-            ) {
-                val buttonColors = IconButtonDefaults.iconButtonColors(
-                    containerColor = Color.Black.copy(alpha = 0.5f),
-                    contentColor = Color.White
-                )
-                if (isLiveStream) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isBehindLive) Color(0xCC9A3412) else Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clickable {
-                                player.seekToDefaultPosition()
-                                player.play()
-                            }
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        ) {
-                            Text(
-                                text = if (isBehindLive) "Go Live" else "LIVE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = if (isBehindLive) Color(0xFFFDE047) else Color(0xFF4ADE80),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    if (qualityOptions.isNotEmpty()) {
-                        Box {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color.Black.copy(alpha = 0.55f),
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .clickable { qualityMenuExpanded = true }
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 8.dp)
-                                ) {
-                                    Text(
-                                        text = selectedQualityHeight?.let { "${it}p" } ?: "Auto",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = qualityMenuExpanded,
-                                onDismissRequest = { qualityMenuExpanded = false }
-                            ) {
-                                qualityOptions.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = option.label,
-                                                color = if (option.maxHeight == selectedQualityHeight) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                }
-                                            )
-                                        },
-                                        onClick = {
-                                            selectedQualityHeight = option.maxHeight
-                                            applyQualityAndAudioOnly(
-                                                player = player,
-                                                maxHeight = option.maxHeight,
-                                                audioOnly = audioOnly,
-                                                dataSaver = dataSaver
-                                            )
-                                            qualityMenuExpanded = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (audioOnly) Color(0xCC065F46) else Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clickable {
-                                val next = !audioOnly
-                                audioOnly = next
-                                applyQualityAndAudioOnly(
-                                    player = player,
-                                    maxHeight = selectedQualityHeight,
-                                    audioOnly = next,
-                                    dataSaver = dataSaver
-                                )
-                            }
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        ) {
-                            Text(
-                                text = "Audio",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = if (audioOnly) Color(0xFF6EE7B7) else Color.White,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(4.dp))
+        FireWispVideoOverlay(
+            player = player,
+            isLiveStream = isLiveStream,
+            isFullScreen = false,
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            isMuted = isMuted,
+            playbackSpeed = playbackSpeed,
+            boostEnabled = boostEnabled,
+            audioOnly = audioOnly,
+            isBehindLive = isBehindLive,
+            qualityOptions = qualityOptions,
+            selectedQualityHeight = selectedQualityHeight,
+            streamError = streamError,
+            showInitialPlayButton = !mediaSettings.videoAutoPlay && !isPlaying,
+            onRetryStream = {
+                retryCount = 0
+                streamError = null
+                player.prepare()
+                player.play()
+            },
+            onTogglePlayPause = {
+                if (player.isPlaying) {
+                    userPaused = true
+                    player.pause()
                 } else {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clickable {
-                                val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
-                                playbackSpeed = next
-                                player.setPlaybackSpeed(next)
-                            }
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        ) {
-                            Text(
-                                text = VideoPlaybackSpeed.formatLabel(playbackSpeed),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = Color.White,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                    activeVideoUrl.value = url
+                    userPaused = false
+                    if (player.playbackState == Player.STATE_ENDED) {
+                        player.seekTo(0)
                     }
-                    Spacer(Modifier.width(4.dp))
+                    player.play()
                 }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (boostEnabled) Color(0xCC7C2D12) else Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clickable {
-                            boostEnabled = !boostEnabled
-                        }
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 8.dp)
-                    ) {
-                        Text(
-                            text = if (boostEnabled) "200%" else "100%",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (boostEnabled) Color(0xFFFF922B) else Color.White,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-                Spacer(Modifier.width(4.dp))
-                IconButton(
-                    onClick = { PipController.setGlobalMuted(context, !isMuted) },
-                    colors = buttonColors,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff
-                            else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = if (isMuted) "Unmute" else "Mute"
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                IconButton(
-                    onClick = {
-                        scope.launch { MediaDownloader.downloadMedia(context, url) }
-                    },
-                    colors = buttonColors,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_download),
-                        contentDescription = "Download"
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                IconButton(
-                    onClick = {
-                        if (onFullScreen != null) {
-                            val position = player.currentPosition
-                            player.pause()
-                            onFullScreen(position)
-                        } else {
-                            FullScreenVideoState.enter(
-                                url = url,
-                                positionMs = player.currentPosition,
-                                existingPlayer = player,
-                                isLiveStream = isLiveStream,
-                                inlineAlive = inlineAlive,
-                                onReturnPosition = { pos -> resumePositionMs = pos }
-                            )
-                        }
-                    },
-                    colors = buttonColors,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_fullscreen),
-                        contentDescription = "Fullscreen"
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                IconButton(
-                    onClick = {
-                        PipController.enterPip(url, player, videoAspectRatio)
-                    },
-                    colors = buttonColors,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_pip),
-                        contentDescription = "Mini player"
-                    )
-                }
-            }
-        }
-        // Play button overlay when video is not playing and autoplay is off
-        if (!mediaSettings.videoAutoPlay && !isPlaying) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable {
-                        activeVideoUrl.value = url
-                        userPaused = false
-                        if (player.playbackState == Player.STATE_ENDED) {
-                            player.seekTo(0)
-                        }
-                        player.play()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = "Play video",
-                    modifier = Modifier
-                        .size(64.dp)
-                        .background(
-                            color = Color.Black.copy(alpha = 0.5f),
-                            shape = CircleShape
-                        )
-                        .padding(8.dp),
-                    tint = Color.White
+            },
+            onToggleMute = { PipController.setGlobalMuted(context, !isMuted) },
+            onCycleSpeed = {
+                val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
+                playbackSpeed = next
+                player.setPlaybackSpeed(next)
+            },
+            onToggleBoost = { boostEnabled = !boostEnabled },
+            onSelectQuality = { height ->
+                selectedQualityHeight = height
+                applyQualityAndAudioOnly(
+                    player = player,
+                    maxHeight = height,
+                    audioOnly = audioOnly,
+                    dataSaver = dataSaver
                 )
+            },
+            onToggleAudioOnly = {
+                val next = !audioOnly
+                audioOnly = next
+                applyQualityAndAudioOnly(
+                    player = player,
+                    maxHeight = selectedQualityHeight,
+                    audioOnly = next,
+                    dataSaver = dataSaver
+                )
+            },
+            onGoLive = {
+                player.seekToDefaultPosition()
+                player.play()
+            },
+            onDownload = {
+                scope.launch { MediaDownloader.downloadMedia(context, url) }
+            },
+            onEnterPip = {
+                PipController.enterPip(
+                    url = url,
+                    player = player,
+                    aspectRatio = videoAspectRatio,
+                    isLiveStream = isLiveStream,
+                    liveHostPubkey = liveHostPubkey,
+                    liveDTag = liveDTag,
+                    streamTitle = streamTitle
+                )
+            },
+            onToggleFullScreen = {
+                if (onFullScreen != null) {
+                    val position = player.currentPosition
+                    player.pause()
+                    onFullScreen(position)
+                } else {
+                    FullScreenVideoState.enter(
+                        url = url,
+                        positionMs = player.currentPosition,
+                        existingPlayer = player,
+                        isLiveStream = isLiveStream,
+                        inlineAlive = inlineAlive,
+                        liveHostPubkey = liveHostPubkey,
+                        liveDTag = liveDTag,
+                        streamTitle = streamTitle,
+                        onReturnPosition = { pos -> resumePositionMs = pos }
+                    )
+                }
             }
-        }
+        )
         } // player != null
     }
     } // centering wrapper
@@ -3409,10 +3261,12 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
     val view = LocalView.current
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
     val isMuted by globalMuted.collectAsState()
-    var showControls by remember { mutableStateOf(false) }
     var userPaused by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
+    val audioBoost = remember(url) { VideoAudioBoost() }
+    var boostEnabled by remember(url) { mutableStateOf(false) }
+    var playbackSpeed by remember(url) { mutableFloatStateOf(1f) }
 
     // Same lazy lifecycle as InlineVideoPlayerWithFullscreen: the player
     // only exists while near the viewport (or after a tap), so a note
@@ -3436,7 +3290,19 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(isMuted) {
-        exoPlayer?.volume = if (isMuted) 0f else 1f
+        exoPlayer?.let { player ->
+            player.volume = if (isMuted) 0f else 1f
+            player.setAudioAttributes(HttpClientFactory.mediaAudioAttributes(), !isMuted)
+        }
+    }
+
+    LaunchedEffect(boostEnabled, exoPlayer) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        if (boostEnabled && !audioBoost.apply(player.audioSessionId, true)) {
+            boostEnabled = false
+        } else if (!boostEnabled) {
+            audioBoost.apply(player.audioSessionId, false)
+        }
     }
 
     LaunchedEffect(mediaSettings.videoLoop) {
@@ -3449,11 +3315,17 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
 
     DisposableEffect(url, playerWanted) {
         if (!playerWanted) return@DisposableEffect onDispose {}
+        val initialMuted = globalMuted.value
         val player = (PipController.reclaimPlayer(url)
-            ?: HttpClientFactory.createExoPlayer(context).apply {
-                setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+            ?: HttpClientFactory.createExoPlayer(
+                context = context,
+                allowDiskCache = mediaSettings.allowVideoDiskCache,
+                url = url,
+                initialMuted = initialMuted
+            ).apply {
+                setMediaItem(HttpClientFactory.buildVideoMediaItem(url))
                 prepare()
-                volume = if (globalMuted.value) 0f else 1f
+                volume = if (initialMuted) 0f else 1f
                 playWhenReady = false
             }).apply {
                 repeatMode = if (mediaSettings.videoLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -3475,6 +3347,11 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
             }
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (boostEnabled && !audioBoost.apply(audioSessionId, true)) {
+                    boostEnabled = false
+                }
+            }
         }
         player.addListener(listener)
         if (playOnCreate) {
@@ -3484,6 +3361,7 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
         }
         exoPlayer = player
         onDispose {
+            audioBoost.release()
             player.removeListener(listener)
             activeVideoUrl.compareAndSet(url, null)
             resumePositionMs = player.currentPosition
@@ -3560,83 +3438,78 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
                 )
             }
         } else {
+        var inlinePlayerView by remember(url) { mutableStateOf<PlayerView?>(null) }
+        val activeFullScreen by FullScreenVideoState.request.collectAsState()
+        val inFullScreen = activeFullScreen?.existingPlayer === player
+        var wasInFullScreen by remember(url) { mutableStateOf(false) }
+
+        // Force PlayerView surface rebind when returning from fullscreen (same player reference no-ops in Media3).
+        LaunchedEffect(inFullScreen, player, inlinePlayerView) {
+            if (inFullScreen) {
+                wasInFullScreen = true
+            } else if (wasInFullScreen) {
+                wasInFullScreen = false
+                inlinePlayerView?.let { pv ->
+                    pv.player = null
+                    pv.player = player
+                }
+            }
+        }
+
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    useController = true
-                    controllerAutoShow = false
-                    controllerShowTimeoutMs = 2000
-                    setControllerVisibilityListener(
-                        PlayerView.ControllerVisibilityListener { visibility ->
-                            showControls = visibility == android.view.View.VISIBLE
-                        }
-                    )
-                    hideController()
+                    useController = false
+                }.also { inlinePlayerView = it }
+            },
+            update = { pv ->
+                inlinePlayerView = pv
+                if (!inFullScreen && pv.player !== player) {
+                    pv.player = player
                 }
             },
-            update = { it.player = player },
             modifier = Modifier.fillMaxSize()
         )
 
-        if (isBuffering) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f), strokeWidth = 2.dp)
-            }
-        }
-
-        AnimatedVisibility(
-            visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopEnd)
-        ) {
-            IconButton(
-                onClick = { PipController.setGlobalMuted(context, !isMuted) },
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = Color.Black.copy(alpha = 0.5f),
-                    contentColor = Color.White
-                ),
-                modifier = Modifier
-                    .padding(8.dp)
-                    .size(36.dp)
-            ) {
-                Icon(
-                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff
-                        else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = if (isMuted) "Unmute" else "Mute"
-                )
-            }
-        }
-        // Play button overlay when video is not playing and autoplay is off
-        if (!mediaSettings.videoAutoPlay && !isPlaying) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable {
-                        activeVideoUrl.value = url
-                        userPaused = false
-                        if (player.playbackState == Player.STATE_ENDED) {
-                            player.seekTo(0)
-                        }
-                        player.play()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = "Play video",
-                    modifier = Modifier
-                        .size(64.dp)
-                        .background(
-                            color = Color.Black.copy(alpha = 0.5f),
-                            shape = CircleShape
-                        )
-                        .padding(8.dp),
-                    tint = Color.White
-                )
-            }
-        }
+        FireWispVideoOverlay(
+            player = player,
+            isLiveStream = false,
+            isFullScreen = false,
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            isMuted = isMuted,
+            playbackSpeed = playbackSpeed,
+            boostEnabled = boostEnabled,
+            audioOnly = false,
+            isBehindLive = false,
+            qualityOptions = emptyList(),
+            selectedQualityHeight = null,
+            showInitialPlayButton = !mediaSettings.videoAutoPlay && !isPlaying,
+            onTogglePlayPause = {
+                if (player.isPlaying) {
+                    userPaused = true
+                    player.pause()
+                } else {
+                    activeVideoUrl.value = url
+                    userPaused = false
+                    if (player.playbackState == Player.STATE_ENDED) {
+                        player.seekTo(0)
+                    }
+                    player.play()
+                }
+            },
+            onToggleMute = { PipController.setGlobalMuted(context, !isMuted) },
+            onCycleSpeed = {
+                val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
+                playbackSpeed = next
+                player.setPlaybackSpeed(next)
+            },
+            onToggleBoost = { boostEnabled = !boostEnabled },
+            onSelectQuality = {},
+            onToggleAudioOnly = {},
+            onGoLive = {}
+        )
         } // player != null
     }
 }

@@ -34,22 +34,24 @@ class VideoAudioBoost {
     private var enhancer: LoudnessEnhancer? = null
     private var attachedSessionId: Int = 0
 
-    fun apply(audioSessionId: Int, enabled: Boolean) {
-        if (audioSessionId <= 0 || audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
+    fun apply(audioSessionId: Int, enabled: Boolean): Boolean {
+        if (!enabled) {
+            runCatching { enhancer?.enabled = false }
+            return false
+        }
+        if (audioSessionId <= 0 || audioSessionId == C.AUDIO_SESSION_ID_UNSET) return false
         if (attachedSessionId != audioSessionId) {
             release()
-            if (!enabled) return
             enhancer = runCatching { LoudnessEnhancer(audioSessionId) }.getOrNull()
-            attachedSessionId = audioSessionId
+            attachedSessionId = if (enhancer != null) audioSessionId else 0
         }
-        val current = enhancer ?: return
-        runCatching {
-            if (enabled) {
-                current.setTargetGain(1000)
-                current.enabled = true
-            } else {
-                current.enabled = false
-            }
+        val current = enhancer ?: return false
+        return runCatching {
+            current.setTargetGain(600) // +6 dB (~2x perceived loudness without clipping distortion)
+            current.enabled = true
+            true
+        }.getOrElse {
+            false
         }
     }
 
@@ -101,3 +103,48 @@ fun applyQualityAndAudioOnly(
     }
     player.trackSelectionParameters = builder.build()
 }
+
+fun formatVideoClock(ms: Long): String {
+    if (ms <= 0L) return "0:00"
+    val totalSeconds = ms / 1_000L
+    val hours = totalSeconds / 3_600L
+    val minutes = (totalSeconds % 3_600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
+fun computeDoubleTapSeekMs(currentMs: Long, durationMs: Long, deltaMs: Long): Long {
+    val target = currentMs + deltaMs
+    return if (durationMs > 0L) {
+        target.coerceIn(0L, durationMs)
+    } else {
+        target.coerceAtLeast(0L)
+    }
+}
+
+enum class TapSeekZone {
+    LEFT,
+    CENTER,
+    RIGHT
+}
+
+fun classifyTapSeekZone(tapX: Float, widthPx: Float): TapSeekZone {
+    if (widthPx <= 0f) return TapSeekZone.CENTER
+    val fraction = tapX / widthPx
+    return when {
+        fraction < 0.35f -> TapSeekZone.LEFT
+        fraction > 0.65f -> TapSeekZone.RIGHT
+        else -> TapSeekZone.CENTER
+    }
+}
+
+fun shouldRetryLivePlayback(
+    isAlive: Boolean,
+    userPaused: Boolean,
+    isVisible: Boolean,
+    playerMatches: Boolean
+): Boolean = isAlive && !userPaused && isVisible && playerMatches
