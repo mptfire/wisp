@@ -92,6 +92,14 @@ class Nip46Signer(
         }
     }
 
+    private fun safeLogD(msg: String) {
+        try { Log.d(TAG, msg) } catch (_: RuntimeException) {}
+    }
+
+    private fun safeLogW(msg: String) {
+        try { Log.w(TAG, msg) } catch (_: RuntimeException) {}
+    }
+
     /** Refreshes bunker sockets after foreground resume (e.g., returning from Android Photo Picker). */
     fun onAppResume(pausedMs: Long = 0L) {
         if (disposed || !started) return
@@ -100,7 +108,7 @@ class Nip46Signer(
         scope.launch {
             for (relay in snapshot) {
                 if (!relay.isConnected || pausedMs >= 3_000L) {
-                    Log.d(TAG, "Refreshing bunker relay on resume: ${relay.config.url} connected=${relay.isConnected} pausedMs=$pausedMs")
+                    safeLogD("Refreshing bunker relay on resume: ${relay.config.url} connected=${relay.isConnected} pausedMs=$pausedMs")
                     relay.disconnect()
                     relay.connect()
                 }
@@ -169,7 +177,7 @@ class Nip46Signer(
                         }
                     }
                     is RelayMessage.Closed -> {
-                        Log.w(TAG, "Bunker relay ${relay.config.url} closed sub=${msg.subscriptionId}: ${msg.message}")
+                        safeLogW("Bunker relay ${relay.config.url} closed sub=${msg.subscriptionId}: ${msg.message}")
                         if (msg.subscriptionId == subId && !disposed) {
                             val now = System.currentTimeMillis()
                             val prev = lastResubscribeAtMs[relay.config.url] ?: 0L
@@ -287,8 +295,7 @@ class Nip46Signer(
                 watchdogJob = scope.launch {
                     delay(recoveryDelayMs)
                     if (!deferred.isCompleted && !disposed && !authTriggeredIds.contains(reqId)) {
-                        Log.w(
-                            TAG,
+                        safeLogW(
                             "NIP-46 req=${reqId.take(8)} still pending after ${recoveryDelayMs}ms; " +
                                 "forcing bunker relay reconnect and resend"
                         )

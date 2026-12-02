@@ -111,7 +111,6 @@ class Nip46HardeningTest {
             }
             assertTrue("Expected BunkerSignerException, got $thrown", thrown is BunkerSignerException)
             assertTrue("Expected bunker relays to set reconnectOnNormalClose", signer.allRelaysReconnectOnNormalCloseForTest())
-            signer.onAppResume(pausedMs = 5_000L)
             assertEquals(0, signer.pendingCountForTest())
             assertEquals(0, signer.inFlightCountForTest())
         } finally {

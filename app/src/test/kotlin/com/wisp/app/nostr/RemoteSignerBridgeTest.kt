@@ -83,15 +83,25 @@ class RemoteSignerBridgeTest {
     }
 
     @Test
-    fun resolveSignedPackagePrefersReturnedThenSelectedThenDefault() {
+    fun resolveSignedPackagePinsSelectedAndRejectsUnregisteredReturned() {
         val app = RuntimeEnvironment.getApplication() as Application
         registerSigner("com.greenart7c3.nostrsigner", "Amber")
         registerSigner("net.primal.android", "Primal")
 
-        // Explicit package extra from signer wins
+        // Selected signer cannot be overridden by an unexpected returned package extra
         assertEquals(
-            "io.cambium.signer",
+            "net.primal.android",
             RemoteSignerBridge.resolveSignedPackage("io.cambium.signer", "net.primal.android", app)
+        )
+        // When no package was pre-selected, registered returned signer is accepted
+        assertEquals(
+            "net.primal.android",
+            RemoteSignerBridge.resolveSignedPackage("net.primal.android", null, app)
+        )
+        // When no package was pre-selected, unregistered returned signer is rejected -> default
+        assertEquals(
+            "com.greenart7c3.nostrsigner",
+            RemoteSignerBridge.resolveSignedPackage("io.malicious.spoof", null, app)
         )
         // Missing/blank extra falls back to the exact signer the user selected
         assertEquals(
