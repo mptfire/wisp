@@ -614,10 +614,7 @@ fun GalleryCard(
                     dimension = video.dim,
                     thumbhash = video.thumbhash,
                     blurhash = video.blurhash
-                ),
-                onFullScreen = { positionMs ->
-                    FullScreenVideoState.enter(video.url, positionMs)
-                }
+                )
             )
         }
 

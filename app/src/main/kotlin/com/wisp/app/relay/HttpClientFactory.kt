@@ -1,9 +1,15 @@
 package com.wisp.app.relay
 
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import okhttp3.ConnectionSpec
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -269,11 +275,47 @@ object HttpClientFactory {
         }
     }
 
-    fun createExoPlayer(context: Context): ExoPlayer {
+    internal fun exoBufferDurationsMs(torEnabled: Boolean = isTorActive()): IntArray =
+        if (torEnabled) {
+            intArrayOf(20_000, 50_000, 2_500, 5_000)
+        } else {
+            intArrayOf(15_000, 35_000, 1_000, 2_000)
+        }
+
+    @OptIn(UnstableApi::class)
+    fun createExoPlayer(
+        context: Context,
+        isLiveStream: Boolean = false,
+        dataSaver: Boolean = false
+    ): ExoPlayer {
         val client = getMediaClient()
-        val dataSourceFactory = OkHttpDataSource.Factory(client)
+        val upstream = OkHttpDataSource.Factory(client)
+        val dataSourceFactory = if (isLiveStream) {
+            upstream
+        } else {
+            VideoCache.buildDataSourceFactory(context, upstream)
+        }
+        val trackSelector = DefaultTrackSelector(context).apply {
+            if (dataSaver) {
+                parameters = buildUponParameters()
+                    .setMaxVideoSize(854, 480)
+                    .setMaxVideoBitrate(1_500_000)
+                    .build()
+            }
+        }
+        val b = exoBufferDurationsMs()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(b[0], b[1], b[2], b[3])
+            .build()
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         return ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setAudioAttributes(audioAttrs, true)
             .build()
     }
 

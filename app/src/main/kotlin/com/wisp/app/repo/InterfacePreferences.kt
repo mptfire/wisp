@@ -67,6 +67,12 @@ class InterfacePreferences(context: Context) {
     fun isVideoLoop(): Boolean = prefs.getBoolean("video_loop", true)
     fun setVideoLoop(enabled: Boolean) = prefs.edit().putBoolean("video_loop", enabled).apply()
 
+    fun isVideoMutedByDefault(): Boolean = prefs.getBoolean("video_muted", true)
+    fun setVideoMutedByDefault(muted: Boolean) = prefs.edit().putBoolean("video_muted", muted).apply()
+
+    fun isMobileDataSaving(): Boolean = prefs.getBoolean("mobile_data_saving", false)
+    fun setMobileDataSaving(enabled: Boolean) = prefs.edit().putBoolean("mobile_data_saving", enabled).apply()
+
     fun getMediaLayoutStyle(): MediaLayoutStyle =
         MediaLayoutStyle.fromKey(prefs.getString("media_layout_style", null))
     fun setMediaLayoutStyle(style: MediaLayoutStyle) =
@@ -174,6 +180,8 @@ class InterfacePreferences(context: Context) {
             .remove("translation_target_lang")
             .remove("auto_translate")
             .remove("media_layout_style")
+            .remove("video_muted")
+            .remove("mobile_data_saving")
             .remove("blockheight_tag_enabled")
             .remove(KEY_NOTIFICATION_FEED_STYLE)
             .apply()

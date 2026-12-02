@@ -3667,9 +3667,14 @@ fun WispNavHost(
 
     val inlineFullScreenRequest by FullScreenVideoState.request.collectAsState()
     if (inlineFullScreenRequest != null) {
+        val req = inlineFullScreenRequest!!
         FullScreenVideoPlayer(
-            videoUrl = inlineFullScreenRequest!!.url,
-            startPositionMs = inlineFullScreenRequest!!.startPositionMs,
+            videoUrl = req.url,
+            startPositionMs = req.startPositionMs,
+            existingPlayer = req.existingPlayer,
+            isLiveStream = req.isLiveStream,
+            inlineAlive = req.inlineAlive,
+            onReturnPosition = req.onReturnPosition,
             onDismiss = { FullScreenVideoState.dismiss() }
         )
     }

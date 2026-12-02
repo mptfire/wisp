@@ -53,6 +53,7 @@ class WispApp : Application(), SingletonImageLoader.Factory {
         WispObjectBox.init(this)
         ZapSender.init(this)
         BlockClockRepository.init(applicationContext)
+        com.wisp.app.ui.component.PipController.initMuteFromPrefs(applicationContext)
         MainScope().launch(Dispatchers.IO) {
             ExchangeRateRepository.init(applicationContext)
         }

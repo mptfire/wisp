@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import android.content.Context
 import android.view.TextureView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -61,6 +62,15 @@ object PipController {
     val globalMuted = MutableStateFlow(true)
     val activeVideoUrl = MutableStateFlow<String?>(null)
     val pipState = MutableStateFlow<PipState?>(null)
+
+    fun initMuteFromPrefs(context: Context) {
+        globalMuted.value = com.wisp.app.repo.InterfacePreferences(context).isVideoMutedByDefault()
+    }
+
+    fun setGlobalMuted(context: Context, muted: Boolean) {
+        globalMuted.value = muted
+        com.wisp.app.repo.InterfacePreferences(context).setVideoMutedByDefault(muted)
+    }
 
     fun enterPip(url: String, player: ExoPlayer, aspectRatio: Float) {
         val old = pipState.value

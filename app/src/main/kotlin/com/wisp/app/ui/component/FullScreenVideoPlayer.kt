@@ -6,13 +6,18 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.util.TypedValue
 import android.view.Gravity
-import android.view.WindowManager
 import android.view.ViewGroup.LayoutParams
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
@@ -21,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -34,17 +40,36 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class FullScreenVideoRequest(
     val url: String,
-    val startPositionMs: Long = 0L
+    val startPositionMs: Long = 0L,
+    val existingPlayer: ExoPlayer? = null,
+    val isLiveStream: Boolean = false,
+    val inlineAlive: AtomicBoolean? = null,
+    val onReturnPosition: ((Long) -> Unit)? = null
 )
 
 object FullScreenVideoState {
     val request = MutableStateFlow<FullScreenVideoRequest?>(null)
 
-    fun enter(url: String, positionMs: Long = 0L) {
-        request.value = FullScreenVideoRequest(url, positionMs)
+    fun enter(
+        url: String,
+        positionMs: Long = 0L,
+        existingPlayer: ExoPlayer? = null,
+        isLiveStream: Boolean = false,
+        inlineAlive: AtomicBoolean? = null,
+        onReturnPosition: ((Long) -> Unit)? = null
+    ) {
+        request.value = FullScreenVideoRequest(
+            url = url,
+            startPositionMs = positionMs,
+            existingPlayer = existingPlayer,
+            isLiveStream = isLiveStream,
+            inlineAlive = inlineAlive,
+            onReturnPosition = onReturnPosition
+        )
     }
 
     fun dismiss() {
@@ -59,16 +84,25 @@ fun FullScreenVideoPlayer(
     startPositionMs: Long = 0L,
     onDismiss: () -> Unit,
     existingPlayer: ExoPlayer? = null,
+    isLiveStream: Boolean = false,
+    inlineAlive: AtomicBoolean? = null,
+    onReturnPosition: ((Long) -> Unit)? = null,
     onMinimizeToPip: ((ExoPlayer, Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
 
-    DisposableEffect(videoUrl) {
+    DisposableEffect(videoUrl, existingPlayer) {
         val activity = context.findActivity() ?: return@DisposableEffect onDispose {}
 
-        val loopEnabled = InterfacePreferences(context).isVideoLoop()
+        val prefs = InterfacePreferences(context)
+        val loopEnabled = prefs.isVideoLoop()
+        val dataSaver = prefs.isMobileDataSaving()
         val ownsPlayer = existingPlayer == null
-        val exoPlayer = (existingPlayer ?: HttpClientFactory.createExoPlayer(context).apply {
+        val exoPlayer = (existingPlayer ?: HttpClientFactory.createExoPlayer(
+            context = context,
+            isLiveStream = isLiveStream,
+            dataSaver = dataSaver
+        ).apply {
             setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
             prepare()
             seekTo(startPositionMs)
@@ -76,6 +110,11 @@ fun FullScreenVideoPlayer(
         }).apply {
             repeatMode = if (loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         }
+
+        val audioBoost = VideoAudioBoost()
+        var boostEnabled = false
+        var currentSpeed = exoPlayer.playbackParameters.speed
+        var audioOnly = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)
 
         var minimizedToPip = false
 
@@ -91,6 +130,8 @@ fun FullScreenVideoPlayer(
         dialog.setOnDismissListener {
             if (onMinimizeToPip != null && !minimizedToPip) {
                 minimizeToPip()
+            } else if (!minimizedToPip) {
+                onReturnPosition?.invoke(exoPlayer.currentPosition)
             }
             onDismiss()
         }
@@ -104,12 +145,14 @@ fun FullScreenVideoPlayer(
         }
         root.addView(playerView)
 
-        val buttonSize = (40 * activity.resources.displayMetrics.density).toInt()
-        val padding = (16 * activity.resources.displayMetrics.density).toInt()
-        val spacing = (8 * activity.resources.displayMetrics.density).toInt()
+        val density = activity.resources.displayMetrics.density
+        val buttonSize = (40 * density).toInt()
+        val padding = (16 * density).toInt()
+        val spacing = (8 * density).toInt()
 
         val buttonBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT,
                 LayoutParams.WRAP_CONTENT,
@@ -122,12 +165,63 @@ fun FullScreenVideoPlayer(
                 setImageResource(iconRes)
                 contentDescription = desc
                 setBackgroundColor(0x80000000.toInt())
-                setColorFilter(0xFFFFFFFF.toInt())
+                setColorFilter(Color.WHITE)
                 layoutParams = LinearLayout.LayoutParams(buttonSize, buttonSize).apply {
                     marginEnd = spacing
                 }
                 setOnClickListener { onClick() }
             }
+        }
+
+        fun makeTextPillButton(initialLabel: String, onClick: (TextView) -> Unit): TextView {
+            val tv = TextView(activity)
+            val bg = GradientDrawable().apply {
+                setColor(0x99000000.toInt())
+                cornerRadius = 8f * density
+            }
+            tv.text = initialLabel
+            tv.setTextColor(Color.WHITE)
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            tv.typeface = Typeface.MONOSPACE
+            tv.gravity = Gravity.CENTER
+            tv.background = bg
+            tv.setPadding((10 * density).toInt(), 0, (10 * density).toInt(), 0)
+            tv.layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, buttonSize).apply {
+                marginEnd = spacing
+            }
+            tv.setOnClickListener { onClick(tv) }
+            return tv
+        }
+
+        buttonBar.addView(makeTextPillButton("100%") { pill ->
+            boostEnabled = !boostEnabled
+            audioBoost.apply(exoPlayer.audioSessionId, boostEnabled)
+            pill.text = if (boostEnabled) "200%" else "100%"
+            pill.setTextColor(if (boostEnabled) 0xFFFF922B.toInt() else Color.WHITE)
+        })
+
+        if (!isLiveStream) {
+            buttonBar.addView(makeTextPillButton(VideoPlaybackSpeed.formatLabel(currentSpeed)) { pill ->
+                currentSpeed = VideoPlaybackSpeed.nextSpeed(currentSpeed)
+                exoPlayer.setPlaybackSpeed(currentSpeed)
+                pill.text = VideoPlaybackSpeed.formatLabel(currentSpeed)
+            })
+        } else {
+            buttonBar.addView(makeTextPillButton(if (audioOnly) "Audio ✓" else "Audio") { pill ->
+                audioOnly = !audioOnly
+                applyQualityAndAudioOnly(
+                    player = exoPlayer,
+                    maxHeight = null,
+                    audioOnly = audioOnly,
+                    dataSaver = dataSaver
+                )
+                pill.text = if (audioOnly) "Audio ✓" else "Audio"
+                pill.setTextColor(if (audioOnly) 0xFF4ADE80.toInt() else Color.WHITE)
+            })
+            buttonBar.addView(makeTextPillButton("LIVE") {
+                exoPlayer.seekToDefaultPosition()
+                exoPlayer.play()
+            })
         }
 
         if (onMinimizeToPip != null) {
@@ -152,6 +246,8 @@ fun FullScreenVideoPlayer(
         buttonBar.addView(makeButton(android.R.drawable.ic_menu_close_clear_cancel, "Close") {
             if (onMinimizeToPip != null) {
                 minimizeToPip()
+            } else {
+                onReturnPosition?.invoke(exoPlayer.currentPosition)
             }
             dialog.dismiss()
         })
@@ -173,8 +269,12 @@ fun FullScreenVideoPlayer(
         dialog.show()
 
         onDispose {
-            if (!minimizedToPip) VideoMediaSession.release()
-            if (ownsPlayer) exoPlayer.release()
+            audioBoost.release()
+            val shouldRelease = !minimizedToPip && (ownsPlayer || (inlineAlive != null && !inlineAlive.get()))
+            if (shouldRelease) {
+                VideoMediaSession.release()
+                exoPlayer.release()
+            }
             if (dialog.isShowing) dialog.dismiss()
         }
     }

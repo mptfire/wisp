@@ -193,14 +193,12 @@ fun LiveStreamScreen(
                 InlineVideoPlayerWithFullscreen(
                     meta = MediaMeta(
                         url = streamUrl,
-                        mime = "video/mp4", // Default to video for stream
+                        mime = null,
                         dimension = null,
                         thumbhash = null,
                         blurhash = null
                     ),
-                    onFullScreen = { posMs ->
-                        onFullScreenVideo?.invoke(streamUrl, posMs)
-                    }
+                    isLiveStream = true
                 )
             }
         } else if (imageUrl != null) {

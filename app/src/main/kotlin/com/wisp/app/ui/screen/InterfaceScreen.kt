@@ -118,6 +118,7 @@ fun InterfaceScreen(
     var dmLinkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isDmLinkPreviewsEnabled()) }
     var videoAutoPlay by remember { mutableStateOf(interfacePrefs.isVideoAutoPlay()) }
     var videoLoop by remember { mutableStateOf(interfacePrefs.isVideoLoop()) }
+    var mobileDataSaving by remember { mutableStateOf(interfacePrefs.isMobileDataSaving()) }
     var mediaLayout by remember { mutableStateOf(interfacePrefs.getMediaLayoutStyle()) }
     var liveStreamsHidden by remember { mutableStateOf(interfacePrefs.isLiveStreamsHidden()) }
     var notifFeedStyle by remember { mutableStateOf(interfacePrefs.getNotificationFeedStyle()) }
@@ -552,6 +553,29 @@ fun InterfaceScreen(
                     onCheckedChange = {
                         videoLoop = it
                         interfacePrefs.setVideoLoop(it)
+                        onChanged()
+                    },
+                    colors = wispSwitchColors()
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Mobile Data Saving Mode", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Cap live streams to <= 480p (~1.5 Mbps) to reduce mobile data usage",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = mobileDataSaving,
+                    onCheckedChange = {
+                        mobileDataSaving = it
+                        interfacePrefs.setMobileDataSaving(it)
                         onChanged()
                     },
                     colors = wispSwitchColors()
