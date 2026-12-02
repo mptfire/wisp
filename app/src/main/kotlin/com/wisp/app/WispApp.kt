@@ -3,13 +3,13 @@ package com.wisp.app
 import android.app.Application
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
 import coil3.gif.AnimatedImageDecoder
 import coil3.intercept.Interceptor
 import coil3.memory.MemoryCache
 import coil3.request.ImageResult
 import coil3.video.VideoFrameDecoder
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import coil3.request.crossfade
 import com.wisp.app.db.WispObjectBox
 import com.wisp.app.nostr.BlossomUri
 import com.wisp.app.relay.HttpClientFactory
@@ -24,9 +24,14 @@ import com.wisp.app.repo.ZapSender
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
 import java.util.concurrent.TimeUnit
 
 class WispApp : Application(), SingletonImageLoader.Factory {
+
+    @Volatile private var cachedBlossomBaseClient: OkHttpClient? = null
+    @Volatile private var cachedBlossomResolverClient: OkHttpClient? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -57,12 +62,30 @@ class WispApp : Application(), SingletonImageLoader.Factory {
         // switcher is picked up without rebuilding the loader.
         val keyRepo = KeyRepository(context)
         val resolver = BlossomUriResolver(
-            // Factory keeps Tor proxy routing current per fetch.
+            // Hoist the timeout-configured client and rebuild only when HttpClientFactory rotates (e.g. Tor toggle).
             httpClient = {
-                HttpClientFactory.getImageClient().newBuilder()
-                    .connectTimeout(6, TimeUnit.SECONDS)
-                    .callTimeout(20, TimeUnit.SECONDS)
-                    .build()
+                val base = HttpClientFactory.getImageClient()
+                val cached = cachedBlossomResolverClient
+                if (cached != null && base === cachedBlossomBaseClient) {
+                    cached
+                } else {
+                    synchronized(this) {
+                        val currentBase = HttpClientFactory.getImageClient()
+                        val existing = cachedBlossomResolverClient
+                        if (existing != null && currentBase === cachedBlossomBaseClient) {
+                            existing
+                        } else {
+                            currentBase.newBuilder()
+                                .connectTimeout(6, TimeUnit.SECONDS)
+                                .callTimeout(20, TimeUnit.SECONDS)
+                                .build()
+                                .also {
+                                    cachedBlossomBaseClient = currentBase
+                                    cachedBlossomResolverClient = it
+                                }
+                        }
+                    }
+                }
             },
             accountServers = {
                 BlossomRepository.readServersFromPrefs(context, keyRepo.getPubkeyHex())
@@ -78,6 +101,12 @@ class WispApp : Application(), SingletonImageLoader.Factory {
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(context, percent = 0.15)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(context.cacheDir.resolve("image_cache").toOkioPath())
+                    .maxSizeBytes(180L * 1024L * 1024L)
                     .build()
             }
             .build()

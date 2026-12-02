@@ -259,10 +259,31 @@ class StartupCoordinator(
         }
     }
 
-    private fun initRelaysInternal() {
-        // Prune old events from ObjectBox in background
+    private suspend fun seedFeedFromObjectBox(follows: List<String>) {
+        feedSub.applyAuthorFilterForFeedType(feedSub.feedType.value)
         eventPersistence?.let { persistence ->
-            scope.launch(processingContext) { persistence.prune() }
+            val seedAuthors = (follows.toSet() + listOfNotNull(getUserPubkey()))
+                .ifEmpty { null }
+            val cached = withContext(processingContext) {
+                persistence.seedCache(limit = 2000, authors = seedAuthors)
+            }
+            if (cached.isNotEmpty()) {
+                withContext(processingContext) {
+                    eventRepo.seedFromObjectBox(cached)
+                    eventRepo.rebuildFeedFromCache()
+                }
+                Log.d("StartupCoord", "Seeded ${cached.size} events from ObjectBox into feed cache")
+            }
+        }
+    }
+
+    private fun initRelaysInternal() {
+        // Prune old events from ObjectBox in background after startup settles
+        eventPersistence?.let { persistence ->
+            scope.launch(processingContext) {
+                delay(20_000L)
+                persistence.prune()
+            }
         }
 
         relayPool.healthTracker = healthTracker
@@ -292,6 +313,7 @@ class StartupCoordinator(
         }
 
         scope.launch {
+            delay(15_000L)
             relayInfoRepo.prefetchAll(initialRelays.map { it.url })
         }
 
@@ -459,8 +481,8 @@ class StartupCoordinator(
                 }
 
                 // Phase 1a: Connect + fetch self-data (profile, follow list, relay lists)
-                // Use actual relay count to avoid waiting for impossible minCount
-                relayPool.awaitAnyConnected(minCount = minOf(3, relayCount), timeoutMs = 5_000)
+                // Stream as soon as the first relay connects rather than blocking for 3 relays.
+                relayPool.awaitAnyConnected(minCount = minOf(1, relayCount), timeoutMs = 2_000)
                 subscribeSelfData()
                 awaitEmojiListThenFetchSets()
 
@@ -495,17 +517,24 @@ class StartupCoordinator(
 
                     recomputeAndMergeRelays()
                     val newRelayCount = relayPool.getRelayUrls().size
-                    relayPool.awaitAnyConnected(minCount = minOf(3, newRelayCount), timeoutMs = 5_000)
+                    relayPool.awaitAnyConnected(minCount = minOf(1, newRelayCount), timeoutMs = 2_000)
                 } else {
                     val scored = relayScoreBoard.getScoredRelays()
                     Log.d("StartupCoord", "init: scoreboard cache valid (${scored.size} relays, ${follows.size} follows), skipping recompute")
                 }
+
+                Log.d("StartupCoord", "Subscribing feed, feedType=${feedSub.feedType.value}")
+                seedFeedFromObjectBox(follows)
             } else {
-                // Warm start: connect + background self-data refresh, no discovery UI
+                // Warm start: seed cached ObjectBox notes immediately BEFORE awaiting relay connections.
                 Log.d("StartupCoord", "init: warm start (${cachedFollows.size} cached follows, scoreboard valid)")
                 feedSub._initLoadingState.value = InitLoadingState.WarmLoading
 
-                relayPool.awaitAnyConnected(minCount = minOf(3, relayCount), timeoutMs = 5_000)
+                follows = cachedFollows.map { it.pubkey }
+                Log.d("StartupCoord", "Subscribing feed (warm cache seed first), feedType=${feedSub.feedType.value}")
+                seedFeedFromObjectBox(follows)
+
+                relayPool.awaitAnyConnected(minCount = minOf(1, relayCount), timeoutMs = 2_000)
                 // Fire-and-forget self-data refresh — catch exceptions so a self-data failure
                 // does not prevent DM and notification subscriptions from being set up.
                 launch {
@@ -517,32 +546,6 @@ class StartupCoordinator(
                         if (pk != null) subscribeDmsAndNotifications(pk)
                     }
                     awaitEmojiListThenFetchSets()
-                }
-
-                follows = cachedFollows.map { it.pubkey }
-            }
-
-            // Subscribe feed with current follow list and relay routing.
-            Log.d("StartupCoord", "Subscribing feed, feedType=${feedSub.feedType.value}")
-            feedSub.applyAuthorFilterForFeedType(feedSub.feedType.value)
-
-            // Seed eventCache from ObjectBox so the feed is populated immediately on warm
-            // starts, before the relay response arrives. The relay subscription only needs
-            // to top up with events newer than the saved since timestamp.
-            // Filtered to the current account's follow set so switching accounts never seeds
-            // the other account's posts; all query + cache rebuild runs off the main thread.
-            eventPersistence?.let { persistence ->
-                val seedAuthors = (follows.toSet() + listOfNotNull(getUserPubkey()))
-                    .ifEmpty { null }
-                val cached = withContext(processingContext) {
-                    persistence.seedCache(limit = 2000, authors = seedAuthors)
-                }
-                if (cached.isNotEmpty()) {
-                    withContext(processingContext) {
-                        eventRepo.seedFromObjectBox(cached)
-                        eventRepo.rebuildFeedFromCache()
-                    }
-                    Log.d("StartupCoord", "Seeded ${cached.size} events from ObjectBox into feed cache")
                 }
             }
 
