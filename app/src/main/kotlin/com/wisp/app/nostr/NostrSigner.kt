@@ -59,6 +59,28 @@ class LocalSigner(
 
 class SignerRejectedException(message: String) : Exception(message)
 
+internal fun verifySignedResult(
+    signed: NostrEvent,
+    expectedPubkeyHex: String,
+    expectedKind: Int,
+    expectedContent: String,
+    expectedTags: List<List<String>>
+): NostrEvent {
+    if (!signed.pubkey.equals(expectedPubkeyHex, ignoreCase = true)) {
+        throw SignerRejectedException("Signer returned event for unexpected pubkey")
+    }
+    if (signed.kind != expectedKind) {
+        throw SignerRejectedException("Signer returned unexpected kind ${signed.kind}")
+    }
+    if (signed.content != expectedContent || signed.tags != expectedTags) {
+        throw SignerRejectedException("Signer modified event payload during signing")
+    }
+    if (!signed.verifySignature()) {
+        throw SignerRejectedException("Signer returned invalid event signature")
+    }
+    return signed
+}
+
 internal fun formatSigningError(action: String, error: Throwable): String {
     val detail = error.message?.trim()?.takeIf { it.isNotEmpty() }
     return when {
@@ -134,7 +156,13 @@ class RemoteSigner(
             if (eventIdx >= 0) {
                 val signedJson = it.getString(eventIdx)
                 if (!signedJson.isNullOrBlank()) {
-                    return@withContext NostrEvent.fromJson(signedJson)
+                    return@withContext verifySignedResult(
+                        signed = NostrEvent.fromJson(signedJson),
+                        expectedPubkeyHex = pubkeyHex,
+                        expectedKind = unsigned.kind,
+                        expectedContent = unsigned.content,
+                        expectedTags = unsigned.tags
+                    )
                 }
             }
 
@@ -143,7 +171,13 @@ class RemoteSigner(
             val sig = (if (sigIdx >= 0) it.getString(sigIdx) else null)
                 ?: (if (resIdx >= 0) it.getString(resIdx) else null)
                 ?: return@withContext null
-            return@withContext unsigned.withSignature(sig)
+            return@withContext verifySignedResult(
+                signed = unsigned.withSignature(sig.trim()),
+                expectedPubkeyHex = pubkeyHex,
+                expectedKind = unsigned.kind,
+                expectedContent = unsigned.content,
+                expectedTags = unsigned.tags
+            )
         }
     }
 
@@ -188,11 +222,22 @@ class RemoteSigner(
         android.util.Log.d("RemoteSigner", "signEventViaIntent: kind=${unsigned.kind}")
         return when (val result = SignerIntentBridge.requestSign(intent)) {
             is SignResult.Success -> {
-                if (!result.event.isNullOrBlank()) {
+                val signed = if (!result.event.isNullOrBlank()) {
                     NostrEvent.fromJson(result.event)
                 } else {
-                    unsigned.withSignature(result.result)
+                    val sig = result.result.trim()
+                    if (sig.isEmpty()) {
+                        throw SignerRejectedException("Signer returned empty signature for SIGN_EVENT kind=${unsigned.kind}")
+                    }
+                    unsigned.withSignature(sig)
                 }
+                verifySignedResult(
+                    signed = signed,
+                    expectedPubkeyHex = pubkeyHex,
+                    expectedKind = unsigned.kind,
+                    expectedContent = unsigned.content,
+                    expectedTags = unsigned.tags
+                )
             }
             is SignResult.Rejected -> throw SignerRejectedException("Signer rejected SIGN_EVENT kind=${unsigned.kind}")
             is SignResult.Cancelled -> throw SignerCancelledException("Signing cancelled by user")
@@ -312,9 +357,27 @@ object RemoteSignerBridge {
         selectedPackage: String?,
         context: Context
     ): String? {
-        return returnedPackage?.trim()?.takeIf { it.isNotBlank() }
-            ?: selectedPackage?.trim()?.takeIf { it.isNotBlank() }
-            ?: resolveDefaultSignerPackage(context)
+        val selected = selectedPackage?.trim()?.takeIf { it.isNotBlank() }
+        val returned = returnedPackage?.trim()?.takeIf { it.isNotBlank() }
+        if (selected != null) {
+            if (returned != null && returned != selected) {
+                android.util.Log.w(
+                    "RemoteSignerBridge",
+                    "Ignoring mismatched signer package extra '$returned'; keeping selected '$selected'"
+                )
+            }
+            return selected
+        }
+        if (returned != null) {
+            val installedNip55 = queryScheme(context, "nostrsigner", ExternalSignerProtocol.NIP55)
+                .any { it.packageName == returned }
+            if (installedNip55) return returned
+            android.util.Log.w(
+                "RemoteSignerBridge",
+                "Ignoring unregistered returned signer package '$returned'"
+            )
+        }
+        return resolveDefaultSignerPackage(context)
     }
 
     fun buildGetPublicKeyIntent(

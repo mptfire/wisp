@@ -291,6 +291,12 @@ class Nip46Signer(
         if (signed.kind != kind) {
             throw BunkerSignerException("Bunker signed event with unexpected kind ${signed.kind}")
         }
+        if (signed.content != content || signed.tags != tags) {
+            throw BunkerSignerException("Bunker modified event payload during signing")
+        }
+        if (!signed.verifySignature()) {
+            throw BunkerSignerException("Bunker returned invalid event signature")
+        }
         return signed
     }
 

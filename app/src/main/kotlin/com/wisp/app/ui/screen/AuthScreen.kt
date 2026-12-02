@@ -1,5 +1,6 @@
 package com.wisp.app.ui.screen
 
+import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -112,6 +113,7 @@ fun AuthScreen(
     ) { activityResult ->
         val selectedPkg = pendingSelectedSignerPackage
         pendingSelectedSignerPackage = null
+        if (activityResult.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val data = activityResult.data ?: return@rememberLauncherForActivityResult
         val rawResult = data.getStringExtra("result")?.trim() ?: return@rememberLauncherForActivityResult
         val pkg = RemoteSignerBridge.resolveSignedPackage(
@@ -125,6 +127,13 @@ fun AuthScreen(
             rawResult.lowercase()
         } else {
             return@rememberLauncherForActivityResult
+        }
+        val signedEventJson = data.getStringExtra("event")?.trim()
+        if (!signedEventJson.isNullOrEmpty()) {
+            val ev = runCatching { com.wisp.app.nostr.NostrEvent.fromJson(signedEventJson) }.getOrNull()
+            if (ev == null || !ev.pubkey.equals(pubkeyHex, ignoreCase = true) || !ev.verifySignature()) {
+                return@rememberLauncherForActivityResult
+            }
         }
         viewModel.loginWithSigner(pubkeyHex, pkg)
         signerLoginComplete = true

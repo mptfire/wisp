@@ -22,8 +22,12 @@ object DiagnosticLogger {
     private var writer: BufferedWriter? = null
     private val lock = Any()
     private const val MAX_SIZE = 512 * 1024L  // 512KB
+    private const val DIAGNOSTICS_DIR = "diagnostics"
     private const val LOG_FILE_NAME = "wisp_diagnostic.log"
     private val dateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    private fun getDiagDir(context: Context): File =
+        File(context.filesDir, DIAGNOSTICS_DIR).apply { mkdirs() }
 
     fun init(context: Context) {
         isEnabled = context.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
@@ -59,7 +63,7 @@ object DiagnosticLogger {
     }
 
     fun getLogFile(context: Context): File {
-        return File(context.filesDir, LOG_FILE_NAME)
+        return File(getDiagDir(context), LOG_FILE_NAME)
     }
 
     fun clear(context: Context) {
@@ -74,13 +78,14 @@ object DiagnosticLogger {
     private fun openWriter(context: Context) {
         synchronized(lock) {
             try {
-                val file = getLogFile(context)
+                val diagDir = getDiagDir(context)
+                val file = File(diagDir, LOG_FILE_NAME)
                 // Rotate if over max size
                 if (file.exists() && file.length() > MAX_SIZE) {
-                    val backup = File(context.filesDir, "$LOG_FILE_NAME.old")
+                    val backup = File(diagDir, "$LOG_FILE_NAME.old")
                     file.renameTo(backup)
                 }
-                writer = BufferedWriter(FileWriter(getLogFile(context), true))
+                writer = BufferedWriter(FileWriter(file, true))
             } catch (e: Exception) {
                 Log.w("DiagLogger", "Failed to open log file: ${e.message}")
             }

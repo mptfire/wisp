@@ -45,7 +45,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.delay
 import java.lang.ref.WeakReference
 
-private val NSEC_REGEX = Regex("nsec1[a-z0-9]{58}")
+private val NSEC_REGEX = Regex("nsec1[a-z0-9]{58}", RegexOption.IGNORE_CASE)
 
 object NsecPasteGuard {
     /**
