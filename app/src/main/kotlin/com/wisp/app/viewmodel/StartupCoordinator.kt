@@ -1001,6 +1001,7 @@ class StartupCoordinator(
         notifRepo.appIsActive = true
         dmRepo.appIsActive = true
         lifecycleManager.onAppResume(pausedMs)
+        (getSigner() as? com.wisp.app.nostr.Nip46Signer)?.onAppResume(pausedMs)
     }
 
     fun refreshDmsAndNotifications() {

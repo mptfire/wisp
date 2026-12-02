@@ -110,13 +110,33 @@ class Nip46HardeningTest {
                 thrown = t
             }
             assertTrue("Expected BunkerSignerException, got $thrown", thrown is BunkerSignerException)
+            assertTrue("Expected bunker relays to set reconnectOnNormalClose", signer.allRelaysReconnectOnNormalCloseForTest())
+            signer.onAppResume(pausedMs = 5_000L)
             assertEquals(0, signer.pendingCountForTest())
             assertEquals(0, signer.inFlightCountForTest())
         } finally {
             signer.disconnect()
+            // Safe no-op after dispose
+            signer.onAppResume(pausedMs = 5_000L)
             server.close()
             socketTask.cancel(true)
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun onAppResumeIsNoOpBeforeEnsureConnected() {
+        val clientKeys = Keys.generate()
+        val remoteKeys = Keys.generate()
+        val session = Nip46.BunkerSession(
+            userPubkeyHex = remoteKeys.pubkey.toHex(),
+            remoteSignerPubkeyHex = remoteKeys.pubkey.toHex(),
+            clientPrivkeyHex = clientKeys.privkey.toHex(),
+            relays = listOf("wss://relay.firewisp.de"),
+            useNip04 = false
+        )
+        val signer = Nip46Signer(session)
+        signer.onAppResume(pausedMs = 10_000L)
+        signer.disconnect()
     }
 }

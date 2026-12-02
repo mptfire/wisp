@@ -18,6 +18,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito
@@ -29,6 +30,11 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class BlossomRepositoryHardeningTest {
+
+    @Before
+    fun clearMediaEndpointCache() {
+        BlossomRepository.clearMediaEndpointCacheForTest()
+    }
 
     private fun withMockedEncryptedPrefs(app: Application, block: () -> Unit) {
         Mockito.mockConstruction(MasterKey.Builder::class.java) { builder, _ ->
@@ -218,5 +224,84 @@ class BlossomRepositoryHardeningTest {
     fun uploadTimeoutsScaleUpUnderTor() {
         assertEquals(Triple(60L, 120L, 120L), BlossomRepository.uploadTimeoutsSeconds(torEnabled = true))
         assertEquals(Triple(30L, 60L, 60L), BlossomRepository.uploadTimeoutsSeconds(torEnabled = false))
+    }
+
+    @Test
+    fun uploadMediaCachesUnsupportedMediaEndpointAndSkipsRedundantMediaSign() {
+        val app = RuntimeEnvironment.getApplication() as Application
+        withMockedEncryptedPrefs(app) {
+            runBlocking {
+                val keys = Keys.generate()
+                val pubHex = keys.pubkey.toHex()
+                val baseSigner = LocalSigner(keys.privkey, keys.pubkey)
+                var signCallCount = 0
+                val countingSigner = object : com.wisp.app.nostr.NostrSigner {
+                    override val pubkeyHex: String = baseSigner.pubkeyHex
+                    override suspend fun signEvent(kind: Int, content: String, tags: List<List<String>>, createdAt: Long): com.wisp.app.nostr.NostrEvent {
+                        signCallCount++
+                        return baseSigner.signEvent(kind, content, tags, createdAt)
+                    }
+                    override suspend fun nip44Encrypt(plaintext: String, peerPubkeyHex: String) =
+                        baseSigner.nip44Encrypt(plaintext, peerPubkeyHex)
+                    override suspend fun nip44Decrypt(ciphertext: String, peerPubkeyHex: String) =
+                        baseSigner.nip44Decrypt(ciphertext, peerPubkeyHex)
+                }
+
+                val payload1 = "image-one".toByteArray()
+                val sha1 = Blossom.sha256Hex(payload1)
+                val payload2 = "image-two".toByteArray()
+                val sha2 = Blossom.sha256Hex(payload2)
+                val contactedUrls = mutableListOf<String>()
+
+                val fakeClient = OkHttpClient.Builder()
+                    .addInterceptor { chain ->
+                        val url = chain.request().url.toString()
+                        contactedUrls.add(url)
+                        if (url.endsWith("/media")) {
+                            Response.Builder()
+                                .request(chain.request())
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(404)
+                                .message("Not Found")
+                                .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                                .build()
+                        } else {
+                            val sha = if (contactedUrls.count { it.endsWith("/upload") } == 1) sha1 else sha2
+                            val json = """{"url":"https://upload-only.blossom.example/$sha.jpg","sha256":"$sha"}"""
+                            Response.Builder()
+                                .request(chain.request())
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(json.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        }
+                    }
+                    .build()
+
+                try {
+                    val repo = BlossomRepository(app, pubHex) { fakeClient }
+                    repo.saveBlossomServers(listOf("https://upload-only.blossom.example"))
+
+                    val url1 = repo.uploadMedia(payload1, "image/jpeg", "jpg", countingSigner)
+                    assertEquals("https://upload-only.blossom.example/$sha1.jpg", url1)
+                    assertEquals(2, signCallCount)
+
+                    val url2 = repo.uploadMedia(payload2, "image/jpeg", "jpg", countingSigner)
+                    assertEquals("https://upload-only.blossom.example/$sha2.jpg", url2)
+                    assertEquals(3, signCallCount) // only 1 sign call (t=upload) on second upload
+                    assertEquals(
+                        listOf(
+                            "https://upload-only.blossom.example/media",
+                            "https://upload-only.blossom.example/upload",
+                            "https://upload-only.blossom.example/upload"
+                        ),
+                        contactedUrls
+                    )
+                } finally {
+                    keys.wipe()
+                }
+            }
+        }
     }
 }

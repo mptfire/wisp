@@ -9,8 +9,10 @@ import com.wisp.app.repo.TorPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -63,6 +65,7 @@ class Nip46Signer(
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Nip46.RpcResponse>>()
     private val inFlightPayloads = ConcurrentHashMap<String, String>()
     private val authTriggeredIds = ConcurrentHashMap.newKeySet<String>()
+    private val lastResubscribeAtMs = ConcurrentHashMap<String, Long>()
     private val subId = "nip46-${clientPubkeyHex.take(8)}"
 
     @Volatile private var started = false
@@ -82,11 +85,31 @@ class Nip46Signer(
         for (url in session.relays) {
             val relay = Relay(RelayConfig(url, read = true, write = true), clientProviderFor(url), scope)
             relay.autoReconnect = true
+            relay.reconnectOnNormalClose = true
             relays.add(relay)
             attachRelay(relay)
             relay.connect()
         }
     }
+
+    /** Refreshes bunker sockets after foreground resume (e.g., returning from Android Photo Picker). */
+    fun onAppResume(pausedMs: Long = 0L) {
+        if (disposed || !started) return
+        val snapshot = synchronized(this) { relays.toList() }
+        if (snapshot.isEmpty()) return
+        scope.launch {
+            for (relay in snapshot) {
+                if (!relay.isConnected || pausedMs >= 3_000L) {
+                    Log.d(TAG, "Refreshing bunker relay on resume: ${relay.config.url} connected=${relay.isConnected} pausedMs=$pausedMs")
+                    relay.disconnect()
+                    relay.connect()
+                }
+            }
+        }
+    }
+
+    internal fun allRelaysReconnectOnNormalCloseForTest(): Boolean =
+        synchronized(this) { relays.isNotEmpty() && relays.all { it.reconnectOnNormalClose } }
 
     private fun attachRelay(relay: Relay) {
         relay.onConnectionStateChanged = { connected ->
@@ -147,6 +170,20 @@ class Nip46Signer(
                     }
                     is RelayMessage.Closed -> {
                         Log.w(TAG, "Bunker relay ${relay.config.url} closed sub=${msg.subscriptionId}: ${msg.message}")
+                        if (msg.subscriptionId == subId && !disposed) {
+                            val now = System.currentTimeMillis()
+                            val prev = lastResubscribeAtMs[relay.config.url] ?: 0L
+                            if (now - prev >= 2_000L) {
+                                lastResubscribeAtMs[relay.config.url] = now
+                                scope.launch {
+                                    delay(1_000L)
+                                    if (!disposed && relay.isConnected) {
+                                        subscribeOnRelay(relay)
+                                        resendInFlightOnRelay(relay)
+                                    }
+                                }
+                            }
+                        }
                     }
                     is RelayMessage.Notice -> {
                         Log.w(TAG, "Bunker relay ${relay.config.url} notice: ${msg.message}")
@@ -219,6 +256,7 @@ class Nip46Signer(
         val reqId = Nip46.generateRequestId()
         val deferred = CompletableDeferred<Nip46.RpcResponse>()
         pending[reqId] = deferred
+        var watchdogJob: Job? = null
 
         try {
             val event = withContext(Dispatchers.Default) {
@@ -244,6 +282,25 @@ class Nip46Signer(
                     "nip04=$useNip04 timeoutMs=$timeoutMs"
             )
 
+            val recoveryDelayMs = if (TorPreferences.isEnabled()) 25_000L else 15_000L
+            if (recoveryDelayMs < timeoutMs) {
+                watchdogJob = scope.launch {
+                    delay(recoveryDelayMs)
+                    if (!deferred.isCompleted && !disposed && !authTriggeredIds.contains(reqId)) {
+                        Log.w(
+                            TAG,
+                            "NIP-46 req=${reqId.take(8)} still pending after ${recoveryDelayMs}ms; " +
+                                "forcing bunker relay reconnect and resend"
+                        )
+                        val snapshot = synchronized(this@Nip46Signer) { relays.toList() }
+                        for (relay in snapshot) {
+                            relay.disconnect()
+                            relay.connect()
+                        }
+                    }
+                }
+            }
+
             val response = try {
                 withTimeout(timeoutMs) { deferred.await() }
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
@@ -266,6 +323,7 @@ class Nip46Signer(
             return response.result
                 ?: throw BunkerSignerException("Bunker returned empty result for $method")
         } finally {
+            watchdogJob?.cancel()
             pending.remove(reqId)
             inFlightPayloads.remove(reqId)
             authTriggeredIds.remove(reqId)
