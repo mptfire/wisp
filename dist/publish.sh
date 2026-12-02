@@ -6,6 +6,7 @@
 # Every mode: sha256sum -c, apksigner cert pin, aapt2 badging.
 # Verified hash is patched into STAGING copies only.
 set -euo pipefail
+export GH_REPO="${GH_REPO:-mptfire/wisp}"
 ORIG_PWD="$PWD"
 cd "$(dirname "$0")"
 MODE=release; RUN_ID=""; APK_SRC=""
@@ -65,20 +66,32 @@ echo "verified: $BADGE"
 echo "label: $("$AAPT2" dump badging "$APK" | grep "^application-label:" | head -1)"
 
 HASH="$(sha256sum "$APK" | cut -d' ' -f1)"
-export HASH
-# page bundle first, then patch the verified hash into STAGING copies
+APK_MB="$(python3 -c 'import os, sys; print(f"~{os.path.getsize(sys.argv[1]) / (1024*1024):.1f} MB")' "$APK")"
+export HASH VERSION VC APK_MB
+# page bundle first, then patch the verified hash and release metadata into STAGING copies
 cp index.html release.json release-notes.md firewisp-logo.png staging/
 python3 - <<'PY'
 import json, os, re, sys
 h = os.environ["HASH"]
+version = os.environ["VERSION"]
+vc = os.environ["VC"]
+apk_mb = os.environ["APK_MB"]
 d = json.load(open("staging/release.json"))
 d["sha256"] = h
 json.dump(d, open("staging/release.json", "w"), indent=2)
 open("staging/release.json", "a").write("\n")
 s = open("staging/index.html").read()
-s, n = re.subn(r'id="sha256">[^<]*<', f'id="sha256">{h}<', s)
-if n != 1:
-    sys.exit("expected exactly one id=sha256 site in staging/index.html, found %d" % n)
+replacements = [
+    ("sha256", r'id="sha256">[^<]*<', f'id="sha256">{h}<'),
+    ("version", r'id="version">[^<]*<', f'id="version">{version}<'),
+    ("versionCode", r'id="versionCode">[^<]*<', f'id="versionCode">{vc}<'),
+    ("download", r'id="download" href="[^"]*"', f'id="download" href="./wisp-{version}.apk"'),
+    ("apkSize", r'id="apkSize">[^<]*<', f'id="apkSize">{apk_mb}<'),
+]
+for field, pattern, repl in replacements:
+    s, n = re.subn(pattern, repl, s)
+    if n != 1:
+        sys.exit(f"expected exactly one id={field} site in staging/index.html, found {n}")
 open("staging/index.html", "w").write(s)
 PY
 
