@@ -239,13 +239,8 @@ fun UserProfileScreen(
     val myFollowList by contactRepo.followList.collectAsState()
 
     val nip05Version by nip05Repo?.version?.collectAsState() ?: remember { mutableIntStateOf(0) }
-    val reactionVersion by eventRepo?.reactionVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
-    val replyCountVersion by eventRepo?.replyCountVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
-    val repostVersion by eventRepo?.repostVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
-    val zapVersion by eventRepo?.zapVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
     val translationVersion by translationRepo?.version?.collectAsState() ?: remember { mutableIntStateOf(0) }
     val relaySourceVersion by eventRepo?.relaySourceVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
-    val pollVoteVersion by eventRepo?.pollVoteVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
 
     var zapTargetEvent by remember { mutableStateOf<NostrEvent?>(null) }
     var zapAnimatingIds by remember { mutableStateOf(emptySet<String>()) }
@@ -778,26 +773,30 @@ fun UserProfileScreen(
                             )
                         }
                         items(items = pinnedEvents, key = { "pinned-${it.id}" }) { event ->
-                            val eventProfile = eventRepo?.getProfileData(event.pubkey)
+                            val eventProfile = com.wisp.app.ui.component.rememberProfile(eventRepo, event.pubkey)
+                            val pinnedEngagementVersion by remember(eventRepo, event.id) {
+                                eventRepo?.engagementVersion(event.id)
+                                    ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+                            }.collectAsState(initial = 0)
                             val pinnedTranslationState = remember(translationVersion, event.id) {
                                 translationRepo?.getState(event.id) ?: com.wisp.app.repo.TranslationState()
                             }
-                            val pinnedPollVoteCounts = remember(pollVoteVersion, event.id) {
+                            val pinnedPollVoteCounts = remember(pinnedEngagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getPollVoteCounts(event.id) ?: emptyMap() else emptyMap()
                             }
-                            val pinnedPollTotalVotes = remember(pollVoteVersion, event.id) {
+                            val pinnedPollTotalVotes = remember(pinnedEngagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getPollTotalVotes(event.id) ?: 0 else 0
                             }
-                            val pinnedUserPollVotes = remember(pollVoteVersion, event.id) {
+                            val pinnedUserPollVotes = remember(pinnedEngagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getUserPollVotes(event.id) ?: emptyList() else emptyList()
                             }
-                            val pinnedZapPollSatsCounts = remember(pollVoteVersion, event.id) {
+                            val pinnedZapPollSatsCounts = remember(pinnedEngagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getZapPollSatsCounts(event.id) ?: emptyMap() else emptyMap()
                             }
-                            val pinnedZapPollTotalSats = remember(pollVoteVersion, event.id) {
+                            val pinnedZapPollTotalSats = remember(pinnedEngagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getZapPollTotalSats(event.id) ?: 0L else 0L
                             }
-                            val pinnedUserZapPollVote = remember(pollVoteVersion, event.id) {
+                            val pinnedUserZapPollVote = remember(pinnedEngagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getUserZapPollVote(event.id) else null
                             }
                             PostCard(
@@ -849,15 +848,29 @@ fun UserProfileScreen(
                         item { EmptyTabContent(stringResource(R.string.profile_no_notes)) }
                     } else {
                         items(items = displayNotes, key = { it.id }) { event ->
-                            val likeCount = reactionVersion.let { eventRepo?.getReactionCount(event.id) ?: 0 }
-                            val replyCount = replyCountVersion.let { eventRepo?.getReplyCount(event.id) ?: 0 }
-                            val repostCount = repostVersion.let { eventRepo?.getRepostCount(event.id) ?: 0 }
-                            val zapSats = zapVersion.let { eventRepo?.getZapSats(event.id) ?: 0L }
-                            val userEmojis = reactionVersion.let { userPubkey?.let { eventRepo?.getUserReactionEmojis(event.id, it) } ?: emptySet() }
-                            val reactionDetails = remember(reactionVersion, event.id) {
+                            val engagementVersion by remember(eventRepo, event.id) {
+                                eventRepo?.engagementVersion(event.id)
+                                    ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+                            }.collectAsState(initial = 0)
+                            val likeCount = remember(engagementVersion, event.id) {
+                                eventRepo?.getReactionCount(event.id) ?: 0
+                            }
+                            val replyCount = remember(engagementVersion, event.id) {
+                                eventRepo?.getReplyCount(event.id) ?: 0
+                            }
+                            val repostCount = remember(engagementVersion, event.id) {
+                                eventRepo?.getRepostCount(event.id) ?: 0
+                            }
+                            val zapSats = remember(engagementVersion, event.id) {
+                                eventRepo?.getZapSats(event.id) ?: 0L
+                            }
+                            val userEmojis = remember(engagementVersion, event.id, userPubkey) {
+                                userPubkey?.let { eventRepo?.getUserReactionEmojis(event.id, it) } ?: emptySet()
+                            }
+                            val reactionDetails = remember(engagementVersion, event.id) {
                                 eventRepo?.getReactionDetails(event.id) ?: emptyMap()
                             }
-                            val zapDetails = remember(zapVersion, event.id) {
+                            val zapDetails = remember(engagementVersion, event.id) {
                                 eventRepo?.getZapDetails(event.id) ?: emptyList()
                             }
                             val relayIcons = remember(relaySourceVersion, event.id) {
@@ -869,31 +882,37 @@ fun UserProfileScreen(
                             val profileRepostPubkeys = remember(repostPubkey) {
                                 if (repostPubkey != null) listOf(repostPubkey) else emptyList()
                             }
-                            val profileRepostBlockHeight = remember(repostPubkey, repostVersion, event.id) {
+                            val profileRepostBlockHeight = remember(repostPubkey, engagementVersion, event.id) {
                                 if (repostPubkey != null) eventRepo?.getRepostBlockHeight(event.id) else null
                             }
-                            val hasUserReposted = eventRepo?.hasUserReposted(event.id) == true
-                            val hasUserZapped = zapVersion.let { eventRepo?.hasUserZapped(event.id) == true }
-                            val eventReactionEmojiUrls = reactionVersion.let { eventRepo?.getReactionEmojiUrls(event.id) ?: emptyMap() }
+                            val hasUserReposted = remember(engagementVersion, event.id) {
+                                eventRepo?.hasUserReposted(event.id) == true
+                            }
+                            val hasUserZapped = remember(engagementVersion, event.id) {
+                                eventRepo?.hasUserZapped(event.id) == true
+                            }
+                            val eventReactionEmojiUrls = remember(engagementVersion, event.id) {
+                                eventRepo?.getReactionEmojiUrls(event.id) ?: emptyMap()
+                            }
                             val rootTranslationState = remember(translationVersion, event.id) {
                                 translationRepo?.getState(event.id) ?: com.wisp.app.repo.TranslationState()
                             }
-                            val rootPollVoteCounts = remember(pollVoteVersion, event.id) {
+                            val rootPollVoteCounts = remember(engagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getPollVoteCounts(event.id) ?: emptyMap() else emptyMap()
                             }
-                            val rootPollTotalVotes = remember(pollVoteVersion, event.id) {
+                            val rootPollTotalVotes = remember(engagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getPollTotalVotes(event.id) ?: 0 else 0
                             }
-                            val rootUserPollVotes = remember(pollVoteVersion, event.id) {
+                            val rootUserPollVotes = remember(engagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getUserPollVotes(event.id) ?: emptyList() else emptyList()
                             }
-                            val rootZapPollSatsCounts = remember(pollVoteVersion, event.id) {
+                            val rootZapPollSatsCounts = remember(engagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getZapPollSatsCounts(event.id) ?: emptyMap() else emptyMap()
                             }
-                            val rootZapPollTotalSats = remember(pollVoteVersion, event.id) {
+                            val rootZapPollTotalSats = remember(engagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getZapPollTotalSats(event.id) ?: 0L else 0L
                             }
-                            val rootUserZapPollVote = remember(pollVoteVersion, event.id) {
+                            val rootUserZapPollVote = remember(engagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getUserZapPollVote(event.id) else null
                             }
                             if (isGalleryEvent(event)) {
@@ -1096,15 +1115,29 @@ fun UserProfileScreen(
                         item { EmptyTabContent(stringResource(R.string.profile_no_replies)) }
                     } else {
                         items(items = displayReplies, key = { it.id }) { event ->
-                            val likeCount = reactionVersion.let { eventRepo?.getReactionCount(event.id) ?: 0 }
-                            val replyCount = replyCountVersion.let { eventRepo?.getReplyCount(event.id) ?: 0 }
-                            val repostCount2 = repostVersion.let { eventRepo?.getRepostCount(event.id) ?: 0 }
-                            val zapSats = zapVersion.let { eventRepo?.getZapSats(event.id) ?: 0L }
-                            val userEmojis = reactionVersion.let { userPubkey?.let { eventRepo?.getUserReactionEmojis(event.id, it) } ?: emptySet() }
-                            val reactionDetails = remember(reactionVersion, event.id) {
+                            val engagementVersion by remember(eventRepo, event.id) {
+                                eventRepo?.engagementVersion(event.id)
+                                    ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+                            }.collectAsState(initial = 0)
+                            val likeCount = remember(engagementVersion, event.id) {
+                                eventRepo?.getReactionCount(event.id) ?: 0
+                            }
+                            val replyCount = remember(engagementVersion, event.id) {
+                                eventRepo?.getReplyCount(event.id) ?: 0
+                            }
+                            val repostCount2 = remember(engagementVersion, event.id) {
+                                eventRepo?.getRepostCount(event.id) ?: 0
+                            }
+                            val zapSats = remember(engagementVersion, event.id) {
+                                eventRepo?.getZapSats(event.id) ?: 0L
+                            }
+                            val userEmojis = remember(engagementVersion, event.id, userPubkey) {
+                                userPubkey?.let { eventRepo?.getUserReactionEmojis(event.id, it) } ?: emptySet()
+                            }
+                            val reactionDetails = remember(engagementVersion, event.id) {
                                 eventRepo?.getReactionDetails(event.id) ?: emptyMap()
                             }
-                            val zapDetails = remember(zapVersion, event.id) {
+                            val zapDetails = remember(engagementVersion, event.id) {
                                 eventRepo?.getZapDetails(event.id) ?: emptyList()
                             }
                             val relayIcons = remember(relaySourceVersion, event.id) {
@@ -1112,28 +1145,34 @@ fun UserProfileScreen(
                                     url to relayInfoRepo?.getIconUrl(url)
                                 } ?: emptyList()
                             }
-                            val hasUserReposted2 = eventRepo?.hasUserReposted(event.id) == true
-                            val hasUserZapped2 = zapVersion.let { eventRepo?.hasUserZapped(event.id) == true }
-                            val eventReactionEmojiUrls2 = reactionVersion.let { eventRepo?.getReactionEmojiUrls(event.id) ?: emptyMap() }
+                            val hasUserReposted2 = remember(engagementVersion, event.id) {
+                                eventRepo?.hasUserReposted(event.id) == true
+                            }
+                            val hasUserZapped2 = remember(engagementVersion, event.id) {
+                                eventRepo?.hasUserZapped(event.id) == true
+                            }
+                            val eventReactionEmojiUrls2 = remember(engagementVersion, event.id) {
+                                eventRepo?.getReactionEmojiUrls(event.id) ?: emptyMap()
+                            }
                             val replyTranslationState = remember(translationVersion, event.id) {
                                 translationRepo?.getState(event.id) ?: com.wisp.app.repo.TranslationState()
                             }
-                            val replyPollVoteCounts = remember(pollVoteVersion, event.id) {
+                            val replyPollVoteCounts = remember(engagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getPollVoteCounts(event.id) ?: emptyMap() else emptyMap()
                             }
-                            val replyPollTotalVotes = remember(pollVoteVersion, event.id) {
+                            val replyPollTotalVotes = remember(engagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getPollTotalVotes(event.id) ?: 0 else 0
                             }
-                            val replyUserPollVotes = remember(pollVoteVersion, event.id) {
+                            val replyUserPollVotes = remember(engagementVersion, event.id) {
                                 if (event.kind == 1068) eventRepo?.getUserPollVotes(event.id) ?: emptyList() else emptyList()
                             }
-                            val replyZapPollSatsCounts = remember(pollVoteVersion, event.id) {
+                            val replyZapPollSatsCounts = remember(engagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getZapPollSatsCounts(event.id) ?: emptyMap() else emptyMap()
                             }
-                            val replyZapPollTotalSats = remember(pollVoteVersion, event.id) {
+                            val replyZapPollTotalSats = remember(engagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getZapPollTotalSats(event.id) ?: 0L else 0L
                             }
-                            val replyUserZapPollVote = remember(pollVoteVersion, event.id) {
+                            val replyUserZapPollVote = remember(engagementVersion, event.id) {
                                 if (event.kind == 6969) eventRepo?.getUserZapPollVote(event.id) else null
                             }
                             PostCard(
@@ -1201,13 +1240,31 @@ fun UserProfileScreen(
                         item { EmptyTabContent(stringResource(R.string.profile_no_conversation)) }
                     } else {
                         items(items = conversationNotes, key = { it.id }) { event ->
-                            val likeCount = reactionVersion.let { eventRepo?.getReactionCount(event.id) ?: 0 }
-                            val replyCount = replyCountVersion.let { eventRepo?.getReplyCount(event.id) ?: 0 }
-                            val repostCount = repostVersion.let { eventRepo?.getRepostCount(event.id) ?: 0 }
-                            val zapSats = zapVersion.let { eventRepo?.getZapSats(event.id) ?: 0L }
-                            val userEmojis = reactionVersion.let { userPubkey?.let { eventRepo?.getUserReactionEmojis(event.id, it) } ?: emptySet() }
-                            val hasUserReposted = eventRepo?.hasUserReposted(event.id) == true
-                            val hasUserZapped = zapVersion.let { eventRepo?.hasUserZapped(event.id) == true }
+                            val engagementVersion by remember(eventRepo, event.id) {
+                                eventRepo?.engagementVersion(event.id)
+                                    ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+                            }.collectAsState(initial = 0)
+                            val likeCount = remember(engagementVersion, event.id) {
+                                eventRepo?.getReactionCount(event.id) ?: 0
+                            }
+                            val replyCount = remember(engagementVersion, event.id) {
+                                eventRepo?.getReplyCount(event.id) ?: 0
+                            }
+                            val repostCount = remember(engagementVersion, event.id) {
+                                eventRepo?.getRepostCount(event.id) ?: 0
+                            }
+                            val zapSats = remember(engagementVersion, event.id) {
+                                eventRepo?.getZapSats(event.id) ?: 0L
+                            }
+                            val userEmojis = remember(engagementVersion, event.id, userPubkey) {
+                                userPubkey?.let { eventRepo?.getUserReactionEmojis(event.id, it) } ?: emptySet()
+                            }
+                            val hasUserReposted = remember(engagementVersion, event.id) {
+                                eventRepo?.hasUserReposted(event.id) == true
+                            }
+                            val hasUserZapped = remember(engagementVersion, event.id) {
+                                eventRepo?.hasUserZapped(event.id) == true
+                            }
                             val convTranslationState = remember(translationVersion, event.id) {
                                 translationRepo?.getState(event.id) ?: com.wisp.app.repo.TranslationState()
                             }

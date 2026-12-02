@@ -433,7 +433,6 @@ fun FeedScreen(
     val ownRelaySets by viewModel.relaySetRepo.ownRelaySets.collectAsState()
 
     if (showOnlineSheet) {
-        val globalOnlineCount by viewModel.globalOnlineCount.collectAsState()
         androidx.compose.material3.ModalBottomSheet(
             onDismissRequest = { showOnlineSheet = false },
             containerColor = MaterialTheme.colorScheme.surface
@@ -461,20 +460,6 @@ fun FeedScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                }
-                if (globalOnlineCount != null) {
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.foundation.Canvas(modifier = Modifier.size(8.dp)) {
-                            drawCircle(color = greenColor)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.online_all_nostr, globalOnlineCount ?: 0),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
                 }
                 Spacer(Modifier.height(16.dp))
                 FlowRow(
@@ -691,9 +676,18 @@ fun FeedScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             val torState by com.wisp.app.relay.TorManager.state.collectAsState()
             val torContext = LocalContext.current
+            var mobileDataSaving by remember {
+                mutableStateOf(viewModel.interfacePrefs.isMobileDataSaving())
+            }
+            LaunchedEffect(drawerState.isOpen) {
+                if (drawerState.isOpen) {
+                    mobileDataSaving = viewModel.interfacePrefs.isMobileDataSaving()
+                }
+            }
             val notifPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                 androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
             ) {}
@@ -795,6 +789,12 @@ fun FeedScreen(
                         notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                     }
                     viewModel.setTorEnabled(enable)
+                },
+                mobileDataSaving = mobileDataSaving,
+                onToggleMobileDataSaving = {
+                    val next = !mobileDataSaving
+                    mobileDataSaving = next
+                    viewModel.interfacePrefs.setMobileDataSaving(next)
                 },
                 hasEmbeddedWallet = hasEmbeddedWallet,
                 walletConfigured = walletConfigured,

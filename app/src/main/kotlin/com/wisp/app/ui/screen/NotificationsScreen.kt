@@ -202,7 +202,6 @@ fun NotificationsScreen(
     val eventRepo = viewModel.eventRepository
     val listState = rememberLazyListState()
     var showFilterSheet by remember { mutableStateOf(false) }
-    val profileVersion = eventRepo?.profileVersion?.collectAsState()?.value ?: 0
 
     // Row expansion lives on the view model, which resolves each row against
     // the current feed style — expanded-by-default, or the one-at-a-time
@@ -231,26 +230,14 @@ fun NotificationsScreen(
         }
     }
 
-    // Version flows for PostCard cache invalidation
-    val reactionVersion = eventRepo?.reactionVersion?.collectAsState()?.value ?: 0
-    val zapVersion = eventRepo?.zapVersion?.collectAsState()?.value ?: 0
-    val replyCountVersion = eventRepo?.replyCountVersion?.collectAsState()?.value ?: 0
-    val repostVersion = eventRepo?.repostVersion?.collectAsState()?.value ?: 0
-    val pollVoteVersion = eventRepo?.pollVoteVersion?.collectAsState()?.value ?: 0
     val followListSize = viewModel.contactRepository?.followList?.collectAsState()?.value?.size ?: 0
 
     val postCardParams = remember(
-        eventRepo, userPubkey, profileVersion, reactionVersion, zapVersion,
-        replyCountVersion, repostVersion, followListSize, resolvedEmojis, unicodeEmojis, pollVoteVersion
+        eventRepo, userPubkey, followListSize, resolvedEmojis, unicodeEmojis
     ) {
         NotifPostCardParams(
             eventRepo = eventRepo,
             userPubkey = userPubkey,
-            profileVersion = profileVersion,
-            reactionVersion = reactionVersion,
-            replyCountVersion = replyCountVersion,
-            zapVersion = zapVersion,
-            repostVersion = repostVersion,
             followListSize = followListSize,
             resolvedEmojis = resolvedEmojis,
             unicodeEmojis = unicodeEmojis,
@@ -273,7 +260,6 @@ fun NotificationsScreen(
             isInList = isInList,
             translationRepo = translationRepo,
             autoTranslate = autoTranslate,
-            pollVoteVersion = pollVoteVersion,
             onPollVote = onPollVote,
             onZapPollVote = onZapPollVote,
             onPayInvoice = onPayInvoice,
@@ -417,7 +403,6 @@ fun NotificationsScreen(
                         item = item,
                         resolveProfile = { viewModel.getProfileData(it) },
                         eventRepo = eventRepo,
-                        profileVersion = profileVersion,
                         isExpanded = isExpanded,
                         inlineReplies = inlineReplies[item.replyEventId ?: ""] ?: emptyList(),
                         inlineDmReplies = inlineDmReplies[item.dmPeerPubkey ?: ""] ?: emptyList(),
@@ -645,7 +630,6 @@ private fun ZenNotificationRow(
     item: FlatNotificationItem,
     resolveProfile: (String) -> ProfileData?,
     eventRepo: EventRepository?,
-    profileVersion: Int,
     isExpanded: Boolean = false,
     inlineReplies: List<String> = emptyList(),
     inlineDmReplies: List<String> = emptyList(),
@@ -670,7 +654,8 @@ private fun ZenNotificationRow(
     onGroupNotificationClick: ((groupChatId: String, messageId: String) -> Unit)? = null,
     resolveGroupMessage: ((groupChatId: String, messageId: String) -> Triple<String?, String?, Map<String, String>>)? = null
 ) {
-    val profile = remember(profileVersion, item.actorPubkey) { resolveProfile(item.actorPubkey) }
+    val profile = com.wisp.app.ui.component.rememberProfile(eventRepo, item.actorPubkey)
+        ?: remember(item.actorPubkey) { resolveProfile(item.actorPubkey) }
     val displayName = profile?.displayString
         ?: item.actorPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
 
@@ -818,7 +803,6 @@ private fun ZenNotificationRow(
                 DmExpansion(
                     item = item,
                     resolveProfile = resolveProfile,
-                    profileVersion = profileVersion,
                     eventRepo = eventRepo,
                     inlineDmReplies = inlineDmReplies,
                     userPubkey = userPubkey,
@@ -877,7 +861,6 @@ private fun ZenNotificationRow(
                     item = item,
                     eventRepo = eventRepo,
                     resolveProfile = resolveProfile,
-                    profileVersion = profileVersion,
                     inlineReplies = inlineReplies,
                     userPubkey = userPubkey,
                     postCardParams = postCardParams,
@@ -1201,7 +1184,6 @@ private fun NoteExpansion(
 private fun DmExpansion(
     item: FlatNotificationItem,
     resolveProfile: (String) -> ProfileData?,
-    profileVersion: Int,
     eventRepo: EventRepository? = null,
     inlineDmReplies: List<String> = emptyList(),
     userPubkey: String? = null,
@@ -1320,9 +1302,8 @@ private fun DmExpansion(
         }
 
         // User's inline DM replies
-        val userProfile = remember(profileVersion, userPubkey) {
-            userPubkey?.let { resolveProfile(it) }
-        }
+        val userProfile = com.wisp.app.ui.component.rememberProfile(eventRepo, userPubkey)
+            ?: remember(userPubkey) { userPubkey?.let { resolveProfile(it) } }
         inlineDmReplies.forEach { content ->
             InlineSentReply(
                 content = content,
@@ -1371,7 +1352,6 @@ private fun ReplyExpansion(
     item: FlatNotificationItem,
     eventRepo: EventRepository?,
     resolveProfile: (String) -> ProfileData?,
-    profileVersion: Int,
     inlineReplies: List<String>,
     userPubkey: String?,
     postCardParams: NotifPostCardParams?,
@@ -1429,9 +1409,8 @@ private fun ReplyExpansion(
         }
 
         // User's inline replies — rendered instantly from content, no event lookup needed
-        val userProfile = remember(profileVersion, userPubkey) {
-            userPubkey?.let { resolveProfile(it) }
-        }
+        val userProfile = com.wisp.app.ui.component.rememberProfile(eventRepo, userPubkey)
+            ?: remember(userPubkey) { userPubkey?.let { resolveProfile(it) } }
         inlineReplies.forEach { content ->
             SentNoteCard(
                 content = content,
@@ -1489,65 +1468,66 @@ private fun ReferencedNotePostCard(
         return
     }
 
-    val profile = remember(params.profileVersion, event.pubkey) {
-        eventRepo.getProfileData(event.pubkey)
-    }
-    val likeCount = remember(params.reactionVersion, event.id) {
+    val profile = com.wisp.app.ui.component.rememberProfile(eventRepo, event.pubkey)
+    val engagementVersion by remember(eventRepo, event.id) {
+        eventRepo.engagementVersion(event.id)
+    }.collectAsState(initial = 0)
+    val likeCount = remember(engagementVersion, event.id) {
         eventRepo.getReactionCount(event.id)
     }
-    val replyCount = remember(params.replyCountVersion, event.id) {
+    val replyCount = remember(engagementVersion, event.id) {
         eventRepo.getReplyCount(event.id)
     }
-    val zapSats = remember(params.zapVersion, event.id) {
+    val zapSats = remember(engagementVersion, event.id) {
         eventRepo.getZapSats(event.id)
     }
-    val userEmojis = remember(params.reactionVersion, event.id, params.userPubkey) {
+    val userEmojis = remember(engagementVersion, event.id, params.userPubkey) {
         params.userPubkey?.let { eventRepo.getUserReactionEmojis(event.id, it) } ?: emptySet()
     }
-    val reactionDetails = remember(params.reactionVersion, event.id) {
+    val reactionDetails = remember(engagementVersion, event.id) {
         eventRepo.getReactionDetails(event.id)
     }
-    val zapDetails = remember(params.zapVersion, event.id) {
+    val zapDetails = remember(engagementVersion, event.id) {
         eventRepo.getZapDetails(event.id)
     }
-    val repostCount = remember(params.repostVersion, event.id) {
+    val repostCount = remember(engagementVersion, event.id) {
         eventRepo.getRepostCount(event.id)
     }
-    val repostPubkeys = remember(params.repostVersion, event.id) {
+    val repostPubkeys = remember(engagementVersion, event.id) {
         eventRepo.getReposterPubkeys(event.id)
     }
-    val hasUserReposted = remember(params.repostVersion, event.id) {
+    val hasUserReposted = remember(engagementVersion, event.id) {
         eventRepo.hasUserReposted(event.id)
     }
-    val hasUserZapped = remember(params.zapVersion, event.id) {
+    val hasUserZapped = remember(engagementVersion, event.id) {
         eventRepo.hasUserZapped(event.id)
     }
     val followingAuthor = remember(params.followListSize, event.pubkey) {
         params.isFollowing(event.pubkey)
     }
-    val eventReactionEmojiUrls = remember(params.reactionVersion, event.id) {
+    val eventReactionEmojiUrls = remember(engagementVersion, event.id) {
         eventRepo.getReactionEmojiUrls(event.id)
     }
     val translationVersion by params.translationRepo?.version?.collectAsState() ?: remember { mutableIntStateOf(0) }
     val translationState = remember(translationVersion, event.id) {
         params.translationRepo?.getState(event.id) ?: com.wisp.app.repo.TranslationState()
     }
-    val pollVoteCounts = remember(params.pollVoteVersion, event.id) {
+    val pollVoteCounts = remember(engagementVersion, event.id) {
         if (event.kind == 1068) eventRepo.getPollVoteCounts(event.id) else emptyMap()
     }
-    val pollTotalVotes = remember(params.pollVoteVersion, event.id) {
+    val pollTotalVotes = remember(engagementVersion, event.id) {
         if (event.kind == 1068) eventRepo.getPollTotalVotes(event.id) else 0
     }
-    val userPollVotes = remember(params.pollVoteVersion, event.id) {
+    val userPollVotes = remember(engagementVersion, event.id) {
         if (event.kind == 1068) eventRepo.getUserPollVotes(event.id) else emptyList()
     }
-    val zapPollSatsCounts = remember(params.pollVoteVersion, event.id) {
+    val zapPollSatsCounts = remember(engagementVersion, event.id) {
         if (event.kind == 6969) eventRepo.getZapPollSatsCounts(event.id) else emptyMap()
     }
-    val zapPollTotalSats = remember(params.pollVoteVersion, event.id) {
+    val zapPollTotalSats = remember(engagementVersion, event.id) {
         if (event.kind == 6969) eventRepo.getZapPollTotalSats(event.id) else 0L
     }
-    val userZapPollVote = remember(params.pollVoteVersion, event.id) {
+    val userZapPollVote = remember(engagementVersion, event.id) {
         if (event.kind == 6969) eventRepo.getUserZapPollVote(event.id) else null
     }
 
@@ -1707,11 +1687,6 @@ private fun ReferencedNotePostCard(
 private data class NotifPostCardParams(
     val eventRepo: EventRepository?,
     val userPubkey: String?,
-    val profileVersion: Int,
-    val reactionVersion: Int,
-    val replyCountVersion: Int,
-    val zapVersion: Int,
-    val repostVersion: Int,
     val followListSize: Int = 0,
     val resolvedEmojis: Map<String, String> = emptyMap(),
     val unicodeEmojis: List<String> = emptyList(),
@@ -1734,7 +1709,6 @@ private data class NotifPostCardParams(
     val isInList: (String) -> Boolean,
     val translationRepo: TranslationRepository? = null,
     val autoTranslate: Boolean = false,
-    val pollVoteVersion: Int = 0,
     val onPollVote: (String, List<String>) -> Unit = { _, _ -> },
     val onZapPollVote: (String, Int) -> Unit = { _, _ -> },
     val onPayInvoice: (suspend (String) -> Boolean)? = null,

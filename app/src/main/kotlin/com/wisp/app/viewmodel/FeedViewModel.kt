@@ -422,11 +422,6 @@ class FeedViewModel @JvmOverloads constructor(
         getSigner = { signer }
     )
 
-    // -- Global online count (dead nostrarchives live-metrics socket removed) --
-    private val _globalOnlineCount = MutableStateFlow<Int?>(null)
-    val globalOnlineCount: StateFlow<Int?> = _globalOnlineCount
-    private var liveMetricsSocket: okhttp3.WebSocket? = null
-
     // -- Exposed state --
     val feed: StateFlow<List<NostrEvent>> = combine(
         feedSub.feedType, eventRepo.feed, eventRepo.relayFeed, accountSwitching, safetyPrefs.forYouSources
@@ -940,7 +935,6 @@ class FeedViewModel @JvmOverloads constructor(
         nwcRepo.disconnect()
         sparkRepo.disconnect()
         relayPool.disconnectAll()
-        liveMetricsSocket?.close(1000, null)
         notifRepo.shutdown()
         eventRepo.shutdown()
         translationRepo.close()
