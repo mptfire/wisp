@@ -1,3 +1,20 @@
+## Fire Wisp 1.3.8 (versionCode 99)
+
+- **Bitcoin Block-Height Timestamping**:
+  - Added Tor-aware Bitcoin block-height tagging (`["blockheight", "<height>"]`) across notes, replies, reactions, reposts, quotes, live chat, and group reactions via `https://firewisp.de/api/block-height` (zero cookies/referrer, fail-open when offline, toggleable under Settings → Interface).
+  - Rendered quiet inline monospace block numbers beside timestamps on Feed notes, Threads, Profiles, Quote cards, Repost headers, Notifications, and Live Chat.
+- **Video Player & Live Stream Upgrades**:
+  - Replaced stock Media3 XML bars with a unified dark/ember Compose control bar featuring a 5-bar animated LED mini equaliser, custom ember timeline scrubber, double-tap ±10s seek, press-and-hold 2x playback speed (VOD), and swipe-down fullscreen dismiss.
+  - Added 180 MiB public-VOD Media3 disk cache (explicitly bypassing Direct Messages, Private Groups, signed query URLs, and `.m3u8`/HLS manifests/encryption keys, and wiped on account switch/logout), SSRF/redirect/Tor-DNS media transport checks, seamless fullscreen surface handoff + clean `VideoMediaSession` release, dynamic muted audio focus, loudness boost verification, HLS quality/Audio-only/Go Live/auto-retry controls, and a floating live-stream mini player with 1-tap return to stream & chat.
+- **Live Chat Composer**:
+  - Added Blossom photo/video media upload support, a standard Fire Wisp Unicode emote picker (without custom image pack popups), and safe `:)` ASCII emoticon conversion.
+- **Navigation, Startup Speed & Polish**:
+  - Added **Mobile Data Saving** quick toggle with a green status dot right below Search in the side drawer, locked the side drawer to avatar-tap opening (no accidental edge-swipe opens), added an explicit 180 MiB Coil disk cache + warm-start ObjectBox feed seeding, moved Profile & Notifications onto keyed per-event observables, and removed dead `nostrarchives` placeholders.
+- **Security & Supply-Chain Hardening**:
+  - Added `FLAG_SECURE` on key/seed/diagnostic screens, strict NIP-55/46 signed-event & selected-package pinning, case-insensitive `NsecPasteGuard`, narrowed `FileProvider` `diagnostics/` scope, NIP-46 photo-picker reconnect recovery, SHA-pinned CI workflows, `gradle/verification-metadata.xml` SHA-256 dependency pinning, and documented `H-3`/`L-1`/`L-2` security invariants.
+
+---
+
 ## Fire Wisp 1.3.7 (versionCode 98)
 
 - **Onboarding & Multi-Account Isolation**:

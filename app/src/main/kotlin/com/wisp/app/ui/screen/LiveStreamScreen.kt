@@ -96,10 +96,10 @@ import com.wisp.app.repo.LiveChatMessage
 import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.ui.component.EmojiReactionPopup
-import com.wisp.app.ui.component.EmojiShortcodePopup
-import com.wisp.app.ui.component.detectEmojiAutocomplete
-import com.wisp.app.ui.component.insertEmojiShortcode
 import com.wisp.app.ui.component.InlineVideoPlayerWithFullscreen
+import com.wisp.app.ui.component.StandardLiveChatEmotePopup
+import com.wisp.app.ui.component.convertAsciiEmoticonOnSpace
+import com.wisp.app.ui.component.convertTrailingAsciiEmoticons
 import com.wisp.app.ui.component.updateKeepScreenOn
 import com.wisp.app.ui.component.MediaMeta
 import com.wisp.app.ui.component.ProfilePicture
@@ -151,7 +151,6 @@ fun LiveStreamScreen(
         if (mentionAutocomplete != null) viewModel.searchMention(mentionAutocomplete.query)
         else viewModel.clearMentionState()
     }
-    val emojiAutocomplete = remember(tfv) { detectEmojiAutocomplete(tfv) }
     var showComposerEmojiPicker by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -433,20 +432,13 @@ fun LiveStreamScreen(
             }
         }
 
-        // Emoji :shortcode: autocomplete popup
-        if (emojiAutocomplete != null && resolvedEmojis.isNotEmpty()) {
-            EmojiShortcodePopup(
-                query = emojiAutocomplete.query,
-                resolvedEmojis = resolvedEmojis,
-                onSelect = { shortcode ->
-                    val newTfv = insertEmojiShortcode(tfv, emojiAutocomplete.triggerIndex, shortcode)
-                    tfv = newTfv
-                    viewModel.updateText(newTfv.text)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            )
+        fun submitLiveChatMessage() {
+            val converted = convertTrailingAsciiEmoticons(tfv.text)
+            if (converted != tfv.text) {
+                tfv = TextFieldValue(converted, TextRange(converted.length))
+                viewModel.updateText(converted)
+            }
+            viewModel.sendMessage(signer)
         }
 
         // Input bar
@@ -486,7 +478,7 @@ fun LiveStreamScreen(
                     )
                 }
                 if (showComposerEmojiPicker) {
-                    EmojiReactionPopup(
+                    StandardLiveChatEmotePopup(
                         onSelect = { emoji ->
                             val text = tfv.text
                             val start = tfv.selection.start.coerceIn(0, text.length)
@@ -497,12 +489,9 @@ fun LiveStreamScreen(
                             val nextCursor = start + insert.length
                             tfv = TextFieldValue(updated, TextRange(nextCursor))
                             viewModel.updateText(updated)
-                            onEmojiUsed?.invoke(emoji)
                             showComposerEmojiPicker = false
                         },
-                        onDismiss = { showComposerEmojiPicker = false },
-                        resolvedEmojis = resolvedEmojis,
-                        unicodeEmojis = unicodeEmojis
+                        onDismiss = { showComposerEmojiPicker = false }
                     )
                 }
             }
@@ -510,8 +499,9 @@ fun LiveStreamScreen(
                 value = tfv,
                 onValueChange = { new ->
                     if (!com.wisp.app.ui.component.NsecPasteGuard.blockIfNsec(tfv.text, new.text)) {
-                        tfv = new
-                        viewModel.updateText(new.text)
+                        val processed = convertAsciiEmoticonOnSpace(new)
+                        tfv = processed
+                        viewModel.updateText(processed.text)
                     }
                 },
                 modifier = Modifier
@@ -531,7 +521,7 @@ fun LiveStreamScreen(
                     imeAction = ImeAction.Send
                 ),
                 keyboardActions = KeyboardActions(
-                    onSend = { viewModel.sendMessage(signer, resolvedEmojis) }
+                    onSend = { submitLiveChatMessage() }
                 ),
                 decorationBox = { innerTextField ->
                     Box {
@@ -548,7 +538,7 @@ fun LiveStreamScreen(
             )
             Spacer(Modifier.width(4.dp))
             IconButton(
-                onClick = { viewModel.sendMessage(signer, resolvedEmojis) },
+                onClick = { submitLiveChatMessage() },
                 enabled = tfv.text.isNotBlank() && uploadProgress == null && !sending
             ) {
                 if (sending) {

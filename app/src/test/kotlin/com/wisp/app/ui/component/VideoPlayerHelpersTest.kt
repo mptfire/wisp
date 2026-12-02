@@ -1,6 +1,8 @@
 package com.wisp.app.ui.component
 
 import android.app.Application
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import com.wisp.app.nostr.SafeHttp
@@ -194,5 +196,26 @@ class VideoPlayerHelpersTest {
             resolvedEmojis = mapOf("fire_wisp" to "https://cdn.example.com/fw.png", "other" to "https://cdn.example.com/o.png")
         )
         assertEquals(listOf(listOf("emoji", "fire_wisp", "https://cdn.example.com/fw.png")), tags)
+    }
+
+    @Test
+    fun liveChatAsciiEmoticonConversion_convertsStandardTokensAndPreservesUrls() {
+        val convertedSpace = convertAsciiEmoticonOnSpace(TextFieldValue(":) ", TextRange(3)))
+        assertEquals("\uD83D\uDE42 ", convertedSpace.text)
+
+        val convertedHeart = convertAsciiEmoticonOnSpace(TextFieldValue("gm <3 ", TextRange(6)))
+        assertEquals("gm \u2764\uFE0F ", convertedHeart.text)
+
+        val untouchedUrl = convertAsciiEmoticonOnSpace(TextFieldValue("https://example.com/:) ", TextRange(23)))
+        assertEquals("https://example.com/:) ", untouchedUrl.text)
+
+        assertEquals(
+            "gm \uD83D\uDE42 \uD83D\uDE04 \u2764\uFE0F",
+            convertTrailingAsciiEmoticons("gm :) :D <3")
+        )
+        assertEquals(
+            "https://firewisp.de/:) \uD83D\uDE42",
+            convertTrailingAsciiEmoticons("https://firewisp.de/:) :)")
+        )
     }
 }
