@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -94,6 +96,9 @@ import com.wisp.app.repo.LiveChatMessage
 import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.ui.component.EmojiReactionPopup
+import com.wisp.app.ui.component.EmojiShortcodePopup
+import com.wisp.app.ui.component.detectEmojiAutocomplete
+import com.wisp.app.ui.component.insertEmojiShortcode
 import com.wisp.app.ui.component.InlineVideoPlayerWithFullscreen
 import com.wisp.app.ui.component.updateKeepScreenOn
 import com.wisp.app.ui.component.MediaMeta
@@ -120,6 +125,10 @@ fun LiveStreamScreen(
     onEmojiUsed: ((String) -> Unit)? = null,
     onZap: ((messageId: String, senderPubkey: String) -> Unit)? = null,
     onZapStream: (() -> Unit)? = null,
+    onPickMedia: (() -> Unit)? = null,
+    uploadProgress: String? = null,
+    uploadError: String? = null,
+    onClearUploadError: (() -> Unit)? = null,
     streamZapTotal: Long = 0,
     streamActivityEventId: String? = null,
     zapVersion: Int = 0,
@@ -142,6 +151,8 @@ fun LiveStreamScreen(
         if (mentionAutocomplete != null) viewModel.searchMention(mentionAutocomplete.query)
         else viewModel.clearMentionState()
     }
+    val emojiAutocomplete = remember(tfv) { detectEmojiAutocomplete(tfv) }
+    var showComposerEmojiPicker by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Auto-scroll to bottom when new messages arrive
@@ -198,7 +209,10 @@ fun LiveStreamScreen(
                         thumbhash = null,
                         blurhash = null
                     ),
-                    isLiveStream = true
+                    isLiveStream = true,
+                    liveHostPubkey = viewModel.hostPubkey,
+                    liveDTag = viewModel.dTag,
+                    streamTitle = activity?.title
                 )
             }
         } else if (imageUrl != null) {
@@ -282,9 +296,10 @@ fun LiveStreamScreen(
             }
         }
 
-        // Chat send error banner (shown when 0 stream relays accept kind 1311 or signing fails)
-        AnimatedVisibility(visible = sendError != null) {
-            sendError?.let { errorMsg ->
+        // Chat send or upload error banner (shown when 0 stream relays accept kind 1311, signing fails, or Blossom upload fails)
+        val bannerError = sendError ?: uploadError
+        AnimatedVisibility(visible = bannerError != null) {
+            bannerError?.let { errorMsg ->
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth()
@@ -302,7 +317,10 @@ fun LiveStreamScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         IconButton(
-                            onClick = { viewModel.clearSendError() },
+                            onClick = {
+                                viewModel.clearSendError()
+                                onClearUploadError?.invoke()
+                            },
                             modifier = Modifier.size(20.dp)
                         ) {
                             Icon(
@@ -312,6 +330,31 @@ fun LiveStreamScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = uploadProgress != null) {
+            uploadProgress?.let { progressLabel ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = progressLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -390,6 +433,22 @@ fun LiveStreamScreen(
             }
         }
 
+        // Emoji :shortcode: autocomplete popup
+        if (emojiAutocomplete != null && resolvedEmojis.isNotEmpty()) {
+            EmojiShortcodePopup(
+                query = emojiAutocomplete.query,
+                resolvedEmojis = resolvedEmojis,
+                onSelect = { shortcode ->
+                    val newTfv = insertEmojiShortcode(tfv, emojiAutocomplete.triggerIndex, shortcode)
+                    tfv = newTfv
+                    viewModel.updateText(newTfv.text)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+        }
+
         // Input bar
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -399,6 +458,54 @@ fun LiveStreamScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
+            if (onPickMedia != null) {
+                IconButton(
+                    onClick = onPickMedia,
+                    enabled = signer != null && uploadProgress == null && !sending,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Image,
+                        contentDescription = "Attach photo or video",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Box {
+                IconButton(
+                    onClick = { showComposerEmojiPicker = true },
+                    enabled = signer != null && !sending,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SentimentSatisfied,
+                        contentDescription = "Insert emote",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (showComposerEmojiPicker) {
+                    EmojiReactionPopup(
+                        onSelect = { emoji ->
+                            val text = tfv.text
+                            val start = tfv.selection.start.coerceIn(0, text.length)
+                            val end = tfv.selection.end.coerceIn(start, text.length)
+                            val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
+                            val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
+                            val updated = text.substring(0, start) + insert + text.substring(end)
+                            val nextCursor = start + insert.length
+                            tfv = TextFieldValue(updated, TextRange(nextCursor))
+                            viewModel.updateText(updated)
+                            onEmojiUsed?.invoke(emoji)
+                            showComposerEmojiPicker = false
+                        },
+                        onDismiss = { showComposerEmojiPicker = false },
+                        resolvedEmojis = resolvedEmojis,
+                        unicodeEmojis = unicodeEmojis
+                    )
+                }
+            }
             BasicTextField(
                 value = tfv,
                 onValueChange = { new ->
@@ -424,7 +531,7 @@ fun LiveStreamScreen(
                     imeAction = ImeAction.Send
                 ),
                 keyboardActions = KeyboardActions(
-                    onSend = { viewModel.sendMessage(signer) }
+                    onSend = { viewModel.sendMessage(signer, resolvedEmojis) }
                 ),
                 decorationBox = { innerTextField ->
                     Box {
@@ -441,8 +548,8 @@ fun LiveStreamScreen(
             )
             Spacer(Modifier.width(4.dp))
             IconButton(
-                onClick = { viewModel.sendMessage(signer) },
-                enabled = tfv.text.isNotBlank() && !sending
+                onClick = { viewModel.sendMessage(signer, resolvedEmojis) },
+                enabled = tfv.text.isNotBlank() && uploadProgress == null && !sending
             ) {
                 if (sending) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -500,6 +607,10 @@ private fun StreamInfoBar(
     eventRepo: EventRepository,
     onProfileClick: (String) -> Unit,
     onZapStream: (() -> Unit)? = null,
+    onPickMedia: (() -> Unit)? = null,
+    uploadProgress: String? = null,
+    uploadError: String? = null,
+    onClearUploadError: (() -> Unit)? = null,
     streamZapTotal: Long = 0,
     isZapInProgress: Boolean = false,
     isZapAnimating: Boolean = false

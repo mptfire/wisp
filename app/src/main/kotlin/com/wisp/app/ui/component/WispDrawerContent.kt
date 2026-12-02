@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.DataSaverOn
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.ui.res.painterResource
@@ -123,6 +124,8 @@ fun WispDrawerContent(
     onLogout: () -> Unit,
     torState: TorManager.State = TorManager.State.Off,
     onToggleTor: () -> Unit = {},
+    mobileDataSaving: Boolean = false,
+    onToggleMobileDataSaving: () -> Unit = {},
     hasEmbeddedWallet: Boolean = false,
     userStatus: String? = null,
     onUpdateStatus: ((String) -> Unit)? = null,
@@ -370,6 +373,33 @@ fun WispDrawerContent(
             label = { Text(stringResource(R.string.title_search)) },
             selected = false,
             onClick = onSearch,
+            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
+        )
+        NavigationDrawerItem(
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.DataSaverOn,
+                    contentDescription = "Mobile Data Saving Mode",
+                    tint = if (mobileDataSaving) {
+                        androidx.compose.ui.graphics.Color(0xFF4CAF50)
+                    } else {
+                        androidx.compose.material3.LocalContentColor.current
+                    }
+                )
+            },
+            label = { Text("Mobile Data Saving") },
+            badge = {
+                if (mobileDataSaving) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(androidx.compose.ui.graphics.Color(0xFF4CAF50))
+                    )
+                }
+            },
+            selected = mobileDataSaving,
+            onClick = onToggleMobileDataSaving,
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
         if (canSign) {

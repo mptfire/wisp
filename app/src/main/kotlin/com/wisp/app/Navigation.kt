@@ -100,6 +100,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.wisp.app.ui.component.FloatingAudioPlayer
 import com.wisp.app.ui.component.FloatingVideoPlayer
 import com.wisp.app.ui.component.PipController
+import com.wisp.app.ui.component.PipState
 import com.wisp.app.ui.component.FullScreenVideoPlayer
 import com.wisp.app.ui.component.FullScreenVideoState
 import com.wisp.app.ui.component.NsecPasteWarningOverlay
@@ -323,6 +324,7 @@ fun WispNavHost(
     val onSwitchAccount: (String) -> Unit = { pubkeyHex ->
         val started = feedViewModel.beginAccountSwitch(
             beforeKeySwap = {
+                com.wisp.app.relay.VideoCache.clear(context)
                 groupListViewModel.reset()
                 walletViewModel.suspendForAccountSwitch()
             },
@@ -758,10 +760,8 @@ fun WispNavHost(
 
     val broadcastState by feedViewModel.relayPool.broadcastState.collectAsState()
     val powStatus by feedViewModel.powManager.status.collectAsState()
-    var pipFullScreenVideoUrl by remember { mutableStateOf<String?>(null) }
+    var pipFullScreenState by remember { mutableStateOf<PipState?>(null) }
     var pipFullScreenStartPosition by remember { mutableLongStateOf(0L) }
-    var pipFullScreenPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
-    var pipFullScreenAspectRatio by remember { mutableStateOf(16f / 9f) }
 
     Box(modifier = Modifier.padding(innerPadding)) {
     CompositionLocalProvider(
@@ -1011,6 +1011,7 @@ fun WispNavHost(
                     var hasRemaining = false
                     feedViewModel.beginAccountSwitch(
                         beforeKeySwap = {
+                            com.wisp.app.relay.VideoCache.clear(context)
                             groupListViewModel.reset()
                             walletViewModel.suspendForAccountSwitch()
                             walletViewModel.nwcRepo.clearConnection()
@@ -2838,6 +2839,37 @@ fun WispNavHost(
                     com.wisp.app.nostr.Nip53.KIND_LIVE_ACTIVITY, hostPubkey, dTag
                 )?.id
             }
+            val liveChatContext = androidx.compose.ui.platform.LocalContext.current
+            val liveUploadScope = rememberCoroutineScope()
+            var liveUploadProgress by remember { mutableStateOf<String?>(null) }
+            var liveUploadError by remember { mutableStateOf<String?>(null) }
+            val liveMediaLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(4)
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    liveUploadScope.launch {
+                        liveUploadError = null
+                        val total = uris.size
+                        for ((index, uri) in uris.withIndex()) {
+                            try {
+                                liveUploadProgress = if (total > 1) "Uploading ${index + 1}/$total..." else "Uploading media..."
+                                val uploaded = com.wisp.app.ui.util.MediaUploadHelper.uploadUri(
+                                    context = liveChatContext,
+                                    uri = uri,
+                                    blossomRepo = feedViewModel.blossomRepo,
+                                    signer = activeSigner
+                                )
+                                liveStreamViewModel.appendToText(uploaded.url)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                liveUploadError = e.message ?: "Media upload failed"
+                            }
+                        }
+                        liveUploadProgress = null
+                    }
+                }
+            }
             LiveStreamScreen(
                 viewModel = liveStreamViewModel,
                 eventRepo = feedViewModel.eventRepo,
@@ -2846,10 +2878,14 @@ fun WispNavHost(
                 onBack = { navController.popBackStack() },
                 onProfileClick = { pubkey -> navController.navigate("profile/$pubkey") },
                 onFullScreenVideo = { url, positionMs ->
-                    pipFullScreenVideoUrl = url
-                    pipFullScreenStartPosition = positionMs
-                    pipFullScreenPlayer = null
-                    pipFullScreenAspectRatio = 16f / 9f
+                    FullScreenVideoState.enter(
+                        url = url,
+                        positionMs = positionMs,
+                        isLiveStream = true,
+                        liveHostPubkey = hostPubkey,
+                        liveDTag = dTag,
+                        streamTitle = liveStreamViewModel.activity.value?.title
+                    )
                 },
                 resolvedEmojis = liveResolvedEmojis,
                 unicodeEmojis = liveUnicodeEmojis,
@@ -2877,6 +2913,16 @@ fun WispNavHost(
                         liveZapATag = com.wisp.app.nostr.Nip53.aTagValue(hostPubkey, dTag)
                     }
                 },
+                onPickMedia = {
+                    liveMediaLauncher.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                        )
+                    )
+                },
+                uploadProgress = liveUploadProgress,
+                uploadError = liveUploadError,
+                onClearUploadError = { liveUploadError = null },
                 streamZapTotal = liveStreamZapTotal,
                 streamActivityEventId = streamActivityEventId,
                 zapVersion = liveZapVersion,
@@ -3639,28 +3685,43 @@ fun WispNavHost(
     }
 
     FloatingVideoPlayer(
-        onExpandToFullScreen = { url, positionMs, player, aspectRatio ->
-            pipFullScreenPlayer = player
-            pipFullScreenAspectRatio = aspectRatio
-            pipFullScreenVideoUrl = url
+        onExpandToFullScreen = { pip, positionMs ->
+            pipFullScreenState = pip
             pipFullScreenStartPosition = positionMs
+        },
+        onReturnToLiveStream = { hostPubkey, dTag ->
+            navController.navigate("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}") {
+                launchSingleTop = true
+            }
         },
         modifier = Modifier
             .align(Alignment.BottomEnd)
             .padding(end = 12.dp, bottom = 72.dp)
     )
 
-    if (pipFullScreenVideoUrl != null) {
+    val expandedPip = pipFullScreenState
+    if (expandedPip != null) {
         FullScreenVideoPlayer(
-            videoUrl = pipFullScreenVideoUrl!!,
+            videoUrl = expandedPip.url,
             startPositionMs = pipFullScreenStartPosition,
-            existingPlayer = pipFullScreenPlayer,
+            existingPlayer = expandedPip.player,
+            isLiveStream = expandedPip.isLiveStream,
+            liveHostPubkey = expandedPip.liveHostPubkey,
+            liveDTag = expandedPip.liveDTag,
+            streamTitle = expandedPip.streamTitle,
             onMinimizeToPip = { player, _ ->
-                PipController.enterPip(pipFullScreenVideoUrl!!, player, pipFullScreenAspectRatio)
+                PipController.enterPip(
+                    url = expandedPip.url,
+                    player = player,
+                    aspectRatio = expandedPip.aspectRatio,
+                    isLiveStream = expandedPip.isLiveStream,
+                    liveHostPubkey = expandedPip.liveHostPubkey,
+                    liveDTag = expandedPip.liveDTag,
+                    streamTitle = expandedPip.streamTitle
+                )
             },
             onDismiss = {
-                pipFullScreenVideoUrl = null
-                pipFullScreenPlayer = null
+                pipFullScreenState = null
             }
         )
     }
@@ -3674,7 +3735,21 @@ fun WispNavHost(
             existingPlayer = req.existingPlayer,
             isLiveStream = req.isLiveStream,
             inlineAlive = req.inlineAlive,
+            liveHostPubkey = req.liveHostPubkey,
+            liveDTag = req.liveDTag,
+            streamTitle = req.streamTitle,
             onReturnPosition = req.onReturnPosition,
+            onEnterPip = { player, ratio ->
+                PipController.enterPip(
+                    url = req.url,
+                    player = player,
+                    aspectRatio = ratio,
+                    isLiveStream = req.isLiveStream,
+                    liveHostPubkey = req.liveHostPubkey,
+                    liveDTag = req.liveDTag,
+                    streamTitle = req.streamTitle
+                )
+            },
             onDismiss = { FullScreenVideoState.dismiss() }
         )
     }

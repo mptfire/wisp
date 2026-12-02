@@ -218,10 +218,18 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
         if (_sendError.value != null) _sendError.value = null
     }
 
+    fun appendToText(snippet: String) {
+        val clean = snippet.trim()
+        if (clean.isEmpty()) return
+        val cur = _messageText.value
+        val sep = if (cur.isEmpty() || cur.last().isWhitespace()) "" else " "
+        updateText("$cur$sep$clean ")
+    }
+
     fun setReplyTarget(message: LiveChatMessage) { _replyTarget.value = message }
     fun clearReplyTarget() { _replyTarget.value = null }
 
-    fun sendMessage(signer: NostrSigner?) {
+    fun sendMessage(signer: NostrSigner?, resolvedEmojis: Map<String, String> = emptyMap()) {
         val text = messageText.value.trim()
         if (text.isEmpty() || signer == null || sending.value) return
         val pool = relayPool ?: return
@@ -269,6 +277,7 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                         tags.add(listOf("p", pubkey))
                     }
                 }
+                tags.addAll(buildEmojiTags(text, resolvedEmojis))
                 val stampedTags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(tags)
                 val event = signer.signEvent(
                     kind = Nip53.KIND_LIVE_CHAT_MESSAGE,
@@ -378,6 +387,23 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        internal fun buildEmojiTags(
+            content: String,
+            resolvedEmojis: Map<String, String>
+        ): List<List<String>> {
+            if (resolvedEmojis.isEmpty()) return emptyList()
+            val seen = mutableSetOf<String>()
+            val tags = mutableListOf<List<String>>()
+            for (match in com.wisp.app.nostr.Nip30.shortcodeRegex.findAll(content)) {
+                val shortcode = match.groupValues[1]
+                val url = resolvedEmojis[shortcode] ?: continue
+                if (seen.add(shortcode)) {
+                    tags.add(listOf("emoji", shortcode, url))
+                }
+            }
+            return tags
+        }
+
         private val READ_ONLY_INDEXERS = setOf(
             "wss://indexer.coracle.social",
             "wss://relay.nos.social",
