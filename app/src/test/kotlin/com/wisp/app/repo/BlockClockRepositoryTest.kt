@@ -133,4 +133,46 @@ class BlockClockRepositoryTest {
         assertEquals(978600L, BlockClockRepository.getCachedBlockHeight())
         assertEquals(1, calls)
     }
+
+    @Test
+    fun parseBlockTip_extractsOptionalHashAndEmitsThirdElement() = runTest {
+        val validHash = "00000000000000000001b4119e9181ccdb308cbb8d1e8cf742dad8ded46e9e74"
+        assertEquals(validHash, BlockClockRepository.parseBlockHash(validHash))
+        assertNull(BlockClockRepository.parseBlockHash(validHash.uppercase()))
+        assertNull(BlockClockRepository.parseBlockHash("bad-hash"))
+
+        assertEquals(
+            BlockClockRepository.BlockTip(978662L, validHash),
+            BlockClockRepository.parseBlockTip("""{"height":978662,"hash":"$validHash"}""")
+        )
+        assertEquals(
+            BlockClockRepository.BlockTip(978662L, null),
+            BlockClockRepository.parseBlockTip("""{"height":978662,"hash":"bad"}""")
+        )
+        assertEquals(
+            BlockClockRepository.BlockTip(978662L, null),
+            BlockClockRepository.parseBlockTip("978662\n")
+        )
+        assertNull(BlockClockRepository.parseBlockTip("<html>502</html>"))
+
+        val ev = NostrEvent.createUnsigned(
+            pubkeyHex = "a".repeat(64),
+            kind = 1,
+            content = "gm",
+            tags = listOf(listOf("blockheight", "978662", validHash))
+        )
+        assertEquals(978662L, ev.blockHeight())
+        assertEquals(validHash, ev.blockHash())
+
+        BlockClockRepository.resetForTest { """{"height":978662,"hash":"$validHash"}""" }
+        val withHash = BlockClockRepository.appendBlockHeightTagIfEnabled(emptyList(), enabled = true)
+        assertEquals(listOf(listOf("blockheight", "978662", validHash)), withHash)
+
+        val heightOnly = BlockClockRepository.appendBlockHeightTagIfEnabled(
+            emptyList(),
+            enabled = true,
+            includeHash = false
+        )
+        assertEquals(listOf(listOf("blockheight", "978662")), heightOnly)
+    }
 }

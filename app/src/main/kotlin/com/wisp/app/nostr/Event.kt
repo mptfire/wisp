@@ -135,6 +135,9 @@ data class NostrEvent(
     fun blockHeight(): Long? =
         com.wisp.app.repo.BlockClockRepository.extractEventBlockHeight(tags)
 
+    fun blockHash(): String? =
+        com.wisp.app.repo.BlockClockRepository.extractEventBlockTip(tags)?.hash
+
     /**
      * Verify the Schnorr signature of this event.
      * Recomputes the event ID and checks the sig against the pubkey.

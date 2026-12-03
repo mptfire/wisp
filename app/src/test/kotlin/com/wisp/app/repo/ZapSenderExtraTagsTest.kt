@@ -16,7 +16,7 @@ class ZapSenderExtraTagsTest {
         fetchCalls = 0
         BlockClockRepository.resetForTest {
             fetchCalls++
-            "978525"
+            """{"height":978525,"hash":"00000000000000000001b4119e9181ccdb308cbb8d1e8cf742dad8ded46e9e74"}"""
         }
     }
 

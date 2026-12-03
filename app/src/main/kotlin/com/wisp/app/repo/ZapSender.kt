@@ -85,7 +85,8 @@ class ZapSender(
             }
             return BlockClockRepository.appendBlockHeightTagIfEnabled(
                 baseExtraTags,
-                blockHeightTagEnabled
+                blockHeightTagEnabled,
+                includeHash = false
             )
         }
     }
