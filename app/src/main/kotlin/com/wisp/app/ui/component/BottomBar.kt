@@ -64,6 +64,7 @@ fun WispBottomBar(
     isReplyAnimating: Boolean = false,
     notifSoundEnabled: Boolean = true,
     isReadOnly: Boolean = false,
+    selectedTab: BottomTab? = null,
     onTabSelected: (BottomTab) -> Unit
 ) {
     val visibleTabs = if (isReadOnly)
@@ -94,7 +95,7 @@ fun WispBottomBar(
             windowInsets = WindowInsets(0)
         ) {
         visibleTabs.forEach { tab ->
-            val selected = currentRoute == tab.route
+            val selected = if (selectedTab != null) tab == selectedTab else currentRoute == tab.route
             val hasUnread = when (tab) {
                 BottomTab.HOME -> hasUnreadHome
                 BottomTab.WALLET -> false

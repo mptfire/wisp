@@ -316,6 +316,8 @@ fun WispNavHost(
     // One counter per tab, so re-tapping Notifications doesn't scroll the feed when you return to it.
     var feedScrollToTopTrigger by remember { mutableStateOf(0) }
     var notifScrollToTopTrigger by remember { mutableStateOf(0) }
+    var activeTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
+    var savedHomeThreadRoute by rememberSaveable { mutableStateOf<String?>(null) }
     var addToListEventId by remember { mutableStateOf<String?>(null) }
 
     // Multi-account state
@@ -339,6 +341,8 @@ fun WispNavHost(
         }
         if (started) {
             groupListInitKey++
+            activeTab = BottomTab.HOME
+            savedHomeThreadRoute = null
             // initRelays() is called by the LOADING composable's LaunchedEffect
             navController.navigate(Routes.LOADING) {
                 popUpTo(0) { inclusive = true }
@@ -358,6 +362,8 @@ fun WispNavHost(
             // Authentication chooses the new key later; do not restore the previous account now.
             resumePublications = false
         ) {
+            activeTab = BottomTab.HOME
+            savedHomeThreadRoute = null
             navController.navigate(Routes.SPLASH) {
                 popUpTo(0) { inclusive = true }
             }
@@ -519,6 +525,21 @@ fun WispNavHost(
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+
+    LaunchedEffect(navBackStackEntry) {
+        val matchedTab = HomeTabNavigation.tabForRoute(currentRoute)
+        if (matchedTab != null) {
+            activeTab = matchedTab
+            if (matchedTab == BottomTab.HOME) {
+                savedHomeThreadRoute = null
+            }
+        } else if (currentRoute == Routes.THREAD && activeTab == BottomTab.HOME) {
+            val eventId = navBackStackEntry?.arguments?.getString("eventId")
+            if (!eventId.isNullOrBlank()) {
+                savedHomeThreadRoute = "thread/$eventId"
+            }
+        }
+    }
 
     val nonAppRoutes = setOf(Routes.SPLASH, Routes.AUTH, Routes.LOADING, Routes.ONBOARDING_PROFILE, Routes.ONBOARDING_SUGGESTIONS, Routes.ONBOARDING_TOPICS, Routes.ONBOARDING_FIRST_POST, Routes.EXISTING_USER_ONBOARDING, Routes.WATCH_ONLY_ONBOARDING, Routes.ONBOARDING_BACKUP_KEY)
     val hideBottomBarRoutes = nonAppRoutes + Routes.DM_CONVERSATION + Routes.DM_CONVERSATION_GROUP + Routes.CONTACT_PICKER + Routes.GROUP_ROOM + Routes.GROUP_DETAIL + Routes.LIVE_STREAM
@@ -735,13 +756,61 @@ fun WispNavHost(
                         isReplyAnimating = isReplyAnimating,
                         notifSoundEnabled = notifSoundEnabled,
                         isReadOnly = signingMode == SigningMode.READ_ONLY,
+                        selectedTab = activeTab,
                         onTabSelected = { tab ->
-                            if (currentRoute == tab.route) {
+                            if (tab == BottomTab.HOME) {
+                                when (val action = HomeTabNavigation.resolveHomePress(
+                                    currentRoute = currentRoute,
+                                    activeTab = activeTab,
+                                    savedHomeThreadRoute = savedHomeThreadRoute
+                                )) {
+                                    HomeTabAction.ScrollFeedToTop -> {
+                                        feedScrollToTopTrigger++
+                                    }
+                                    HomeTabAction.PopToFeedAndScrollToTop -> {
+                                        activeTab = BottomTab.HOME
+                                        savedHomeThreadRoute = null
+                                        val popped = navController.popBackStack(Routes.FEED, inclusive = false)
+                                        if (!popped) {
+                                            navController.navigate(Routes.FEED) {
+                                                popUpTo(Routes.FEED) { inclusive = false }
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                        feedScrollToTopTrigger++
+                                    }
+                                    is HomeTabAction.RestoreHomeThread -> {
+                                        activeTab = BottomTab.HOME
+                                        navController.navigate(Routes.FEED) {
+                                            popUpTo(Routes.FEED) {
+                                                inclusive = false
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                        navController.navigate(action.threadRoute) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                    HomeTabAction.ReturnToFeed -> {
+                                        activeTab = BottomTab.HOME
+                                        navController.navigate(Routes.FEED) {
+                                            popUpTo(Routes.FEED) {
+                                                inclusive = false
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
+                                }
+                            } else if (currentRoute == tab.route) {
                                 when (tab.route) {
-                                    Routes.FEED -> feedScrollToTopTrigger++
                                     Routes.NOTIFICATIONS -> notifScrollToTopTrigger++
                                 }
                             } else {
+                                activeTab = tab
                                 if (tab == BottomTab.WALLET) walletViewModel.navigateHome()
                                 navController.navigate(tab.route) {
                                     popUpTo(Routes.FEED) {
@@ -788,6 +857,8 @@ fun WispNavHost(
                     }
                 },
                 onLoggedIn = {
+                    activeTab = BottomTab.HOME
+                    savedHomeThreadRoute = null
                     authViewModel.isAddingAccount = false
                     feedViewModel.reloadForNewAccount()
                     relayViewModel.reload()
@@ -1026,6 +1097,8 @@ fun WispNavHost(
                         clearPersisted = true
                     ) {
                     groupListInitKey++
+                    activeTab = BottomTab.HOME
+                    savedHomeThreadRoute = null
                     if (hasRemaining) {
                         relayViewModel.reload()
                         searchViewModel.reload()

@@ -242,6 +242,7 @@ fun FeedScreen(
             } else {
                 listState.scrollToItem(0)
             }
+            viewModel.resetNewNoteCount()
         }
     }
     val userPubkey = viewModel.getUserPubkey()
