@@ -1,3 +1,18 @@
+## Fire Wisp 1.3.10 (versionCode 101)
+
+- **Live Stream & Video Player Controls Layout**:
+  - Removed the duplicate top-left mute toggle and equaliser from the video controls overlay, moved the full-width volume pill directly above the bottom scrubber and transport bar, and placed the mini equaliser on the bottom live/clock transport row.
+- **Live Streams Freshness & Ended-Show Filtering**:
+  - Enforced 12-hour `since` bounds on live-activity queries, added monotonic activity tie-breaking and ended-stream tombstones so stale or ended broadcasts do not reappear after an `ended` update, filtered expired `ends` timestamps and unplayable non-stream URLs, and applied a 2h heartbeat / 3h chat-grace freshness filter.
+- **Live Stream Chat Delivery Parity**:
+  - Fixed kind-10002 NIP-65 EOSE race conditions when opening a stream, capped host/streamer NIP-65 relays while widening stream chat subscriptions (including `wss://relay.firewisp.de`), added kind-9735 `#e` event-id zap subscriptions alongside `#a` subscriptions, bypassed stale cooldown/bad-relay gates for active streams, forwarded matching messages from discovery chat subscriptions, and automatically re-subscribed after `forceReconnectAll()`.
+- **Live Chat `@` Mentions**:
+  - Fixed blank `@` candidate filtering past uncached follow-list profiles, prioritized streamer/host and active chatters in autocomplete results, overlaid the mention dropdown above the composer inside the chat pane, and rendered `nostr:` mention tokens as styled `@name` pills in the composer and reply previews.
+- **Block-Height Stamping for Sent Zaps**:
+  - Tagged outgoing NIP-57 kind-9734 zap requests with `blockheight` when enabled, extracted block heights from embedded requests on kind-9735 receipts across Feed/Profile zaps, Notifications, DM zaps, Live Chat zap announcements, and the Zap Receipt Inspector, and added unit tests covering NIP-53 freshness/tombstones, zap block-height extraction, and mention candidate ranking.
+
+---
+
 ## Fire Wisp 1.3.9 (versionCode 100)
 
 - **Amber (NIP-55) & Bunker (NIP-46) Signer Fixes**:

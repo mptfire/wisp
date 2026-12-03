@@ -874,7 +874,8 @@ class StartupCoordinator(
         relayPool.registerDedupBypass("live-chat-")
 
         // Subscription 1: discover live activities across read relays + zap.stream discovery relays
-        val activityFilter = Filter(kinds = listOf(30311), limit = 50)
+        val nowSec = System.currentTimeMillis() / 1000L
+        val activityFilter = Filter(kinds = listOf(30311), since = nowSec - 12 * 3600L, limit = 50)
         val activityMsg = ClientMessage.req("live-activities", activityFilter)
         relayPool.sendToReadRelays(activityMsg)
         for (url in com.wisp.app.nostr.Nip53.LIVE_DISCOVERY_RELAYS) {

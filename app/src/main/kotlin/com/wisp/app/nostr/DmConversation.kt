@@ -11,7 +11,8 @@ data class DmReaction(
 data class DmZap(
     val zapperPubkey: String,
     val sats: Long,
-    val timestamp: Long
+    val timestamp: Long,
+    val blockHeight: Long? = null
 )
 
 data class DmMessage(

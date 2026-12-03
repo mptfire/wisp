@@ -190,7 +190,8 @@ class DmRepository(
                         referencedEventId = msg.rumorId.ifEmpty { msg.id },
                         timestamp = zap.timestamp,
                         zapSats = zap.sats,
-                        dmPeerPubkey = peerPubkey
+                        dmPeerPubkey = peerPubkey,
+                        blockHeight = zap.blockHeight
                     ))
                 }
             }
@@ -299,7 +300,8 @@ class DmRepository(
                         referencedEventId = messageId,
                         timestamp = zap.timestamp,
                         zapSats = zap.sats,
-                        dmPeerPubkey = peerPubkey
+                        dmPeerPubkey = peerPubkey,
+                        blockHeight = zap.blockHeight
                     ))
                     val sorted = dmNotifItems.sortedByDescending { it.timestamp }
                     _dmNotifications.value = if (sorted.size > 200) sorted.take(200) else sorted

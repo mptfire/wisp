@@ -574,4 +574,34 @@ class Nip57AuthenticationTest {
     fun nonZapEventsAreIgnoredByTheValidator() {
         assertNull(Nip57.parseValidatedZapRequest(validReceipt().copy(kind = 1), wallet.pubkey.toHex()))
     }
+
+    @Test
+    fun getZapBlockHeightExtractsFromEmbeddedRequestOrReceiptFallback() {
+        val stampedRequest = Nip57.buildZapRequest(
+            senderPrivkey = sender.privkey,
+            senderPubkey = sender.pubkey,
+            recipientPubkey = recipient.pubkey.toHex(),
+            eventId = eventId,
+            amountMsats = amountMsat,
+            relayUrls = listOf("wss://relay.a"),
+            lnurl = "lnurl1dp",
+            message = "nice",
+            extraTags = listOf(listOf("blockheight", "978525"))
+        )
+        val receiptWithoutOuterTag = buildReceipt(stampedRequest, zapInvoice(stampedRequest.toJson(), amountMsat))
+        assertEquals(978525L, Nip57.getZapBlockHeight(receiptWithoutOuterTag))
+
+        val plainRequest = buildZapRequest(sender)
+        val receiptWithOuterTag = buildReceipt(plainRequest, zapInvoice(plainRequest.toJson(), amountMsat))
+            .let { base -> base.copy(tags = base.tags + listOf(listOf("blockheight", "978526"))) }
+        assertEquals(978526L, Nip57.getZapBlockHeight(receiptWithOuterTag))
+
+        val noHeightReceipt = buildReceipt(plainRequest, zapInvoice(plainRequest.toJson(), amountMsat))
+        assertNull(Nip57.getZapBlockHeight(noHeightReceipt))
+
+        val invalidHeightReceipt = receiptWithOuterTag.copy(
+            tags = receiptWithOuterTag.tags.map { if (it.firstOrNull() == "blockheight") listOf("blockheight", "abc") else it }
+        )
+        assertNull(Nip57.getZapBlockHeight(invalidHeightReceipt))
+    }
 }

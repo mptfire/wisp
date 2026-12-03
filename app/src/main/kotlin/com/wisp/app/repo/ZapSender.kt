@@ -116,10 +116,14 @@ class ZapSender(
                 .ifEmpty { relayPool.getRelayUrls().take(3) }
         }
 
-        val allExtraTags = buildList {
+        val baseExtraTags = buildList {
             if (interfacePrefs.isClientTagEnabled()) add(listOf("client", "Wisp"))
             addAll(extraTags)
         }
+        val allExtraTags = BlockClockRepository.appendBlockHeightTagIfEnabled(
+            baseExtraTags,
+            interfacePrefs.isBlockHeightTagEnabled()
+        )
 
         val zapRequest = when {
             isAnonymous -> {

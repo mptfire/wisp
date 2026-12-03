@@ -2849,7 +2849,9 @@ fun WispNavHost(
                     hostPubkey, dTag, feedViewModel.liveStreamRepo,
                     feedViewModel.relayPool, feedViewModel.relayListRepo,
                     feedViewModel.outboxRouter, feedViewModel.subManager,
-                    feedViewModel.contactRepo, feedViewModel.profileRepo, naddrHints
+                    feedViewModel.contactRepo, feedViewModel.profileRepo, naddrHints,
+                    keyRepo = feedViewModel.keyRepo,
+                    eventPersistence = feedViewModel.eventPersistence
                 )
             }
             DisposableEffect(hostPubkey, dTag) {

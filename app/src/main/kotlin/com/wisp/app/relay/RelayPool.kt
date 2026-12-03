@@ -54,6 +54,8 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
      *  to detect stale EOSE signals from pre-reconnect subscriptions. */
     @Volatile var reconnectGeneration: Long = 0
         private set
+    private val _reconnectGenFlow = MutableStateFlow(0L)
+    val reconnectGenFlow: StateFlow<Long> = _reconnectGenFlow
 
     /** Resolved by each Relay on every (re)connect, so a Tor toggle's rebuilt
      *  client is picked up without recreating Relay instances. */
@@ -960,15 +962,18 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
         message: String,
         skipBadCheck: Boolean = false,
         write: Boolean = false,
-        autoReconnect: Boolean = false
+        autoReconnect: Boolean = false,
+        bypassCooldown: Boolean = false
     ): Boolean {
         if (url in blockedUrls) return false
         if (!skipBadCheck && healthTracker?.isBad(url) == true) return false
         if (!RelayConfig.isValidUrl(url) && !RelayConfig.isLocalRelayUrl(url)) return false
 
         // Check cooldown for failed relays
-        val cooldownUntil = relayCooldowns[url]
-        if (cooldownUntil != null && System.currentTimeMillis() < cooldownUntil) return false
+        if (!bypassCooldown) {
+            val cooldownUntil = relayCooldowns[url]
+            if (cooldownUntil != null && System.currentTimeMillis() < cooldownUntil) return false
+        }
 
         // O(1) lookup in persistent/DM relay index
         relayIndex[url]?.let { existing ->
@@ -1251,6 +1256,7 @@ class RelayPool(private var prefs: SharedPreferences? = null) {
         clearAuthSessions()
         Log.d("RLC", "[Pool] forceReconnectAll() START — persistent=${relays.size} dm=${dmRelays.size} ephemeral=${ephemeralRelays.size}")
         reconnectGeneration++
+        _reconnectGenFlow.value = reconnectGeneration
         isReconnecting = true
         // Server-side subscriptions are dead — clear tracker so fresh REQs are sent
         subscriptionTracker.clear()

@@ -157,7 +157,16 @@ class EventRouter(
                                 val sats = eventRepo.zapAmountSats(event)
                                 if (sats > 0) {
                                     val zapperPubkey = eventRepo.resolveZapSender(event).first ?: event.pubkey
-                                    dmRepo.addZap(convKey, msgId, DmZap(zapperPubkey, sats, event.created_at))
+                                    dmRepo.addZap(
+                                        convKey,
+                                        msgId,
+                                        DmZap(
+                                            zapperPubkey = zapperPubkey,
+                                            sats = sats,
+                                            timestamp = event.created_at,
+                                            blockHeight = Nip57.getZapBlockHeight(event)
+                                        )
+                                    )
                                 }
                             }
                         }
@@ -262,7 +271,16 @@ class EventRouter(
                         val sats = eventRepo.zapAmountSats(event)
                         if (sats > 0) {
                             val zapper = zapperPubkey ?: event.pubkey
-                            dmRepo.addZap(found.first, found.second, DmZap(zapper, sats, event.created_at))
+                            dmRepo.addZap(
+                                found.first,
+                                found.second,
+                                DmZap(
+                                    zapperPubkey = zapper,
+                                    sats = sats,
+                                    timestamp = event.created_at,
+                                    blockHeight = Nip57.getZapBlockHeight(event)
+                                )
+                            )
                         }
                     }
                 }
@@ -343,12 +361,24 @@ class EventRouter(
                 if (eventRepo.getProfileData(event.pubkey) == null) {
                     metadataFetcher.addToPendingProfiles(event.pubkey)
                 }
+                val streamerPubkey = Nip53.parseLiveActivity(event)?.streamerPubkey
+                if (streamerPubkey != null && streamerPubkey != event.pubkey && eventRepo.getProfileData(streamerPubkey) == null) {
+                    metadataFetcher.addToPendingProfiles(streamerPubkey)
+                }
             }
             if (subscriptionId == "live-activities") return
         } else if (subscriptionId == "live-chat-discovery") {
-            // Discovery only — track chatter counts for pill ranking, don't consume from dedup
+            // Discovery only — track chatter counts for pill ranking, and forward active stream messages
             if (event.kind == Nip53.KIND_LIVE_CHAT_MESSAGE) {
                 liveStreamRepo?.trackChatter(event)
+                val ref = Nip53.getChatActivityRef(event)
+                if (ref != null && ref == liveStreamRepo?.getCurrentStreamKey()) {
+                    eventRepo.cacheEvent(event)
+                    liveStreamRepo?.addChatMessage(event)
+                    if (eventRepo.getProfileData(event.pubkey) == null) {
+                        metadataFetcher.addToPendingProfiles(event.pubkey)
+                    }
+                }
             }
             return
         } else if (subscriptionId.startsWith("live-chat-") || subscriptionId.startsWith("live-react-") || subscriptionId.startsWith("live-zap-")) {
@@ -360,6 +390,7 @@ class EventRouter(
                 7 -> {
                     val eTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
                     val aTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "a" }?.get(1)
+                        ?.let { Nip53.normalizeATag(it) ?: it }
                     if (eTag != null && aTag != null) {
                         liveStreamRepo?.addReaction(aTag, eTag, event.pubkey, event.content)
                     }
@@ -369,6 +400,7 @@ class EventRouter(
                     eventRepo.addEventRelay(event.id, relayUrl)
                     // Route stream-level zaps to liveStreamRepo for chat announcements
                     var zapATag = event.tags.firstOrNull { it.size >= 2 && it[0] == "a" }?.get(1)
+                        ?.let { Nip53.normalizeATag(it) ?: it }
                     if (zapATag == null) {
                         // Some LNURL servers only include e-tag, not a-tag.
                         // If the e-tag points to a cached 30311 event, derive the a-tag.

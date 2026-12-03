@@ -74,9 +74,7 @@ private fun LiveNowPill(
     onClick: () -> Unit
 ) {
     val displayPubkey = stream.activity.streamerPubkey ?: stream.activity.hostPubkey
-    val hostProfile = remember(displayPubkey) {
-        eventRepo.getProfileData(displayPubkey)
-    }
+    val hostProfile = rememberProfile(eventRepo, displayPubkey)
     val title = stream.activity.title
         ?: hostProfile?.displayString?.let { "$it's stream" }
         ?: "Live Stream"

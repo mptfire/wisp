@@ -29,6 +29,7 @@ data class LiveStream(
 
 class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
     private val streams = ConcurrentHashMap<String, LiveStream>()
+    private val latestActivitySeen = ConcurrentHashMap<String, Pair<Long, String>>()
     private val seenChatIds = ConcurrentHashMap.newKeySet<String>()
     private var currentStreamKey: String? = null
 
@@ -45,12 +46,22 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
     private val pendingFollowChatters = ConcurrentHashMap<String, MutableSet<String>>()
     private val pendingFollowChatAt = ConcurrentHashMap<String, Long>()
 
+    fun getCurrentStreamKey(): String? = currentStreamKey
+
     fun addActivity(event: NostrEvent) {
         val activity = Nip53.parseLiveActivity(event) ?: return
         val key = Nip53.aTagValue(activity.hostPubkey, activity.dTag)
+        val prevSeen = latestActivitySeen[key]
+        if (!Nip53.shouldAcceptActivityUpdate(prevSeen?.first, prevSeen?.second, activity.createdAt, activity.status)) {
+            return
+        }
+        latestActivitySeen[key] = activity.createdAt to (activity.status ?: "")
+
         val existing = streams[key]
-        // Only keep if status is "live", remove if ended
-        if (activity.status != "live") {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val endsExpired = activity.ends != null && activity.ends > 0L && activity.ends <= nowSec
+        // Only keep if status is "live", playable HTTPS URL, and not expired
+        if (activity.status != "live" || !Nip53.isPlayableStreamUrl(activity.streamingUrl) || endsExpired) {
             if (existing != null) {
                 streams.remove(key)
                 emitStreams()
@@ -143,16 +154,18 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
     }
 
     fun removeChatMessage(aTagValue: String, messageId: String) {
+        val key = Nip53.normalizeATag(aTagValue) ?: aTagValue
         seenChatIds.remove(messageId)
-        val msgs = chatMessages[aTagValue] ?: return
+        val msgs = chatMessages[key] ?: return
         val removed = synchronized(msgs) { msgs.removeAll { it.id == messageId } }
-        if (removed && aTagValue == currentStreamKey) {
+        if (removed && key == currentStreamKey) {
             emitCurrentChat()
         }
     }
 
     fun addReaction(aTagValue: String, messageId: String, reactorPubkey: String, emoji: String) {
-        val msgs = chatMessages[aTagValue] ?: return
+        val key = Nip53.normalizeATag(aTagValue) ?: aTagValue
+        val msgs = chatMessages[key] ?: return
         synchronized(msgs) {
             val idx = msgs.indexOfFirst { it.id == messageId }
             if (idx < 0) return
@@ -161,7 +174,7 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
             if (reactorPubkey in current) return
             msgs[idx] = msg.copy(reactions = msg.reactions + (emoji to (current + reactorPubkey)))
         }
-        if (aTagValue == currentStreamKey) {
+        if (key == currentStreamKey) {
             emitCurrentChat()
         }
     }
@@ -171,6 +184,7 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
      * Inserts a zap announcement message into the chat list.
      */
     fun addStreamZap(event: NostrEvent, aTagValue: String) {
+        val key = Nip53.normalizeATag(aTagValue) ?: aTagValue
         if (!seenChatIds.add("zap-${event.id}")) return
         val sats = eventRepo?.zapAmountSats(event) ?: 0
         if (sats <= 0) return
@@ -183,27 +197,29 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
             senderPubkey = zapperPubkey,
             content = zapMessage,
             createdAt = event.created_at,
+            blockHeight = Nip57.getZapBlockHeight(event),
             isZapAnnouncement = true,
             zapAmountSats = sats
         )
 
-        val msgs = chatMessages.getOrPut(aTagValue) { mutableListOf() }
+        val msgs = chatMessages.getOrPut(key) { mutableListOf() }
         synchronized(msgs) {
             msgs.add(msg)
             msgs.sortBy { it.createdAt }
         }
 
-        if (aTagValue == currentStreamKey) {
+        if (key == currentStreamKey) {
             _streamZapTotal.value += sats
             emitCurrentChat()
         }
     }
 
     fun setCurrentStream(aTagValue: String?) {
-        currentStreamKey = aTagValue
-        if (aTagValue != null) {
+        val key = aTagValue?.let { Nip53.normalizeATag(it) ?: it }
+        currentStreamKey = key
+        if (key != null) {
             // Recalculate stream zap total from existing messages
-            val msgs = chatMessages[aTagValue]
+            val msgs = chatMessages[key]
             _streamZapTotal.value = if (msgs != null) {
                 synchronized(msgs) { msgs.filter { it.isZapAnnouncement }.sumOf { it.zapAmountSats } }
             } else 0L
@@ -214,10 +230,15 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         }
     }
 
-    fun getActivity(aTagValue: String): Nip53.LiveActivity? = streams[aTagValue]?.activity
+    fun getActivity(aTagValue: String): Nip53.LiveActivity? {
+        val key = Nip53.normalizeATag(aTagValue) ?: aTagValue
+        return streams[key]?.activity
+    }
 
-    fun getChatRelayHint(aTagValue: String): String? =
-        streams[aTagValue]?.activity?.relayHints?.firstOrNull()
+    fun getChatRelayHint(aTagValue: String): String? {
+        val key = Nip53.normalizeATag(aTagValue) ?: aTagValue
+        return streams[key]?.activity?.relayHints?.firstOrNull()
+    }
 
     private fun emitStreams() {
         _liveStreams.value = streams.toMap()
@@ -233,6 +254,7 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
 
     fun clear() {
         streams.clear()
+        latestActivitySeen.clear()
         chatMessages.clear()
         seenChatIds.clear()
         pendingFollowChatters.clear()

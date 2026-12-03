@@ -437,7 +437,9 @@ class FeedViewModel @JvmOverloads constructor(
 
     val allLiveStreams: StateFlow<List<com.wisp.app.repo.LiveStream>> = liveStreamRepo.liveStreams
         .map { streams ->
+            val nowSec = System.currentTimeMillis() / 1000L
             streams.values
+                .filter { Nip53.isLiveStreamFresh(it.activity, it.lastChatAt, nowSec) }
                 .sortedWith(
                     compareByDescending<com.wisp.app.repo.LiveStream> {
                         val pk = it.activity.streamerPubkey ?: it.activity.hostPubkey
@@ -457,9 +459,10 @@ class FeedViewModel @JvmOverloads constructor(
 
     fun refreshLiveStreams() {
         relayPool.registerDedupBypass("live-chat-")
+        val nowSec = System.currentTimeMillis() / 1000L
         val activityMsg = ClientMessage.req(
             "live-activities",
-            Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), limit = 50)
+            Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), since = nowSec - 12 * 3600L, limit = 50)
         )
         relayPool.sendToReadRelays(activityMsg)
         for (url in Nip53.LIVE_DISCOVERY_RELAYS) {

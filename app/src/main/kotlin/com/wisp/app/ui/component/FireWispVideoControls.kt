@@ -479,27 +479,6 @@ fun FireWispVideoOverlay(
                         Spacer(Modifier.width(4.dp))
                     }
 
-                    IconButton(
-                        onClick = {
-                            onToggleMute()
-                            interactionNonce++
-                        },
-                        colors = buttonColors,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = muteIcon,
-                            contentDescription = if (isMuted) "Unmute" else "Mute",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    MiniVideoEqualizer(
-                        active = isPlaying && !isMuted && showControls,
-                        boosted = boostEnabled,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-
                     Spacer(Modifier.weight(1f))
 
                     if (isLiveStream) {
@@ -631,9 +610,32 @@ fun FireWispVideoOverlay(
                         }
                     }
                 }
+            }
+        }
 
+        // Bottom ember scrubber, volume bar & transport bar
+        AnimatedVisibility(
+            visible = showControls && streamError == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xD9000000))
+                        )
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
                 if (onVolumeChange != null) {
-                    Spacer(Modifier.height(6.dp))
+                    val volumeMuteIcon = when {
+                        isMuted || effectiveVolume <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
+                        effectiveVolume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+                        else -> Icons.AutoMirrored.Filled.VolumeUp
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -643,7 +645,7 @@ fun FireWispVideoOverlay(
                             .padding(horizontal = 10.dp, vertical = 2.dp)
                     ) {
                         Icon(
-                            imageVector = muteIcon,
+                            imageVector = volumeMuteIcon,
                             contentDescription = if (isMuted) "Unmute" else "Mute",
                             tint = if (isMuted || volume <= 0.01f) Color.White.copy(alpha = 0.7f) else FireEmber,
                             modifier = Modifier
@@ -677,27 +679,9 @@ fun FireWispVideoOverlay(
                             modifier = Modifier.widthIn(min = 38.dp)
                         )
                     }
+                    Spacer(Modifier.height(4.dp))
                 }
-            }
-        }
 
-        // Bottom ember scrubber & transport bar
-        AnimatedVisibility(
-            visible = showControls && streamError == null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xD9000000))
-                        )
-                    )
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            ) {
                 if (!isLiveStream && durationMs > 0L) {
                     val progressFraction = (displayPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                     val bufferedFraction = (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -788,6 +772,12 @@ fun FireWispVideoOverlay(
                             softWrap = false
                         )
                     }
+
+                    MiniVideoEqualizer(
+                        active = isPlaying && !isMuted && showControls,
+                        boosted = boostEnabled,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
 
                     Spacer(Modifier.weight(1f))
 

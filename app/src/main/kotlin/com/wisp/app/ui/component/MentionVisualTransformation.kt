@@ -2,16 +2,22 @@ package com.wisp.app.ui.component
 
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import com.wisp.app.nostr.Nip19
+import com.wisp.app.nostr.NostrUriData
 
 // Mentions are now stored in the compose text as plain `@Name`, tracked out-of-band by
 // ComposeViewModel and spliced to nostr:nprofile URIs at publish time. The OutputTransformation
 // only still abbreviates pasted note/nevent quote URIs, where identity cursor mapping isn't a
 // concern (atomic paste, no interleaved typing).
 private val NOSTR_URI_REGEX = Regex("nostr:(note1[a-z0-9]{58}|nevent1[a-z0-9]+)")
+private val LIVE_MENTION_REGEX = Regex("nostr:(npub1[a-z0-9]+|nprofile1[a-z0-9]+)")
 private val SHORTCODE_REGEX = Regex(":([a-zA-Z0-9_-]+):")
 
 class MentionOutputTransformation(
@@ -125,5 +131,75 @@ class EmojiVisualTransformation(
         }
 
         return TransformedText(AnnotatedString(sb.toString()), offsetMapping)
+    }
+}
+
+/**
+ * VisualTransformation for TextFieldValue-based inputs (live chat) that renders
+ * `nostr:npub1...` and `nostr:nprofile1...` tokens as `@displayName`.
+ */
+class LiveMentionVisualTransformation(
+    private val resolveName: (String) -> String?,
+    private val mentionColor: Color
+) : VisualTransformation {
+
+    override fun filter(text: AnnotatedString): TransformedText {
+        val original = text.text
+        val matches = LIVE_MENTION_REGEX.findAll(original).toList()
+        if (matches.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+
+        data class Range(val origStart: Int, val origEnd: Int, val transStart: Int, val transEnd: Int)
+        val ranges = mutableListOf<Range>()
+        val builder = AnnotatedString.Builder()
+        var lastEnd = 0
+
+        for (match in matches) {
+            val decoded = Nip19.decodeNostrUri(match.value)
+            val pubkey = (decoded as? NostrUriData.ProfileRef)?.pubkey
+            val display = pubkey?.let { resolveName(it) }?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                ?: continue
+
+            builder.append(original, lastEnd, match.range.first)
+            val transStart = builder.length
+            builder.pushStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.Medium))
+            builder.append(display)
+            builder.pop()
+            val transEnd = builder.length
+            ranges.add(Range(match.range.first, match.range.last + 1, transStart, transEnd))
+            lastEnd = match.range.last + 1
+        }
+
+        if (ranges.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        builder.append(original, lastEnd, original.length)
+
+        val offsetMapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int {
+                var delta = 0
+                for (r in ranges) {
+                    if (offset <= r.origStart) break
+                    if (offset >= r.origEnd) {
+                        delta += (r.transEnd - r.transStart) - (r.origEnd - r.origStart)
+                    } else {
+                        return r.transStart + (offset - r.origStart).coerceAtMost(r.transEnd - r.transStart)
+                    }
+                }
+                return offset + delta
+            }
+
+            override fun transformedToOriginal(offset: Int): Int {
+                var delta = 0
+                for (r in ranges) {
+                    if (offset <= r.transStart) break
+                    if (offset >= r.transEnd) {
+                        delta += (r.origEnd - r.origStart) - (r.transEnd - r.transStart)
+                    } else {
+                        return r.origStart + (offset - r.transStart).coerceAtMost(r.origEnd - r.origStart)
+                    }
+                }
+                return offset + delta
+            }
+        }
+
+        return TransformedText(builder.toAnnotatedString(), offsetMapping)
     }
 }

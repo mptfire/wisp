@@ -41,7 +41,8 @@ data class ZapDetail(
     val sats: Long,
     val message: String,
     val isPrivate: Boolean = false,
-    val receiptEventId: String? = null
+    val receiptEventId: String? = null,
+    val blockHeight: Long? = null
 )
 
 class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: MuteRepository? = null, val relayHintStore: RelayHintStore? = null) {
@@ -1172,7 +1173,16 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                         ?: java.util.Collections.synchronizedList(mutableListOf<ZapDetail>()).also {
                             zapDetails.put(targetId, it)
                         }
-                    zaps.add(ZapDetail(zapperPk, sats, zapMessage, isPrivate = isPrivateZap, receiptEventId = event.id))
+                    zaps.add(
+                        ZapDetail(
+                            pubkey = zapperPk,
+                            sats = sats,
+                            message = zapMessage,
+                            isPrivate = isPrivateZap,
+                            receiptEventId = event.id,
+                            blockHeight = Nip57.getZapBlockHeight(event)
+                        )
+                    )
                 }
             }
             if (zapperPk == currentUserPubkey) {
@@ -1795,7 +1805,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             ?: java.util.Collections.synchronizedList(mutableListOf<ZapDetail>()).also {
                 zapDetails.put(eventId, it)
             }
-        zaps.add(ZapDetail(zapperPubkey, sats, message, isPrivate))
+        val optimisticBlockHeight = if (BlockClockRepository.isEnabled()) {
+            BlockClockRepository.getCachedBlockHeight()
+        } else {
+            null
+        }
+        zaps.add(ZapDetail(zapperPubkey, sats, message, isPrivate, blockHeight = optimisticBlockHeight))
     }
 
     fun hasUserZapped(eventId: String): Boolean = userZaps.get(eventId) == true

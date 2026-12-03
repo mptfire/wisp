@@ -147,7 +147,8 @@ fun ZapRow(
     // when null, RichContent renders them as plain text.
     eventRepo: EventRepository? = null,
     onHashtagClick: ((String) -> Unit)? = null,
-    onNoteClick: ((String) -> Unit)? = null
+    onNoteClick: ((String) -> Unit)? = null,
+    blockHeight: Long? = null
 ) {
     // Renders the zap row as a mini-post so "zapvertising" payloads —
     // body text + links + inline images — surface intact in the
@@ -182,15 +183,28 @@ fun ZapRow(
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (blockHeight != null) {
+                        Text(
+                            text = " \u00B7 ${com.wisp.app.repo.BlockClockRepository.formatBlockHeight(blockHeight)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            maxLines = 1
+                        )
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 if (isPrivate) {
                     Icon(
@@ -259,6 +273,7 @@ fun ReactionDetailsSection(
         /** Receipt id of the first zap in the group; only used to enable long-press inspect. */
         val firstReceiptEventId: String?,
         val anyPrivate: Boolean,
+        val firstBlockHeight: Long? = null,
     )
 
     val zapGroups: List<ZapGroup> = remember(zapDetails) {
@@ -268,6 +283,7 @@ fun ReactionDetailsSection(
         val messages = mutableMapOf<String, String>()
         val firstReceipts = mutableMapOf<String, String?>()
         val anyPrivate = mutableMapOf<String, Boolean>()
+        val firstBlockHeights = mutableMapOf<String, Long?>()
         for (zap in zapDetails) {
             if (zap.pubkey !in totals) {
                 order.add(zap.pubkey)
@@ -279,6 +295,9 @@ fun ReactionDetailsSection(
                 messages[zap.pubkey] = zap.message
             }
             anyPrivate[zap.pubkey] = (anyPrivate[zap.pubkey] ?: false) || zap.isPrivate
+            if (firstBlockHeights[zap.pubkey] == null && zap.blockHeight != null) {
+                firstBlockHeights[zap.pubkey] = zap.blockHeight
+            }
         }
         order.map { pk ->
             ZapGroup(
@@ -288,6 +307,7 @@ fun ReactionDetailsSection(
                 primaryMessage = messages[pk].orEmpty(),
                 firstReceiptEventId = firstReceipts[pk],
                 anyPrivate = anyPrivate[pk] ?: false,
+                firstBlockHeight = firstBlockHeights[pk],
             )
         }.sortedByDescending { it.totalSats }
     }
@@ -340,7 +360,8 @@ fun ReactionDetailsSection(
                             }
                         }
                     } else null,
-                    eventRepo = eventRepo
+                    eventRepo = eventRepo,
+                    blockHeight = group.firstBlockHeight
                 )
             }
         }
@@ -468,6 +489,14 @@ fun ZapInspectorDialog(
                 }
 
                 InfoLabel("Private", if (zapDetail.isPrivate) "Yes" else "No")
+                val inspectorBlockHeight = zapDetail.blockHeight
+                    ?: receiptEvent?.let { com.wisp.app.nostr.Nip57.getZapBlockHeight(it) }
+                if (inspectorBlockHeight != null) {
+                    InfoLabel(
+                        "Block height",
+                        com.wisp.app.repo.BlockClockRepository.formatBlockHeight(inspectorBlockHeight)
+                    )
+                }
 
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))

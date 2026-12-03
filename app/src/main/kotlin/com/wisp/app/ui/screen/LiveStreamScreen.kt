@@ -95,11 +95,14 @@ import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.LiveChatMessage
 import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.nostr.NostrEvent
+import com.wisp.app.nostr.NostrUriData
 import com.wisp.app.ui.component.EmojiReactionPopup
 import com.wisp.app.ui.component.InlineVideoPlayerWithFullscreen
+import com.wisp.app.ui.component.LiveMentionVisualTransformation
 import com.wisp.app.ui.component.StandardLiveChatEmotePopup
 import com.wisp.app.ui.component.convertAsciiEmoticonOnSpace
 import com.wisp.app.ui.component.convertTrailingAsciiEmoticons
+import com.wisp.app.ui.component.rememberProfile
 import com.wisp.app.ui.component.updateKeepScreenOn
 import com.wisp.app.ui.component.MediaMeta
 import com.wisp.app.ui.component.ProfilePicture
@@ -293,6 +296,47 @@ fun LiveStreamScreen(
                     }
                 }
             }
+            if (mentionCandidates.isNotEmpty() && mentionAutocomplete != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .heightIn(max = 200.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    LazyColumn {
+                        items(mentionCandidates, key = { it.profile.pubkey }) { candidate ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val uri = "nostr:" + Nip19.nprofileEncode(candidate.profile.pubkey)
+                                        val newTfv = insertLiveMentionAutocomplete(
+                                            tfv, mentionAutocomplete.triggerIndex, uri
+                                        )
+                                        tfv = newTfv
+                                        viewModel.updateText(newTfv.text)
+                                        viewModel.clearMentionState()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ProfilePicture(url = candidate.profile.picture, size = 28)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = candidate.profile.displayString,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Chat send or upload error banner (shown when 0 stream relays accept kind 1311, signing fails, or Blossom upload fails)
@@ -362,7 +406,7 @@ fun LiveStreamScreen(
         // Reply quote bar
         AnimatedVisibility(visible = replyTarget != null) {
             replyTarget?.let { reply ->
-                val replyProfile = remember(reply.senderPubkey) { eventRepo.getProfileData(reply.senderPubkey) }
+                val replyProfile = rememberProfile(eventRepo, reply.senderPubkey)
                 val replyName = replyProfile?.displayString ?: reply.senderPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -385,47 +429,6 @@ fun LiveStreamScreen(
                             modifier = Modifier.size(20.dp)
                         ) {
                             Icon(Icons.Outlined.Close, contentDescription = "Cancel reply", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        // Mention candidates
-        if (mentionCandidates.isNotEmpty() && mentionAutocomplete != null) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                tonalElevation = 3.dp,
-                shadowElevation = 2.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 200.dp)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                LazyColumn {
-                    items(mentionCandidates, key = { it.profile.pubkey }) { candidate ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val uri = "nostr:" + Nip19.nprofileEncode(candidate.profile.pubkey)
-                                    val newTfv = insertLiveMentionAutocomplete(
-                                        tfv, mentionAutocomplete.triggerIndex, uri
-                                    )
-                                    tfv = newTfv
-                                    viewModel.updateText(newTfv.text)
-                                    viewModel.clearMentionState()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ProfilePicture(url = candidate.profile.picture, size = 28)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = candidate.profile.displayString,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1
-                            )
                         }
                     }
                 }
@@ -495,6 +498,13 @@ fun LiveStreamScreen(
                     )
                 }
             }
+            val mentionColor = MaterialTheme.colorScheme.primary
+            val mentionTransformation = remember(mentionColor) {
+                LiveMentionVisualTransformation(
+                    resolveName = { pk -> eventRepo.getProfileData(pk)?.displayString },
+                    mentionColor = mentionColor
+                )
+            }
             BasicTextField(
                 value = tfv,
                 onValueChange = { new ->
@@ -504,6 +514,7 @@ fun LiveStreamScreen(
                         viewModel.updateText(processed.text)
                     }
                 },
+                visualTransformation = mentionTransformation,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 40.dp, max = 120.dp)
@@ -605,7 +616,7 @@ private fun StreamInfoBar(
     isZapInProgress: Boolean = false,
     isZapAnimating: Boolean = false
 ) {
-    val profile = remember(hostPubkey) { eventRepo.getProfileData(hostPubkey) }
+    val profile = rememberProfile(eventRepo, hostPubkey)
     val displayName = profile?.displayString ?: hostPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
     val zapColor = com.wisp.app.ui.theme.WispThemeColors.zapColor
 
@@ -735,7 +746,7 @@ private fun ZapAnnouncementBubble(
     eventRepo: EventRepository,
     onProfileClick: (String) -> Unit
 ) {
-    val profile = remember(message.senderPubkey) { eventRepo.getProfileData(message.senderPubkey) }
+    val profile = rememberProfile(eventRepo, message.senderPubkey)
     val displayName = profile?.displayString ?: message.senderPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
     val zapColor = com.wisp.app.ui.theme.WispThemeColors.zapColor
 
@@ -791,16 +802,36 @@ private fun ZapAnnouncementBubble(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = formatLiveChatTimestamp(message.createdAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+                    message.blockHeight?.let { bh ->
+                        Text(
+                            text = " \u00B7 ${com.wisp.app.repo.BlockClockRepository.formatBlockHeight(bh)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
                 if (message.content.isNotBlank()) {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
+                    Box(modifier = Modifier.padding(top = 2.dp)) {
+                        RichContent(
+                            content = message.content,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            emojiMap = message.emojiTags,
+                            eventRepo = eventRepo,
+                            onProfileClick = onProfileClick
+                        )
+                    }
                 }
             }
         }
@@ -827,7 +858,7 @@ private fun LiveChatBubble(
     isZapAnimating: Boolean,
     isZapInProgress: Boolean
 ) {
-    val profile = remember(message.senderPubkey) { eventRepo.getProfileData(message.senderPubkey) }
+    val profile = rememberProfile(eventRepo, message.senderPubkey)
     val displayName = profile?.displayString ?: message.senderPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
     val isOwnMessage = message.senderPubkey == myPubkey
     val nameColor = if (isOwnMessage) {
@@ -1017,10 +1048,13 @@ private fun LiveChatBubble(
 
                 // Reply quote block
                 if (replyToMessage != null) {
-                    val replyProfile = remember(replyToMessage.senderPubkey) {
-                        eventRepo.getProfileData(replyToMessage.senderPubkey)
-                    }
+                    val replyProfile = rememberProfile(eventRepo, replyToMessage.senderPubkey)
                     val replyName = replyProfile?.displayString ?: replyToMessage.senderPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
+                    val previewText = remember(replyToMessage.content) {
+                        resolveLiveMentionsPlainText(replyToMessage.content) { pk ->
+                            eventRepo.getProfileData(pk)?.displayString
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1047,7 +1081,7 @@ private fun LiveChatBubble(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = replyToMessage.content,
+                                text = previewText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -1100,7 +1134,7 @@ private fun LiveChatBubble(
                                     // Stacked reactor avatars
                                     val displayReactors = reactors.take(3)
                                     displayReactors.forEachIndexed { i, pubkey ->
-                                        val reactorProfile = remember(pubkey) { eventRepo.getProfileData(pubkey) }
+                                        val reactorProfile = rememberProfile(eventRepo, pubkey)
                                         ProfilePicture(
                                             url = reactorProfile?.picture,
                                             size = 16,
@@ -1251,4 +1285,16 @@ private fun formatZapSats(sats: Long): String = when {
     sats >= 1_000_000 -> "${"%.1f".format(sats / 1_000_000.0)}M"
     sats >= 1_000 -> "${"%.1f".format(sats / 1_000.0)}k"
     else -> sats.toString()
+}
+
+private val liveMentionPreviewRegex = Regex("nostr:(npub1[a-z0-9]+|nprofile1[a-z0-9]+)")
+
+private fun resolveLiveMentionsPlainText(
+    text: String,
+    resolveName: (String) -> String?
+): String = liveMentionPreviewRegex.replace(text) { match ->
+    val decoded = Nip19.decodeNostrUri(match.value)
+    val pubkey = (decoded as? NostrUriData.ProfileRef)?.pubkey
+    val name = pubkey?.let(resolveName)?.takeIf { it.isNotBlank() }
+    if (name != null) "@$name" else match.value
 }

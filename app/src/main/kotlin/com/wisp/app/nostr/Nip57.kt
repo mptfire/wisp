@@ -201,6 +201,15 @@ object Nip57 {
         return amountMsat / 1000
     }
 
+    /**
+     * Extract the Bitcoin block height stamped on a zap. Most LNURL servers do not copy
+     * custom tags from the embedded kind-9734 zap request onto the outer kind-9735 receipt,
+     * so check the embedded request first and fall back to the receipt itself.
+     */
+    fun getZapBlockHeight(receipt: NostrEvent): Long? {
+        return parseEmbeddedRequest(receipt)?.blockHeight() ?: receipt.blockHeight()
+    }
+
     data class LnurlPayInfo(
         val callback: String,
         val minSendable: Long,

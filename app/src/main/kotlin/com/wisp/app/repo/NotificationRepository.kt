@@ -816,7 +816,7 @@ class NotificationRepository(
                 isPrivateZap = isPrivate,
                 groupChatId = groupChatId,
                 zapPollOptionIndex = zapPollOptionIndex,
-                blockHeight = event.blockHeight()
+                blockHeight = Nip57.getZapBlockHeight(event)
             ))
         }
 
@@ -836,7 +836,7 @@ class NotificationRepository(
                 timestamp = event.created_at,
                 zapSats = amount,
                 zapMessage = message,
-                blockHeight = event.blockHeight()
+                blockHeight = Nip57.getZapBlockHeight(event)
             ))
         }
         return true
