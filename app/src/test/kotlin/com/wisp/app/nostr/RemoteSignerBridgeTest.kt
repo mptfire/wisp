@@ -7,7 +7,9 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.ResolveInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -97,6 +99,29 @@ class RemoteSignerBridgeTest {
         val empty = Intent().putExtra("result", "").putExtra("signature", " ")
         assertNull(RemoteSignerBridge.extractLoginResult(empty))
         assertNull(RemoteSignerBridge.extractLoginResult(null))
+    }
+
+    @Test
+    fun isValidOptionalLoginEventAcceptsNonEventExtrasAndValidatesSignedEvents() {
+        val kp = Keys.generate()
+        val pubHex = kp.pubkey.toHex()
+
+        // Amber / NIP-55 get_public_key may omit event or pass non-event strings/metadata
+        assertTrue(RemoteSignerBridge.isValidOptionalLoginEvent(null, pubHex))
+        assertTrue(RemoteSignerBridge.isValidOptionalLoginEvent("", pubHex))
+        assertTrue(RemoteSignerBridge.isValidOptionalLoginEvent("null", pubHex))
+        assertTrue(RemoteSignerBridge.isValidOptionalLoginEvent("npub1anything", pubHex))
+        assertTrue(RemoteSignerBridge.isValidOptionalLoginEvent("""[{"type":"sign_event"}]""", pubHex))
+
+        // Genuinely signed event matching pubkeyHex passes
+        val valid = NostrEvent.create(kp.privkey, kp.pubkey, kind = 22242, content = "login", tags = emptyList())
+        assertTrue(RemoteSignerBridge.isValidOptionalLoginEvent(valid.toJson(), pubHex))
+
+        // Tampered signature or mismatched pubkey on a parseable NostrEvent fails
+        val tampered = valid.copy(sig = valid.sig.reversed())
+        assertFalse(RemoteSignerBridge.isValidOptionalLoginEvent(tampered.toJson(), pubHex))
+        val otherPub = Keys.generate().pubkey.toHex()
+        assertFalse(RemoteSignerBridge.isValidOptionalLoginEvent(valid.toJson(), otherPub))
     }
 
     @Test

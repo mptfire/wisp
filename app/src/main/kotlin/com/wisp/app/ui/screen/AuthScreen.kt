@@ -142,13 +142,9 @@ fun AuthScreen(
             viewModel.setError("Signer returned invalid public key format")
             return@rememberLauncherForActivityResult
         }
-        val signedEventJson = data?.getStringExtra("event")?.trim()
-        if (!signedEventJson.isNullOrEmpty()) {
-            val ev = runCatching { com.wisp.app.nostr.NostrEvent.fromJson(signedEventJson) }.getOrNull()
-            if (ev == null || !ev.pubkey.equals(pubkeyHex, ignoreCase = true) || !ev.verifySignature()) {
-                viewModel.setError("Signer returned invalid event signature")
-                return@rememberLauncherForActivityResult
-            }
+        if (!RemoteSignerBridge.isValidOptionalLoginEvent(data?.getStringExtra("event"), pubkeyHex)) {
+            viewModel.setError("Signer returned invalid event signature")
+            return@rememberLauncherForActivityResult
         }
         viewModel.loginWithSigner(pubkeyHex, pkg)
         signerLoginComplete = true

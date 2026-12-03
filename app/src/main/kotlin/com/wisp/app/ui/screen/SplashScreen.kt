@@ -415,13 +415,9 @@ private fun NostrLoginSheet(
             authViewModel.setError("Signer returned invalid public key format")
             return@rememberLauncherForActivityResult
         }
-        val signedEventJson = data?.getStringExtra("event")?.trim()
-        if (!signedEventJson.isNullOrEmpty()) {
-            val ev = runCatching { com.wisp.app.nostr.NostrEvent.fromJson(signedEventJson) }.getOrNull()
-            if (ev == null || !ev.pubkey.equals(pubkeyHex, ignoreCase = true) || !ev.verifySignature()) {
-                authViewModel.setError("Signer returned invalid event signature")
-                return@rememberLauncherForActivityResult
-            }
+        if (!RemoteSignerBridge.isValidOptionalLoginEvent(data?.getStringExtra("event"), pubkeyHex)) {
+            authViewModel.setError("Signer returned invalid event signature")
+            return@rememberLauncherForActivityResult
         }
         authViewModel.loginWithSigner(pubkeyHex, pkg)
         signerLoginComplete = true

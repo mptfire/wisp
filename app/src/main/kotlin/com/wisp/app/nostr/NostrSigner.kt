@@ -385,6 +385,18 @@ object RemoteSignerBridge {
             ?: data.getStringExtra("signature")?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * Validates an optional `event` JSON extra returned from NIP-55 `get_public_key`.
+     * Many signers (including Amber) return non-event values like `"null"` or permissions metadata
+     * for `get_public_key`; only reject when a parseable [NostrEvent] fails pubkey/signature checks.
+     */
+    fun isValidOptionalLoginEvent(eventExtra: String?, pubkeyHex: String): Boolean {
+        val trimmed = eventExtra?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return true
+        val ev = runCatching { NostrEvent.fromJson(trimmed) }.getOrNull() ?: return true
+        return ev.pubkey.equals(pubkeyHex, ignoreCase = true) && ev.verifySignature()
+    }
+
     fun buildGetPublicKeyIntent(
         permissions: String? = DEFAULT_PERMISSIONS,
         packageName: String? = null
