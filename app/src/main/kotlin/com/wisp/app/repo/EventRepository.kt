@@ -1805,7 +1805,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             ?: java.util.Collections.synchronizedList(mutableListOf<ZapDetail>()).also {
                 zapDetails.put(eventId, it)
             }
-        val optimisticBlockHeight = if (BlockClockRepository.isEnabled()) {
+        val optimisticBlockHeight = if (!isPrivate && BlockClockRepository.isEnabled()) {
             BlockClockRepository.getCachedBlockHeight()
         } else {
             null

@@ -68,6 +68,26 @@ class ZapSender(
             val hash = decoded?.paymentHash ?: return
             persistRecipient(hash, recipientPubkey)
         }
+
+        internal suspend fun buildZapExtraTags(
+            extraTags: List<List<String>>,
+            isAnonymous: Boolean,
+            isPrivate: Boolean,
+            clientTagEnabled: Boolean,
+            blockHeightTagEnabled: Boolean
+        ): List<List<String>> {
+            if (isAnonymous || isPrivate) {
+                return extraTags
+            }
+            val baseExtraTags = buildList {
+                if (clientTagEnabled) add(listOf("client", "Wisp"))
+                addAll(extraTags)
+            }
+            return BlockClockRepository.appendBlockHeightTagIfEnabled(
+                baseExtraTags,
+                blockHeightTagEnabled
+            )
+        }
     }
 
     suspend fun sendZap(
@@ -116,13 +136,12 @@ class ZapSender(
                 .ifEmpty { relayPool.getRelayUrls().take(3) }
         }
 
-        val baseExtraTags = buildList {
-            if (interfacePrefs.isClientTagEnabled()) add(listOf("client", "Wisp"))
-            addAll(extraTags)
-        }
-        val allExtraTags = BlockClockRepository.appendBlockHeightTagIfEnabled(
-            baseExtraTags,
-            interfacePrefs.isBlockHeightTagEnabled()
+        val allExtraTags = buildZapExtraTags(
+            extraTags = extraTags,
+            isAnonymous = isAnonymous,
+            isPrivate = isPrivate,
+            clientTagEnabled = interfacePrefs.isClientTagEnabled(),
+            blockHeightTagEnabled = interfacePrefs.isBlockHeightTagEnabled()
         )
 
         val zapRequest = when {
