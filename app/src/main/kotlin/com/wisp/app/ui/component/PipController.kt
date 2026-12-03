@@ -81,19 +81,54 @@ data class PipState(
     val streamTitle: String? = null
 )
 
+internal object VideoVolumeHelper {
+    fun clampVolume(volume: Float): Float = volume.coerceIn(0f, 1f)
+
+    fun unmuteRestoreVolume(currentVolume: Float): Float =
+        if (currentVolume <= 0.01f) 0.5f else currentVolume.coerceIn(0f, 1f)
+
+    fun effectivePlayerVolume(isMuted: Boolean, volume: Float): Float =
+        if (isMuted) 0f else volume.coerceIn(0f, 1f)
+}
+
 object PipController {
     val globalMuted = MutableStateFlow(true)
+    val globalVolume = MutableStateFlow(1.0f)
     val activeVideoUrl = MutableStateFlow<String?>(null)
     val pipState = MutableStateFlow<PipState?>(null)
     private var pendingReclaim: Pair<String, ExoPlayer>? = null
 
     fun initMuteFromPrefs(context: Context) {
-        globalMuted.value = com.wisp.app.repo.InterfacePreferences(context).isVideoMutedByDefault()
+        val prefs = com.wisp.app.repo.InterfacePreferences(context)
+        globalMuted.value = prefs.isVideoMutedByDefault()
+        globalVolume.value = prefs.getVideoVolume()
     }
 
     fun setGlobalMuted(context: Context, muted: Boolean) {
+        val prefs = com.wisp.app.repo.InterfacePreferences(context)
+        if (!muted) {
+            val restored = VideoVolumeHelper.unmuteRestoreVolume(globalVolume.value)
+            if (restored != globalVolume.value) {
+                globalVolume.value = restored
+                prefs.setVideoVolume(restored)
+            }
+        }
         globalMuted.value = muted
-        com.wisp.app.repo.InterfacePreferences(context).setVideoMutedByDefault(muted)
+        prefs.setVideoMutedByDefault(muted)
+    }
+
+    fun setGlobalVolume(context: Context, volume: Float) {
+        val clamped = VideoVolumeHelper.clampVolume(volume)
+        val prefs = com.wisp.app.repo.InterfacePreferences(context)
+        globalVolume.value = clamped
+        prefs.setVideoVolume(clamped)
+        if (clamped <= 0.01f && !globalMuted.value) {
+            globalMuted.value = true
+            prefs.setVideoMutedByDefault(true)
+        } else if (clamped > 0.01f && globalMuted.value) {
+            globalMuted.value = false
+            prefs.setVideoMutedByDefault(false)
+        }
     }
 
     fun enterPip(
@@ -189,14 +224,15 @@ fun FloatingVideoPlayer(
     ) {
         val pipState = currentState ?: return@AnimatedVisibility
         val isMuted by PipController.globalMuted.collectAsState()
+        val volume by PipController.globalVolume.collectAsState()
 
         DisposableEffect(pipState.player) {
             VideoMediaSession.attach(context, pipState.player)
             onDispose {}
         }
 
-        LaunchedEffect(isMuted) {
-            pipState.player.volume = if (isMuted) 0f else 1f
+        LaunchedEffect(isMuted, volume) {
+            pipState.player.volume = VideoVolumeHelper.effectivePlayerVolume(isMuted, volume)
             pipState.player.setAudioAttributes(
                 com.wisp.app.relay.HttpClientFactory.mediaAudioAttributes(),
                 !isMuted

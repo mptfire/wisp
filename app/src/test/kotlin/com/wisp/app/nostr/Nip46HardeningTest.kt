@@ -1,10 +1,14 @@
 package com.wisp.app.nostr
 
+import android.app.Application
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.ServerSocket
@@ -12,6 +16,8 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.Executors
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
 class Nip46HardeningTest {
 
     @Test
@@ -137,5 +143,80 @@ class Nip46HardeningTest {
         val signer = Nip46Signer(session)
         signer.onAppResume(pausedMs = 10_000L)
         signer.disconnect()
+    }
+
+    @Test
+    fun sendRpcClearsBackoffCooldownAndReconnectsBunkerRelay() = runTest {
+        val clientKeys = Keys.generate()
+        val remoteKeys = Keys.generate()
+        val server = ServerSocket(0)
+        val executor = Executors.newSingleThreadExecutor()
+        val acceptedSockets = mutableListOf<java.net.Socket>()
+        val acceptLoop = executor.submit {
+            while (!server.isClosed) {
+                try {
+                    val client = server.accept()
+                    synchronized(acceptedSockets) { acceptedSockets.add(client) }
+                    val reader = BufferedReader(InputStreamReader(client.getInputStream()))
+                    var wsKey: String? = null
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Sec-WebSocket-Key:", ignoreCase = true)) {
+                            wsKey = line.substringAfter(":").trim()
+                        }
+                    }
+                    val accept = Base64.getEncoder().encodeToString(
+                        MessageDigest.getInstance("SHA-1")
+                            .digest((wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.ISO_8859_1))
+                    )
+                    val response = ("HTTP/1.1 101 Switching Protocols\r\n" +
+                        "Upgrade: websocket\r\n" +
+                        "Connection: Upgrade\r\n" +
+                        "Sec-WebSocket-Accept: $accept\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+                    client.getOutputStream().write(response)
+                    client.getOutputStream().flush()
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }
+
+        val session = Nip46.BunkerSession(
+            userPubkeyHex = remoteKeys.pubkey.toHex(),
+            remoteSignerPubkeyHex = remoteKeys.pubkey.toHex(),
+            clientPrivkeyHex = clientKeys.privkey.toHex(),
+            relays = listOf("ws://127.0.0.1:${server.localPort}"),
+            useNip04 = false
+        )
+        val signer = Nip46Signer(session)
+        try {
+            signer.ensureConnected()
+            // Simulate a cooled-down disconnected relay (5-minute backoff)
+            signer.setRelayCooldownForTest(System.currentTimeMillis() + 300_000L)
+            assertTrue(signer.relayCooldownsForTest().all { it > 0L })
+
+            // onAppResume / sendRpc path resets backoff and attempts immediate reconnect
+            val huge = "x".repeat(Nip46.MAX_NIP44_PLAINTEXT_BYTES + 1)
+            try {
+                signer.signEvent(kind = 1, content = huge)
+            } catch (_: BunkerSignerException) {
+            }
+            assertEquals(listOf(0L), signer.relayCooldownsForTest())
+
+            signer.setRelayCooldownForTest(System.currentTimeMillis() + 300_000L)
+            signer.onAppResume(pausedMs = 5_000L)
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline && signer.relayCooldownsForTest().any { it != 0L }) {
+                Thread.sleep(20)
+            }
+            assertEquals(listOf(0L), signer.relayCooldownsForTest())
+        } finally {
+            signer.disconnect()
+            server.close()
+            synchronized(acceptedSockets) { acceptedSockets.forEach { runCatching { it.close() } } }
+            acceptLoop.cancel(true)
+            executor.shutdownNow()
+        }
     }
 }

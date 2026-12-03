@@ -177,6 +177,7 @@ fun FeedScreen(
     onQuote: (NostrEvent) -> Unit = {},
     onNoteClick: (NostrEvent) -> Unit = {},
     onQuotedNoteClick: ((String) -> Unit)? = null,
+    onLiveStreams: () -> Unit = {},
     onSearch: () -> Unit = {},
     accounts: List<AccountInfo> = emptyList(),
     onSwitchAccount: (String) -> Unit = {},
@@ -228,6 +229,7 @@ fun FeedScreen(
     val statusVersion by viewModel.eventRepo.statusVersion.collectAsState()
     val connectedCount by viewModel.relayPool.connectedCount.collectAsState()
     val liveNowStreams by viewModel.liveNowStreams.collectAsState()
+    val allLiveStreams by viewModel.allLiveStreams.collectAsState()
     val listState = rememberLazyListState()
 
     var handledScrollTrigger by rememberSaveable { mutableStateOf(scrollToTopTrigger) }
@@ -713,6 +715,11 @@ fun FeedScreen(
                 onFeed = {
                     scope.launch { drawerState.close() }
                 },
+                onLiveStreams = {
+                    scope.launch { drawerState.close() }
+                    onLiveStreams()
+                },
+                liveStreamCount = allLiveStreams.size,
                 onSearch = {
                     scope.launch { drawerState.close() }
                     onSearch()

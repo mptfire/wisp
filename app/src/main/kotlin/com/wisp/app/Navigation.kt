@@ -183,6 +183,7 @@ object Routes {
     const val INTERFACE_SETTINGS = "interface_settings"
     const val RELAY_HEALTH = "relay_health"
     const val ARTICLE = "article/{kind}/{author}/{dTag}"
+    const val LIVE_STREAMS = "live_streams"
     const val LIVE_STREAM = "live_stream/{hostPubkey}/{dTag}?relayHint={relayHint}"
 }
 
@@ -992,6 +993,9 @@ fun WispNavHost(
                 },
                 onQuotedNoteClick = { eventId ->
                     navController.navigate("thread/$eventId")
+                },
+                onLiveStreams = {
+                    navController.navigate(Routes.LIVE_STREAMS)
                 },
                 onScanResult = { route ->
                     navController.navigate(route)
@@ -2730,6 +2734,24 @@ fun WispNavHost(
                     onDismiss = { showArticleEmojiLibrary = false; pendingEmojiReactCallback = null }
                 )
             }
+        }
+
+        composable(Routes.LIVE_STREAMS) {
+            val streams by feedViewModel.allLiveStreams.collectAsState()
+            com.wisp.app.ui.screen.LiveStreamsScreen(
+                streams = streams,
+                eventRepo = feedViewModel.eventRepo,
+                mobileDataSaving = feedViewModel.interfacePrefs.isMobileDataSaving(),
+                onRefresh = { feedViewModel.refreshLiveStreams() },
+                onBack = { navController.popBackStack() },
+                onStreamClick = { hostPubkey, dTag, relayHint ->
+                    val route = buildString {
+                        append("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
+                        if (relayHint != null) append("?relayHint=${android.net.Uri.encode(relayHint)}")
+                    }
+                    navController.navigate(route)
+                }
+            )
         }
 
         composable(

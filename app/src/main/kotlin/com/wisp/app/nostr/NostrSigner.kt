@@ -272,7 +272,6 @@ class RemoteSigner(
         extras: Intent.() -> Unit = {}
     ): Intent {
         return Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             if (signerPackage.isNotBlank()) {
                 `package` = signerPackage
             }
@@ -380,12 +379,17 @@ object RemoteSignerBridge {
         return resolveDefaultSignerPackage(context)
     }
 
+    fun extractLoginResult(data: Intent?): String? {
+        if (data == null) return null
+        return data.getStringExtra("result")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: data.getStringExtra("signature")?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     fun buildGetPublicKeyIntent(
         permissions: String? = DEFAULT_PERMISSIONS,
         packageName: String? = null
     ): Intent {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("nostrsigner:"))
-        intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (!packageName.isNullOrBlank()) {
             intent.`package` = packageName
         }

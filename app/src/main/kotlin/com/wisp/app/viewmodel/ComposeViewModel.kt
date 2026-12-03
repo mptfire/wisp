@@ -959,7 +959,7 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
             tags.add(listOf("client", "Wisp"))
         }
 
-        if ((eventKind == 1 || eventKind == Nip22.KIND_COMMENT) &&
+        if (eventKind in setOf(1, Nip22.KIND_COMMENT, 20, 21, 22, 1068, 6969) &&
             !(_scheduleEnabled.value && _scheduleTimestamp.value != null)
         ) {
             val stamped = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(

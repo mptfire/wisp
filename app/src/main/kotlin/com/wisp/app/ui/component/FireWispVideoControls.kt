@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
@@ -94,6 +95,7 @@ fun FireWispVideoOverlay(
     isPlaying: Boolean,
     isBuffering: Boolean,
     isMuted: Boolean,
+    volume: Float = 1f,
     playbackSpeed: Float,
     boostEnabled: Boolean,
     audioOnly: Boolean,
@@ -102,9 +104,11 @@ fun FireWispVideoOverlay(
     selectedQualityHeight: Int?,
     streamError: String? = null,
     showInitialPlayButton: Boolean = false,
+    externalVolumeOverlayPercent: Int? = null,
     onRetryStream: (() -> Unit)? = null,
     onTogglePlayPause: () -> Unit,
     onToggleMute: () -> Unit,
+    onVolumeChange: ((Float) -> Unit)? = null,
     onCycleSpeed: () -> Unit,
     onToggleBoost: () -> Unit,
     onSelectQuality: (Int?) -> Unit,
@@ -121,6 +125,8 @@ fun FireWispVideoOverlay(
     var showControls by remember(player) { mutableStateOf(false) }
     var interactionNonce by remember(player) { mutableIntStateOf(0) }
     var qualityMenuExpanded by remember(player) { mutableStateOf(false) }
+    var volumeBarExpanded by remember(player) { mutableStateOf(false) }
+    var isAdjustingVolume by remember(player) { mutableStateOf(false) }
 
     var positionMs by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0L)) }
     var durationMs by remember(player) {
@@ -158,10 +164,11 @@ fun FireWispVideoOverlay(
     }
 
     // Auto-hide overlay after inactivity while playing.
-    LaunchedEffect(showControls, isPlaying, isScrubbing, qualityMenuExpanded, interactionNonce) {
-        if (showControls && isPlaying && !isScrubbing && !qualityMenuExpanded) {
+    LaunchedEffect(showControls, isPlaying, isScrubbing, qualityMenuExpanded, isAdjustingVolume, interactionNonce) {
+        if (showControls && isPlaying && !isScrubbing && !qualityMenuExpanded && !isAdjustingVolume) {
             delay(2_600L)
             showControls = false
+            volumeBarExpanded = false
         }
     }
 
@@ -391,171 +398,326 @@ fun FireWispVideoOverlay(
             }
         }
 
-        // Top controls bar
+        // Centered volume HUD while dragging slider or swiping right edge in fullscreen
+        val effectiveVolume = VideoVolumeHelper.effectivePlayerVolume(isMuted, volume)
+        val volumePercent = (effectiveVolume * 100f).roundToInt().coerceIn(0, 100)
+        val hudPercent = externalVolumeOverlayPercent ?: if (isAdjustingVolume) volumePercent else null
+        if (hudPercent != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 84.dp)
+                    .background(Color(0xCC000000), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = when {
+                            hudPercent == 0 -> Icons.AutoMirrored.Filled.VolumeOff
+                            hudPercent < 50 -> Icons.AutoMirrored.Filled.VolumeDown
+                            else -> Icons.AutoMirrored.Filled.VolumeUp
+                        },
+                        contentDescription = null,
+                        tint = FireEmber,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (hudPercent == 0) "Muted" else "Volume $hudPercent%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        // Top controls bar (Mute/Unmute, Volume, Equaliser on top-left; options on top-right)
         AnimatedVisibility(
             visible = showControls && streamError == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0xBB000000), Color.Transparent)
+                            colors = listOf(Color(0xC8000000), Color.Transparent)
                         )
                     )
                     .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
+                val showInlineSlider = onVolumeChange != null &&
+                    (isFullScreen || (!isLiveStream && maxWidth >= 320.dp))
                 val buttonColors = IconButtonDefaults.iconButtonColors(
                     containerColor = PillBackground,
                     contentColor = Color.White
                 )
-
-                if (isFullScreen && onCloseFullScreen != null) {
-                    IconButton(
-                        onClick = onCloseFullScreen,
-                        colors = buttonColors,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                val muteIcon = when {
+                    isMuted || volume <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
+                    volume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+                    else -> Icons.AutoMirrored.Filled.VolumeUp
                 }
 
-                Spacer(Modifier.weight(1f))
-
-                if (isLiveStream) {
-                    if (qualityOptions.isNotEmpty()) {
-                        Box {
-                            OverlayTextPill(
-                                label = selectedQualityHeight?.let { "${it}p" } ?: "Auto",
-                                containerColor = PillBackground,
-                                textColor = Color.White,
-                                onClick = {
-                                    qualityMenuExpanded = true
-                                    interactionNonce++
-                                }
-                            )
-                            DropdownMenu(
-                                expanded = qualityMenuExpanded,
-                                onDismissRequest = {
-                                    qualityMenuExpanded = false
-                                    interactionNonce++
-                                }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isFullScreen && onCloseFullScreen != null) {
+                            IconButton(
+                                onClick = onCloseFullScreen,
+                                colors = buttonColors,
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                qualityOptions.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = option.label,
-                                                color = if (option.maxHeight == selectedQualityHeight) {
-                                                    FireEmber
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                }
-                                            )
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Close",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+
+                        IconButton(
+                            onClick = {
+                                onToggleMute()
+                                interactionNonce++
+                            },
+                            colors = buttonColors,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = muteIcon,
+                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        MiniVideoEqualizer(
+                            active = isPlaying && !isMuted && showControls,
+                            boosted = boostEnabled,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+
+                        if (onVolumeChange != null) {
+                            if (showInlineSlider) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(PillBackground)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    EmberVolumeSlider(
+                                        value = effectiveVolume,
+                                        onValueChange = {
+                                            onVolumeChange(it)
+                                            interactionNonce++
                                         },
+                                        onDragStateChange = { dragging ->
+                                            isAdjustingVolume = dragging
+                                            interactionNonce++
+                                        },
+                                        modifier = Modifier.width(if (isFullScreen) 92.dp else 72.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "$volumePercent%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            } else {
+                                OverlayTextPill(
+                                    label = "$volumePercent%",
+                                    containerColor = if (volumeBarExpanded) Color(0xCC7C2D12) else PillBackground,
+                                    textColor = if (volumeBarExpanded) FireEmber else Color.White,
+                                    onClick = {
+                                        volumeBarExpanded = !volumeBarExpanded
+                                        interactionNonce++
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        if (isLiveStream) {
+                            if (qualityOptions.isNotEmpty()) {
+                                Box {
+                                    OverlayTextPill(
+                                        label = selectedQualityHeight?.let { "${it}p" } ?: "Auto",
+                                        containerColor = PillBackground,
+                                        textColor = Color.White,
                                         onClick = {
-                                            onSelectQuality(option.maxHeight)
-                                            qualityMenuExpanded = false
+                                            qualityMenuExpanded = true
                                             interactionNonce++
                                         }
                                     )
+                                    DropdownMenu(
+                                        expanded = qualityMenuExpanded,
+                                        onDismissRequest = {
+                                            qualityMenuExpanded = false
+                                            interactionNonce++
+                                        }
+                                    ) {
+                                        qualityOptions.forEach { option ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = option.label,
+                                                        color = if (option.maxHeight == selectedQualityHeight) {
+                                                            FireEmber
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurface
+                                                        }
+                                                    )
+                                                },
+                                                onClick = {
+                                                    onSelectQuality(option.maxHeight)
+                                                    qualityMenuExpanded = false
+                                                    interactionNonce++
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            OverlayTextPill(
+                                label = if (audioOnly) "Audio \u2713" else "Audio",
+                                containerColor = if (audioOnly) Color(0xCC065F46) else PillBackground,
+                                textColor = if (audioOnly) Color(0xFF6EE7B7) else Color.White,
+                                onClick = {
+                                    onToggleAudioOnly()
+                                    interactionNonce++
+                                }
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        } else {
+                            OverlayTextPill(
+                                label = VideoPlaybackSpeed.formatLabel(playbackSpeed),
+                                containerColor = PillBackground,
+                                textColor = if (playbackSpeed != 1f) FireEmber else Color.White,
+                                onClick = {
+                                    onCycleSpeed()
+                                    interactionNonce++
+                                }
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+
+                        OverlayTextPill(
+                            label = if (boostEnabled) "200%" else "100%",
+                            containerColor = if (boostEnabled) Color(0xCC7C2D12) else PillBackground,
+                            textColor = if (boostEnabled) FireEmber else Color.White,
+                            onClick = {
+                                onToggleBoost()
+                                interactionNonce++
+                            }
+                        )
+
+                        if (onCopyUrl != null) {
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(
+                                onClick = {
+                                    onCopyUrl()
+                                    interactionNonce++
+                                },
+                                colors = buttonColors,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ContentCopy,
+                                    contentDescription = "Copy URL",
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    OverlayTextPill(
-                        label = if (audioOnly) "Audio \u2713" else "Audio",
-                        containerColor = if (audioOnly) Color(0xCC065F46) else PillBackground,
-                        textColor = if (audioOnly) Color(0xFF6EE7B7) else Color.White,
-                        onClick = {
-                            onToggleAudioOnly()
-                            interactionNonce++
+
+                        if (onDownload != null) {
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(
+                                onClick = {
+                                    onDownload()
+                                    interactionNonce++
+                                },
+                                colors = buttonColors,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_download),
+                                    contentDescription = "Download",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                    )
-                    Spacer(Modifier.width(4.dp))
-                } else {
-                    OverlayTextPill(
-                        label = VideoPlaybackSpeed.formatLabel(playbackSpeed),
-                        containerColor = PillBackground,
-                        textColor = if (playbackSpeed != 1f) FireEmber else Color.White,
-                        onClick = {
-                            onCycleSpeed()
-                            interactionNonce++
+
+                        if (onEnterPip != null) {
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(
+                                onClick = {
+                                    onEnterPip()
+                                    interactionNonce++
+                                },
+                                colors = buttonColors,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_pip),
+                                    contentDescription = "Mini player",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-
-                OverlayTextPill(
-                    label = if (boostEnabled) "200%" else "100%",
-                    containerColor = if (boostEnabled) Color(0xCC7C2D12) else PillBackground,
-                    textColor = if (boostEnabled) FireEmber else Color.White,
-                    onClick = {
-                        onToggleBoost()
-                        interactionNonce++
                     }
-                )
 
-                if (onCopyUrl != null) {
-                    Spacer(Modifier.width(4.dp))
-                    IconButton(
-                        onClick = {
-                            onCopyUrl()
-                            interactionNonce++
-                        },
-                        colors = buttonColors,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ContentCopy,
-                            contentDescription = "Copy URL",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                if (onDownload != null) {
-                    Spacer(Modifier.width(4.dp))
-                    IconButton(
-                        onClick = {
-                            onDownload()
-                            interactionNonce++
-                        },
-                        colors = buttonColors,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_download),
-                            contentDescription = "Download",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                if (onEnterPip != null) {
-                    Spacer(Modifier.width(4.dp))
-                    IconButton(
-                        onClick = {
-                            onEnterPip()
-                            interactionNonce++
-                        },
-                        colors = buttonColors,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_pip),
-                            contentDescription = "Mini player",
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (!showInlineSlider && volumeBarExpanded && onVolumeChange != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth(0.75f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xCC000000))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = muteIcon,
+                                contentDescription = null,
+                                tint = FireEmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            EmberVolumeSlider(
+                                value = effectiveVolume,
+                                onValueChange = {
+                                    onVolumeChange(it)
+                                    interactionNonce++
+                                },
+                                onDragStateChange = { dragging ->
+                                    isAdjustingVolume = dragging
+                                    interactionNonce++
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "$volumePercent%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -628,27 +790,7 @@ fun FireWispVideoOverlay(
                         )
                     }
 
-                    IconButton(
-                        onClick = {
-                            onToggleMute()
-                            interactionNonce++
-                        },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff
-                            else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = if (isMuted) "Unmute" else "Mute",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    MiniVideoEqualizer(
-                        active = isPlaying && !isMuted && showControls,
-                        boosted = boostEnabled,
-                        modifier = Modifier.padding(end = 6.dp)
-                    )
+                    Spacer(Modifier.width(4.dp))
 
                     if (isLiveStream) {
                         Surface(
@@ -719,6 +861,83 @@ fun FireWispVideoOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EmberVolumeSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onDragStateChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var widthPx by remember { mutableFloatStateOf(0f) }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnDragState by rememberUpdatedState(onDragStateChange)
+    val clamped = value.coerceIn(0f, 1f)
+
+    BoxWithConstraints(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .height(26.dp)
+            .onSizeChanged { widthPx = it.width.toFloat() }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    if (widthPx > 0f) {
+                        latestOnChange((offset.x / widthPx).coerceIn(0f, 1f))
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        latestOnDragState(true)
+                        if (widthPx > 0f) {
+                            latestOnChange((offset.x / widthPx).coerceIn(0f, 1f))
+                        }
+                    },
+                    onDragEnd = { latestOnDragState(false) },
+                    onDragCancel = { latestOnDragState(false) },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        if (widthPx > 0f) {
+                            latestOnChange((change.position.x / widthPx).coerceIn(0f, 1f))
+                        }
+                    }
+                )
+            }
+    ) {
+        val density = LocalDensity.current
+        val thumbSize = 11.dp
+        val thumbRadiusPx = with(density) { (thumbSize / 2).toPx() }
+        val maxWidthPx = with(density) { maxWidth.toPx() }
+        val thumbOffsetX = ((clamped * maxWidthPx) - thumbRadiusPx)
+            .coerceIn(0f, (maxWidthPx - thumbRadiusPx * 2f).coerceAtLeast(0f))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.5.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color.White.copy(alpha = 0.25f))
+        ) {
+            if (clamped > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clamped)
+                        .fillMaxHeight()
+                        .background(FireEmber)
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(thumbOffsetX.roundToInt(), 0) }
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(FireEmber)
+        )
     }
 }
 

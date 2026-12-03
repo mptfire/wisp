@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -106,6 +107,8 @@ fun WispDrawerContent(
     onMoveAccount: (pubkeyHex: String, offset: Int) -> Unit = { _, _ -> },
     onProfile: () -> Unit,
     onFeed: () -> Unit,
+    onLiveStreams: () -> Unit = {},
+    liveStreamCount: Int = 0,
     onSearch: () -> Unit,
     onMessages: () -> Unit,
     onWallet: () -> Unit,
@@ -366,6 +369,28 @@ fun WispDrawerContent(
             label = { Text(stringResource(R.string.drawer_feeds)) },
             selected = false,
             onClick = onFeed,
+            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
+        )
+        NavigationDrawerItem(
+            icon = { Icon(Icons.Outlined.LiveTv, contentDescription = null) },
+            label = { Text("Live Streams") },
+            badge = {
+                if (liveStreamCount > 0) {
+                    androidx.compose.material3.Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = androidx.compose.ui.graphics.Color(0xFFE53935).copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            text = liveStreamCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = androidx.compose.ui.graphics.Color(0xFFEF5350),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            },
+            selected = false,
+            onClick = onLiveStreams,
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
         NavigationDrawerItem(

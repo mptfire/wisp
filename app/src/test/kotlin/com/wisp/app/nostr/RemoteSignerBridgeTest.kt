@@ -80,6 +80,23 @@ class RemoteSignerBridgeTest {
 
         val generic = RemoteSignerBridge.buildGetPublicKeyIntent()
         assertNull(generic.`package`)
+        assertEquals(0, targeted.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        assertEquals(0, targeted.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        assertEquals(0, generic.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        assertEquals(0, generic.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    }
+
+    @Test
+    fun extractLoginResultPrefersResultThenSignatureFallback() {
+        val fromResult = Intent().putExtra("result", " npub1abc ").putExtra("signature", "sigfallback")
+        assertEquals("npub1abc", RemoteSignerBridge.extractLoginResult(fromResult))
+
+        val fromSig = Intent().putExtra("result", "   ").putExtra("signature", " ${"f".repeat(64)} ")
+        assertEquals("f".repeat(64), RemoteSignerBridge.extractLoginResult(fromSig))
+
+        val empty = Intent().putExtra("result", "").putExtra("signature", " ")
+        assertNull(RemoteSignerBridge.extractLoginResult(empty))
+        assertNull(RemoteSignerBridge.extractLoginResult(null))
     }
 
     @Test

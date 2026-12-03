@@ -1,6 +1,11 @@
 package com.wisp.app.nostr
 
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -12,6 +17,23 @@ import kotlin.coroutines.coroutineContext
 object Nip13 {
 
     data class MineResult(val tags: List<List<String>>, val createdAt: Long)
+
+    /**
+     * Count leading zero bits directly from a raw 32-byte SHA-256 digest.
+     */
+    fun countLeadingZeroBits(hash: ByteArray): Int {
+        var bits = 0
+        for (b in hash) {
+            val v = b.toInt() and 0xFF
+            if (v == 0) {
+                bits += 8
+            } else {
+                bits += Integer.numberOfLeadingZeros(v) - 24
+                break
+            }
+        }
+        return bits
+    }
 
     /**
      * Count leading zero bits from a hex event ID.
@@ -58,12 +80,73 @@ object Nip13 {
         return if (actual >= committed) actual else 0
     }
 
+    private fun buildCanonicalPrefixBytes(
+        pubkeyHex: String,
+        createdAt: Long,
+        kind: Int,
+        tags: List<List<String>>
+    ): ByteArray {
+        val s = buildString(256) {
+            append("[0,\"")
+            append(pubkeyHex)
+            append("\",")
+            append(createdAt)
+            append(',')
+            append(kind)
+            append(",[")
+            for (i in tags.indices) {
+                if (i > 0) append(',')
+                val tag = tags[i]
+                append('[')
+                for (j in tag.indices) {
+                    if (j > 0) append(',')
+                    append('"')
+                    appendJsonEscaped(tag[j])
+                    append('"')
+                }
+                append(']')
+            }
+            if (tags.isNotEmpty()) append(',')
+            append("[\"nonce\",\"")
+        }
+        return s.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun buildCanonicalSuffixBytes(
+        targetDifficulty: Int,
+        content: String
+    ): ByteArray {
+        val s = buildString(256) {
+            append("\",\"")
+            append(targetDifficulty)
+            append("\"]],\"")
+            appendJsonEscaped(content)
+            append("\"]")
+        }
+        return s.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun writeAsciiLong(value: Long, buf: ByteArray): Int {
+        if (value == 0L) {
+            buf[buf.lastIndex] = '0'.code.toByte()
+            return buf.lastIndex
+        }
+        var v = value
+        var idx = buf.size
+        while (v > 0L) {
+            idx--
+            buf[idx] = ('0'.code + (v % 10L).toInt()).toByte()
+            v /= 10L
+        }
+        return idx
+    }
+
     /**
      * Mine a nonce that produces an event ID with at least [targetDifficulty] leading zero bits.
      *
-     * Iterates nonce values, computes event IDs via [NostrEvent.computeId], and checks
-     * leading zeros. Supports cancellation via coroutine cancellation (checks every 1024 iterations).
-     * Calls [onProgress] every 10,000 iterations with the current attempt count.
+     * Uses pre-serialized immutable JSON prefix/suffix UTF-8 segments, raw SHA-256 byte
+     * counting (zero per-hash String/List allocations), and parallel worker coroutines when
+     * [targetDifficulty] >= 10.
      *
      * @return [MineResult] with final tags (including winning nonce) and the pinned createdAt.
      */
@@ -76,25 +159,71 @@ object Nip13 {
         createdAt: Long = System.currentTimeMillis() / 1000,
         onProgress: ((attempts: Long) -> Unit)? = null
     ): MineResult {
-        var nonce = 0L
-        while (true) {
-            // Check cancellation periodically
-            if (nonce % 1024 == 0L) {
-                coroutineContext.ensureActive()
-            }
-            if (nonce % 10_000 == 0L && nonce > 0) {
-                onProgress?.invoke(nonce)
-            }
-
-            val mineTags = tags + listOf(listOf("nonce", nonce.toString(), targetDifficulty.toString()))
-            val id = NostrEvent.computeId(pubkeyHex, createdAt, kind, mineTags, content)
-            val bits = countLeadingZeroBits(id)
-
-            if (bits >= targetDifficulty) {
-                return MineResult(tags = mineTags, createdAt = createdAt)
-            }
-
-            nonce++
+        val prefixBytes = buildCanonicalPrefixBytes(pubkeyHex, createdAt, kind, tags)
+        val suffixBytes = buildCanonicalSuffixBytes(targetDifficulty, content)
+        val workers = if (targetDifficulty >= 10) {
+            Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        } else {
+            1
         }
+
+        val found = AtomicBoolean(false)
+        val winningNonce = AtomicLong(-1L)
+        val totalAttempts = AtomicLong(0L)
+
+        suspend fun runWorker(workerId: Int, stride: Long) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val hashBuf = ByteArray(32)
+            val nonceBuf = ByteArray(24)
+            var nonce = workerId.toLong()
+            var localCount = 0L
+
+            while (!found.get()) {
+                if ((localCount and 1023L) == 0L) {
+                    coroutineContext.ensureActive()
+                    if (localCount > 0L && onProgress != null) {
+                        val next = totalAttempts.addAndGet(1024L)
+                        val prev = next - 1024L
+                        if (prev / 10_000L < next / 10_000L) {
+                            onProgress.invoke(next)
+                        }
+                    }
+                }
+
+                val startIdx = writeAsciiLong(nonce, nonceBuf)
+                digest.reset()
+                digest.update(prefixBytes)
+                digest.update(nonceBuf, startIdx, nonceBuf.size - startIdx)
+                digest.update(suffixBytes)
+                digest.digest(hashBuf, 0, 32)
+
+                if (countLeadingZeroBits(hashBuf) >= targetDifficulty) {
+                    if (found.compareAndSet(false, true)) {
+                        winningNonce.set(nonce)
+                    }
+                    return
+                }
+
+                nonce += stride
+                localCount++
+            }
+        }
+
+        if (workers == 1) {
+            runWorker(0, 1L)
+        } else {
+            coroutineScope {
+                for (w in 0 until workers) {
+                    launch {
+                        runWorker(w, workers.toLong())
+                    }
+                }
+            }
+        }
+
+        val win = winningNonce.get()
+        check(win >= 0L) { "PoW mining exited without finding a nonce" }
+        val mineTags = tags + listOf(listOf("nonce", win.toString(), targetDifficulty.toString()))
+        return MineResult(tags = mineTags, createdAt = createdAt)
     }
 }

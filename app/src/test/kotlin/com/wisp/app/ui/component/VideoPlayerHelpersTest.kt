@@ -218,4 +218,39 @@ class VideoPlayerHelpersTest {
             convertTrailingAsciiEmoticons("https://firewisp.de/:) :)")
         )
     }
+
+    @Test
+    fun videoVolume_clampsPersistsAndRestoresOnUnmute() {
+        val app = RuntimeEnvironment.getApplication() as Application
+        val prefs = InterfacePreferences(app)
+        prefs.reset()
+
+        assertEquals(1.0f, prefs.getVideoVolume(), 0.001f)
+        prefs.setVideoVolume(1.7f)
+        assertEquals(1.0f, prefs.getVideoVolume(), 0.001f)
+        prefs.setVideoVolume(-0.3f)
+        assertEquals(0.0f, prefs.getVideoVolume(), 0.001f)
+        prefs.setVideoVolume(0.42f)
+        assertEquals(0.42f, prefs.getVideoVolume(), 0.001f)
+
+        PipController.initMuteFromPrefs(app)
+        assertEquals(0.42f, PipController.globalVolume.value, 0.001f)
+
+        // Setting volume > 0 unmutes; setting to 0 mutes; unmuting from 0 restores 0.5f
+        PipController.setGlobalMuted(app, true)
+        assertEquals(0f, VideoVolumeHelper.effectivePlayerVolume(true, 0.42f), 0.001f)
+        PipController.setGlobalVolume(app, 0.65f)
+        assertFalse(PipController.globalMuted.value)
+        assertEquals(0.65f, prefs.getVideoVolume(), 0.001f)
+
+        PipController.setGlobalVolume(app, 0f)
+        assertTrue(PipController.globalMuted.value)
+        PipController.setGlobalMuted(app, false)
+        assertFalse(PipController.globalMuted.value)
+        assertEquals(0.5f, PipController.globalVolume.value, 0.001f)
+        assertEquals(0.5f, prefs.getVideoVolume(), 0.001f)
+
+        prefs.reset()
+        assertEquals(1.0f, prefs.getVideoVolume(), 0.001f)
+    }
 }

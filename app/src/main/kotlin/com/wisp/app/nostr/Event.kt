@@ -158,7 +158,7 @@ private object LongAsStringSerializer : KSerializer<Long> {
     override fun deserialize(decoder: Decoder): Long = decoder.decodeLong()
 }
 
-private fun StringBuilder.appendJsonEscaped(s: String) {
+internal fun StringBuilder.appendJsonEscaped(s: String) {
     for (c in s) {
         when (c) {
             '\\' -> append("\\\\")

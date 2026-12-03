@@ -63,6 +63,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.Nip51
+import com.wisp.app.nostr.Nip53
 import com.wisp.app.nostr.RelaySet
 import android.content.Context
 import com.wisp.app.nostr.Filter
@@ -441,6 +442,45 @@ class FeedViewModel @JvmOverloads constructor(
                 .sortedByDescending { it.chatters.size }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allLiveStreams: StateFlow<List<com.wisp.app.repo.LiveStream>> = liveStreamRepo.liveStreams
+        .map { streams ->
+            streams.values
+                .sortedWith(
+                    compareByDescending<com.wisp.app.repo.LiveStream> {
+                        val pk = it.activity.streamerPubkey ?: it.activity.hostPubkey
+                        contactRepo.isFollowing(pk)
+                    }
+                        .thenByDescending {
+                            val pk = it.activity.streamerPubkey ?: it.activity.hostPubkey
+                            extendedNetworkRepo.isInQualifiedNetwork(pk)
+                        }
+                        .thenByDescending { it.chatters.size }
+                        .thenByDescending { it.activity.createdAt }
+                )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun refreshLiveStreams() {
+        relayPool.registerDedupBypass("live-chat-")
+        val activityMsg = ClientMessage.req(
+            "live-activities",
+            Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), limit = 50)
+        )
+        relayPool.sendToReadRelays(activityMsg)
+        for (url in Nip53.LIVE_DISCOVERY_RELAYS) {
+            relayPool.sendToRelayOrEphemeral(url, activityMsg)
+        }
+        val since = System.currentTimeMillis() / 1000 - 3600
+        val chatMsg = ClientMessage.req(
+            "live-chat-discovery",
+            Filter(kinds = listOf(Nip53.KIND_LIVE_CHAT_MESSAGE), since = since, limit = 500)
+        )
+        relayPool.sendToReadRelays(chatMsg)
+        for (url in Nip53.LIVE_DISCOVERY_RELAYS) {
+            relayPool.sendToRelayOrEphemeral(url, chatMsg)
+        }
+    }
 
     val newNoteCount: StateFlow<Int> = eventRepo.newNoteCount
 

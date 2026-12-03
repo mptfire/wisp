@@ -99,6 +99,17 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val _followedBy = MutableStateFlow<List<String>>(emptyList())
     val followedBy: StateFlow<List<String>> = _followedBy
 
+    private val _hasWotGraph = MutableStateFlow(false)
+    val hasWotGraph: StateFlow<Boolean> = _hasWotGraph
+
+    private val _isInNetwork = MutableStateFlow(false)
+    val isInNetwork: StateFlow<Boolean> = _isInNetwork
+
+    private val _wotVouchCount = MutableStateFlow(0)
+    val wotVouchCount: StateFlow<Int> = _wotVouchCount
+
+    private var wotObserverJob: Job? = null
+
     private val _followProfileVersion = MutableStateFlow(0)
     val followProfileVersion: StateFlow<Int> = _followProfileVersion
 
@@ -244,8 +255,20 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         extendedNetworkRepoRef = extendedNetworkRepo
-        _followedBy.value = extendedNetworkRepo?.getFollowedBy(pubkey)?.toList() ?: emptyList()
+        val initialFollowedBy = extendedNetworkRepo?.getFollowedBy(pubkey)?.toList() ?: emptyList()
+        _followedBy.value = initialFollowedBy
+        refreshWotMetrics(pubkey, initialFollowedBy.size)
         Log.d("UserProfileVM", "loadProfile: followedBy=${_followedBy.value.size} for $pubkey, discoveryState=${extendedNetworkRepo?.discoveryState?.value}")
+
+        wotObserverJob?.cancel()
+        wotObserverJob = if (extendedNetworkRepo != null) {
+            viewModelScope.launch {
+                extendedNetworkRepo.cachedNetwork.collect {
+                    val fb = _followedBy.value
+                    refreshWotMetrics(pubkey, fb.size)
+                }
+            }
+        } else null
 
         // If social graph is still being computed, re-query when discovery completes
         if (_followedBy.value.isEmpty() && extendedNetworkRepo != null) {
@@ -254,6 +277,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 val result = extendedNetworkRepo.getFollowedBy(pubkey).toList()
                 Log.d("UserProfileVM", "Discovery finished, followedBy=${result.size} for $pubkey")
                 _followedBy.value = result
+                refreshWotMetrics(pubkey, result.size)
             }
         }
 
@@ -813,6 +837,15 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         subscribeEngagementForProfile(pool)
     }
 
+    private fun refreshWotMetrics(pubkey: String, followedByCount: Int) {
+        val extRepo = extendedNetworkRepoRef
+        val hasGraph = extRepo?.hasCachedNetwork() == true
+        _hasWotGraph.value = hasGraph
+        _isInNetwork.value = _isFollowing.value || (extRepo?.isInQualifiedNetwork(pubkey) == true)
+        val vouches = extRepo?.getVouchCount(pubkey) ?: 0
+        _wotVouchCount.value = maxOf(vouches, followedByCount)
+    }
+
     fun toggleFollow(
         contactRepo: ContactRepository,
         relayPool: RelayPool,
@@ -833,6 +866,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
                 contactRepo.updateFromEvent(event)
                 _isFollowing.value = contactRepo.isFollowing(targetPubkey)
+                refreshWotMetrics(targetPubkey, _followedBy.value.size)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -99,4 +99,38 @@ class BlockClockRepositoryTest {
         val out = BlockClockRepository.appendBlockHeightTagIfEnabled(base, enabled = true)
         assertEquals(base, out)
     }
+
+    @Test
+    fun getCachedBlockHeight_andStaleWhileRevalidate_returnImmediatelyWithoutBlocking() = runTest {
+        var calls = 0
+        var delayGate = true
+        BlockClockRepository.resetForTest {
+            calls++
+            if (delayGate) {
+                kotlinx.coroutines.delay(50)
+            }
+            "978600"
+        }
+        assertNull(BlockClockRepository.getCachedBlockHeight())
+
+        // Seed cache older than FRESH_TTL_MS (90s) but within STALE_TTL_MS (10m)
+        BlockClockRepository.seedStaleForTest(978550L, ageMs = 120_000L)
+        assertEquals(978550L, BlockClockRepository.getCachedBlockHeight())
+
+        val startMs = System.currentTimeMillis()
+        val immediate = BlockClockRepository.getBlockHeightForTag()
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertEquals(978550L, immediate)
+        assert(elapsedMs < 40L) { "Expected non-blocking stale return, took ${elapsedMs}ms" }
+
+        // Wait briefly for background refresh to update cached value
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < deadline && BlockClockRepository.getCachedBlockHeight() == 978550L) {
+            Thread.sleep(20)
+        }
+        delayGate = false
+        assertEquals(978600L, BlockClockRepository.getCachedBlockHeight())
+        assertEquals(1, calls)
+    }
 }

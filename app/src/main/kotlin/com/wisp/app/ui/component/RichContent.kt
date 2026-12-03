@@ -2765,6 +2765,7 @@ internal fun InlineVideoPlayerWithFullscreen(
     val dataSaver = interfacePrefs.isMobileDataSaving()
     var videoAspectRatio by remember { mutableFloatStateOf(parseAspectRatio(meta.dimension) ?: (16f / 9f)) }
     val isMuted by globalMuted.collectAsState()
+    val videoVolume by PipController.globalVolume.collectAsState()
     var userPaused by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
@@ -2813,9 +2814,9 @@ internal fun InlineVideoPlayerWithFullscreen(
     }
 
     // Sync volume and audio focus with global mute state (never interrupt external audio while muted)
-    LaunchedEffect(isMuted) {
+    LaunchedEffect(isMuted, videoVolume) {
         exoPlayer?.let { player ->
-            player.volume = if (isMuted) 0f else 1f
+            player.volume = VideoVolumeHelper.effectivePlayerVolume(isMuted, videoVolume)
             player.setAudioAttributes(HttpClientFactory.mediaAudioAttributes(), !isMuted)
         }
     }
@@ -2864,7 +2865,7 @@ internal fun InlineVideoPlayerWithFullscreen(
             ).apply {
                 setMediaItem(HttpClientFactory.buildVideoMediaItem(url, meta.mime, isLiveStream))
                 prepare()
-                volume = if (initialMuted) 0f else 1f
+                volume = VideoVolumeHelper.effectivePlayerVolume(initialMuted, PipController.globalVolume.value)
                 playWhenReady = false
             }).apply {
                 repeatMode = if (mediaSettings.videoLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -3092,6 +3093,7 @@ internal fun InlineVideoPlayerWithFullscreen(
             isPlaying = isPlaying,
             isBuffering = isBuffering,
             isMuted = isMuted,
+            volume = videoVolume,
             playbackSpeed = playbackSpeed,
             boostEnabled = boostEnabled,
             audioOnly = audioOnly,
@@ -3120,6 +3122,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                 }
             },
             onToggleMute = { PipController.setGlobalMuted(context, !isMuted) },
+            onVolumeChange = { PipController.setGlobalVolume(context, it) },
             onCycleSpeed = {
                 val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
                 playbackSpeed = next
@@ -3261,6 +3264,7 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
     val view = LocalView.current
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
     val isMuted by globalMuted.collectAsState()
+    val videoVolume by PipController.globalVolume.collectAsState()
     var userPaused by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
@@ -3289,9 +3293,9 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(isMuted) {
+    LaunchedEffect(isMuted, videoVolume) {
         exoPlayer?.let { player ->
-            player.volume = if (isMuted) 0f else 1f
+            player.volume = VideoVolumeHelper.effectivePlayerVolume(isMuted, videoVolume)
             player.setAudioAttributes(HttpClientFactory.mediaAudioAttributes(), !isMuted)
         }
     }
@@ -3325,7 +3329,7 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
             ).apply {
                 setMediaItem(HttpClientFactory.buildVideoMediaItem(url))
                 prepare()
-                volume = if (initialMuted) 0f else 1f
+                volume = VideoVolumeHelper.effectivePlayerVolume(initialMuted, PipController.globalVolume.value)
                 playWhenReady = false
             }).apply {
                 repeatMode = if (mediaSettings.videoLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -3479,6 +3483,7 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
             isPlaying = isPlaying,
             isBuffering = isBuffering,
             isMuted = isMuted,
+            volume = videoVolume,
             playbackSpeed = playbackSpeed,
             boostEnabled = boostEnabled,
             audioOnly = false,
@@ -3500,6 +3505,7 @@ private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
                 }
             },
             onToggleMute = { PipController.setGlobalMuted(context, !isMuted) },
+            onVolumeChange = { PipController.setGlobalVolume(context, it) },
             onCycleSpeed = {
                 val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
                 playbackSpeed = next

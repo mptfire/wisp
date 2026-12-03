@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -142,7 +143,7 @@ fun FullScreenVideoPlayer(
             if (startPositionMs > 0L && !isLiveStream) {
                 seekTo(startPositionMs)
             }
-            volume = if (initialMuted) 0f else 1f
+            volume = VideoVolumeHelper.effectivePlayerVolume(initialMuted, PipController.globalVolume.value)
             playWhenReady = true
         }).apply {
             repeatMode = if (loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -150,6 +151,7 @@ fun FullScreenVideoPlayer(
     }
 
     val isMuted by PipController.globalMuted.collectAsState()
+    val volume by PipController.globalVolume.collectAsState()
     val audioBoost = remember(exoPlayer) { VideoAudioBoost() }
     var boostEnabled by remember(exoPlayer) { mutableStateOf(false) }
     var playbackSpeed by remember(exoPlayer) { mutableFloatStateOf(exoPlayer.playbackParameters.speed) }
@@ -183,8 +185,8 @@ fun FullScreenVideoPlayer(
     val dismissed = remember(exoPlayer) { AtomicBoolean(false) }
     val dialogAlive = remember(exoPlayer) { AtomicBoolean(true) }
 
-    LaunchedEffect(exoPlayer, isMuted) {
-        exoPlayer.volume = if (isMuted) 0f else 1f
+    LaunchedEffect(exoPlayer, isMuted, volume) {
+        exoPlayer.volume = VideoVolumeHelper.effectivePlayerVolume(isMuted, volume)
         exoPlayer.setAudioAttributes(HttpClientFactory.mediaAudioAttributes(), !isMuted)
     }
 
@@ -347,26 +349,54 @@ fun FullScreenVideoPlayer(
         val density = LocalDensity.current
         val dismissThresholdPx = with(density) { 120.dp.toPx() }
         var dragOffsetY by remember { mutableFloatStateOf(0f) }
+        var containerWidthPx by remember { mutableFloatStateOf(0f) }
+        var containerHeightPx by remember { mutableFloatStateOf(0f) }
+        var draggingVolume by remember { mutableStateOf(false) }
+        var volumeHudPercent by remember { mutableStateOf<Int?>(null) }
         val backdropAlpha = (1f - (dragOffsetY / (dismissThresholdPx * 2.5f))).coerceIn(0.35f, 1f)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = backdropAlpha))
+                .onSizeChanged {
+                    containerWidthPx = it.width.toFloat()
+                    containerHeightPx = it.height.toFloat()
+                }
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
+                        onDragStart = { startOffset ->
+                            draggingVolume = containerWidthPx > 0f && startOffset.x >= containerWidthPx * 0.65f
+                            if (draggingVolume) {
+                                val effective = if (PipController.globalMuted.value) 0f else PipController.globalVolume.value
+                                volumeHudPercent = (effective * 100).toInt().coerceIn(0, 100)
+                            }
+                        },
                         onVerticalDrag = { change, dragAmount ->
                             change.consume()
-                            dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                            if (draggingVolume) {
+                                val rangePx = (containerHeightPx * 0.6f).coerceAtLeast(200f)
+                                val base = if (PipController.globalMuted.value) 0f else PipController.globalVolume.value
+                                val next = (base - (dragAmount / rangePx)).coerceIn(0f, 1f)
+                                PipController.setGlobalVolume(context, next)
+                                volumeHudPercent = (next * 100).toInt().coerceIn(0, 100)
+                            } else {
+                                dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                            }
                         },
                         onDragEnd = {
-                            if (dragOffsetY >= dismissThresholdPx) {
+                            if (draggingVolume) {
+                                draggingVolume = false
+                                volumeHudPercent = null
+                            } else if (dragOffsetY >= dismissThresholdPx) {
                                 dismissDialog(preferMinimize = onMinimizeToPip != null)
                             } else {
                                 dragOffsetY = 0f
                             }
                         },
                         onDragCancel = {
+                            draggingVolume = false
+                            volumeHudPercent = null
                             dragOffsetY = 0f
                         }
                     )
@@ -401,6 +431,7 @@ fun FullScreenVideoPlayer(
                     isPlaying = isPlaying,
                     isBuffering = isBuffering,
                     isMuted = isMuted,
+                    volume = volume,
                     playbackSpeed = playbackSpeed,
                     boostEnabled = boostEnabled,
                     audioOnly = audioOnly,
@@ -408,6 +439,7 @@ fun FullScreenVideoPlayer(
                     qualityOptions = qualityOptions,
                     selectedQualityHeight = selectedQualityHeight,
                     streamError = streamError,
+                    externalVolumeOverlayPercent = volumeHudPercent,
                     onRetryStream = {
                         userPaused = false
                         retryCount = 0
@@ -428,6 +460,7 @@ fun FullScreenVideoPlayer(
                         }
                     },
                     onToggleMute = { PipController.setGlobalMuted(context, !isMuted) },
+                    onVolumeChange = { PipController.setGlobalVolume(context, it) },
                     onCycleSpeed = {
                         val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
                         playbackSpeed = next

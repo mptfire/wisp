@@ -61,6 +61,10 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
         _error.value = null
     }
 
+    fun setError(message: String?) {
+        _error.value = message
+    }
+
     fun signUp(): Boolean {
         return try {
             val existingCount = keyRepo.getAccountList().size

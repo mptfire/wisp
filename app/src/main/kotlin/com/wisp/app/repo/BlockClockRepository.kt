@@ -2,13 +2,19 @@ package com.wisp.app.repo
 
 import android.content.Context
 import com.wisp.app.relay.HttpClientFactory
+import com.wisp.app.relay.TorManager
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.text.NumberFormat
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Privacy-preserving Bitcoin block-height clock for NIP-01 `["blockheight", "<height>"]` tagging.
@@ -25,6 +31,8 @@ object BlockClockRepository {
 
     private val BLOCK_HEIGHT_REGEX = Regex("^\\d{6,8}$")
     private val fetchMutex = Mutex()
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val refreshInFlight = AtomicBoolean(false)
 
     @Volatile private var prefs: InterfacePreferences? = null
     @Volatile private var cachedHeight: Long? = null
@@ -64,16 +72,51 @@ object BlockClockRepository {
     fun formatBlockHeight(height: Long): String =
         NumberFormat.getIntegerInstance(Locale.US).format(height)
 
+    fun getCachedBlockHeight(): Long? {
+        val current = cachedHeight ?: return null
+        return if (System.currentTimeMillis() - cachedAtMs < STALE_TTL_MS) current else null
+    }
+
+    fun prewarmDeferred(scope: CoroutineScope, delayMs: Long = 3_500L) {
+        scope.launch(Dispatchers.IO) {
+            if (delayMs > 0L) delay(delayMs)
+            if (!isEnabled()) return@launch
+            if (TorPreferences.isEnabled() && TorManager.state.value !is TorManager.State.On) return@launch
+            refreshNowInternal()
+        }
+    }
+
+    private fun triggerBackgroundRefresh() {
+        if (!refreshInFlight.compareAndSet(false, true)) return
+        refreshScope.launch {
+            try {
+                refreshNowInternal()
+            } finally {
+                refreshInFlight.set(false)
+            }
+        }
+    }
+
     suspend fun getBlockHeightForTag(): Long? {
         val now = System.currentTimeMillis()
         val current = cachedHeight
         if (current != null && now - cachedAtMs < FRESH_TTL_MS) {
             return current
         }
+        if (current != null && now - cachedAtMs < STALE_TTL_MS) {
+            if (lastFailureAtMs == 0L || now - lastFailureAtMs >= FAILURE_COOLDOWN_MS) {
+                triggerBackgroundRefresh()
+            }
+            return current
+        }
         if (lastFailureAtMs > 0L && now - lastFailureAtMs < FAILURE_COOLDOWN_MS) {
-            return current?.takeIf { now - cachedAtMs < STALE_TTL_MS }
+            return null
         }
 
+        return refreshNowInternal()
+    }
+
+    private suspend fun refreshNowInternal(): Long? {
         return fetchMutex.withLock {
             val innerNow = System.currentTimeMillis()
             val innerCurrent = cachedHeight
@@ -137,6 +180,12 @@ object BlockClockRepository {
             if (!response.isSuccessful) return@withContext null
             response.body?.string()?.take(32)
         }
+    }
+
+    internal fun seedStaleForTest(height: Long, ageMs: Long) {
+        cachedHeight = height
+        cachedAtMs = System.currentTimeMillis() - ageMs
+        lastFailureAtMs = 0L
     }
 
     internal fun resetForTest(fetcher: (suspend () -> String?)? = null) {

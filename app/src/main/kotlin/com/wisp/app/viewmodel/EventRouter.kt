@@ -102,6 +102,15 @@ class EventRouter(
         return true
     }
 
+    private fun shouldCountRemoteReply(event: NostrEvent): Boolean {
+        if (muteRepo.isBlocked(event.pubkey)) return false
+        if (muteRepo.isEventMuted(event)) return false
+        if (eventRepo.isWotFiltered(event.pubkey, event.kind)) return false
+        if (eventRepo.isStrangerHashtagSpam(event)) return false
+        if (eventRepo.isFeedAuthorSpamFiltered(event, threshold = 0.7f)) return false
+        return true
+    }
+
     fun clearSelfDataTimestamps() {
         selfDataTimestamps.clear()
     }
@@ -157,7 +166,7 @@ class EventRouter(
                         eventRepo.cacheEvent(event)
                         if (!Nip10.isStandaloneQuote(event) && !isStrayKind1OnComment(event)) {
                             val parentId = Nip10.getReplyTarget(event)
-                            if (parentId != null && !eventRepo.isWotFiltered(event.pubkey, event.kind)) {
+                            if (parentId != null && shouldCountRemoteReply(event)) {
                                 eventRepo.addReplyCount(parentId, event.id)
                             }
                         }
@@ -183,7 +192,7 @@ class EventRouter(
                 val parentId = if (!Nip10.isStandaloneQuote(event) && !isStrayKind1OnComment(event)) {
                     Nip10.getReplyTarget(event)
                 } else null
-                if (parentId != null && !eventRepo.isWotFiltered(event.pubkey, event.kind)) {
+                if (parentId != null && shouldCountRemoteReply(event)) {
                     eventRepo.addReplyCount(parentId, event.id)
                 }
                 // Only bypass the p-tag check if this is a DIRECT reply to one of our own
@@ -232,7 +241,7 @@ class EventRouter(
                 eventRepo.cacheEvent(event)
                 if (!isStrayKind1OnComment(event)) {
                     val parentId = Nip10.getReplyTarget(event)
-                    if (parentId != null && !eventRepo.isWotFiltered(event.pubkey, event.kind)) {
+                    if (parentId != null && shouldCountRemoteReply(event)) {
                         eventRepo.addReplyCount(parentId, event.id)
                     }
                 }
@@ -283,7 +292,7 @@ class EventRouter(
                     eventRepo.cacheEvent(event)
                     if (!isStrayKind1OnComment(event)) {
                         val parentId = Nip10.getReplyTarget(event)
-                        if (parentId != null && !eventRepo.isWotFiltered(event.pubkey, event.kind)) {
+                        if (parentId != null && shouldCountRemoteReply(event)) {
                             eventRepo.addReplyCount(parentId, event.id)
                         }
                     }

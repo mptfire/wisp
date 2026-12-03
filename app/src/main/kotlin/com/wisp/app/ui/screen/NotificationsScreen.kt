@@ -1411,10 +1411,16 @@ private fun ReplyExpansion(
         // User's inline replies — rendered instantly from content, no event lookup needed
         val userProfile = com.wisp.app.ui.component.rememberProfile(eventRepo, userPubkey)
             ?: remember(userPubkey) { userPubkey?.let { resolveProfile(it) } }
+        val sentBlockHeight = remember(inlineReplies.size) {
+            if (com.wisp.app.repo.BlockClockRepository.isEnabled()) {
+                com.wisp.app.repo.BlockClockRepository.getCachedBlockHeight()
+            } else null
+        }
         inlineReplies.forEach { content ->
             SentNoteCard(
                 content = content,
                 profile = userProfile,
+                blockHeight = sentBlockHeight,
                 eventRepo = postCardParams?.eventRepo,
                 onProfileClick = onProfileClick,
                 onNoteClick = postCardParams?.onNoteClick ?: {},
@@ -1759,6 +1765,7 @@ private fun InlineSentReply(
 private fun SentNoteCard(
     content: String,
     profile: ProfileData?,
+    blockHeight: Long? = null,
     eventRepo: EventRepository? = null,
     onProfileClick: (String) -> Unit = {},
     onNoteClick: (String) -> Unit = {},
@@ -1784,7 +1791,11 @@ private fun SentNoteCard(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "now",
+                text = if (blockHeight != null) {
+                    "now \u00B7 ${com.wisp.app.repo.BlockClockRepository.formatBlockHeight(blockHeight)}"
+                } else {
+                    "now"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

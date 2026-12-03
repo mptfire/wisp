@@ -109,6 +109,7 @@ class Nip46Signer(
             for (relay in snapshot) {
                 if (!relay.isConnected || pausedMs >= 3_000L) {
                     safeLogD("Refreshing bunker relay on resume: ${relay.config.url} connected=${relay.isConnected} pausedMs=$pausedMs")
+                    relay.resetBackoff()
                     relay.disconnect()
                     relay.connect()
                 }
@@ -229,8 +230,15 @@ class Nip46Signer(
         val effectiveTimeout = if (TorPreferences.isEnabled()) maxOf(timeoutMs, 25_000L) else timeoutMs
         ensureConnected()
         if (relays.any { it.isConnected }) return true
+        val snapshot = synchronized(this) { relays.toList() }
+        for (relay in snapshot) {
+            if (!relay.isConnected) {
+                relay.resetBackoff()
+                relay.connect()
+            }
+        }
         val connected = CompletableDeferred<Boolean>()
-        val jobs = relays.map { relay ->
+        val jobs = snapshot.map { relay ->
             scope.launch {
                 if (relay.awaitConnected(effectiveTimeout)) {
                     connected.complete(true)
@@ -250,6 +258,13 @@ class Nip46Signer(
     internal fun pendingCountForTest(): Int = pending.size
 
     internal fun inFlightCountForTest(): Int = inFlightPayloads.size
+
+    internal fun setRelayCooldownForTest(cooldownUntilMs: Long) {
+        synchronized(this) { relays.forEach { it.cooldownUntil = cooldownUntilMs } }
+    }
+
+    internal fun relayCooldownsForTest(): List<Long> =
+        synchronized(this) { relays.map { it.cooldownUntil } }
 
     private suspend fun sendRpc(
         method: String,
@@ -301,6 +316,7 @@ class Nip46Signer(
                         )
                         val snapshot = synchronized(this@Nip46Signer) { relays.toList() }
                         for (relay in snapshot) {
+                            relay.resetBackoff()
                             relay.disconnect()
                             relay.connect()
                         }

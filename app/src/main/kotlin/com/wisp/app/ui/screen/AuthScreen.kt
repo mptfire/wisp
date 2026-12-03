@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +98,7 @@ fun AuthScreen(
     val availableSigners = remember { RemoteSignerBridge.listAvailableSigners(context) }
     val signerAvailable = availableSigners.isNotEmpty()
     var showSignerPicker by remember { mutableStateOf(false) }
-    var pendingSelectedSignerPackage by remember { mutableStateOf<String?>(null) }
+    var pendingSelectedSignerPackage by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingNip46App by remember { mutableStateOf<InstalledSignerApp?>(null) }
 
     var signerLoginComplete by remember { mutableStateOf(false) }
@@ -113,25 +114,39 @@ fun AuthScreen(
     ) { activityResult ->
         val selectedPkg = pendingSelectedSignerPackage
         pendingSelectedSignerPackage = null
-        if (activityResult.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-        val data = activityResult.data ?: return@rememberLauncherForActivityResult
-        val rawResult = data.getStringExtra("result")?.trim() ?: return@rememberLauncherForActivityResult
+        val data = activityResult.data
+        if (activityResult.resultCode != Activity.RESULT_OK) {
+            val signerErr = data?.getStringExtra("error")?.trim()?.takeIf { it.isNotEmpty() }
+            if (signerErr != null) {
+                viewModel.setError(signerErr)
+            }
+            return@rememberLauncherForActivityResult
+        }
+        val rawResult = RemoteSignerBridge.extractLoginResult(data) ?: run {
+            viewModel.setError("Signer returned no public key")
+            return@rememberLauncherForActivityResult
+        }
         val pkg = RemoteSignerBridge.resolveSignedPackage(
-            returnedPackage = data.getStringExtra("package"),
+            returnedPackage = data?.getStringExtra("package"),
             selectedPackage = selectedPkg,
             context = context
         )
         val pubkeyHex = if (rawResult.startsWith("npub1")) {
-            try { Nip19.npubDecode(rawResult).toHex() } catch (_: Exception) { return@rememberLauncherForActivityResult }
+            try { Nip19.npubDecode(rawResult).toHex() } catch (_: Exception) {
+                viewModel.setError("Signer returned invalid public key format")
+                return@rememberLauncherForActivityResult
+            }
         } else if (rawResult.length == 64 && rawResult.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
             rawResult.lowercase()
         } else {
+            viewModel.setError("Signer returned invalid public key format")
             return@rememberLauncherForActivityResult
         }
-        val signedEventJson = data.getStringExtra("event")?.trim()
+        val signedEventJson = data?.getStringExtra("event")?.trim()
         if (!signedEventJson.isNullOrEmpty()) {
             val ev = runCatching { com.wisp.app.nostr.NostrEvent.fromJson(signedEventJson) }.getOrNull()
             if (ev == null || !ev.pubkey.equals(pubkeyHex, ignoreCase = true) || !ev.verifySignature()) {
+                viewModel.setError("Signer returned invalid event signature")
                 return@rememberLauncherForActivityResult
             }
         }

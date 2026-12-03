@@ -1,5 +1,6 @@
 package com.wisp.app.ui.screen
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -235,6 +237,9 @@ fun UserProfileScreen(
     val relayList by viewModel.relayList.collectAsState()
     val relayHints by viewModel.relayHints.collectAsState()
     val followedBy by viewModel.followedBy.collectAsState()
+    val hasWotGraph by viewModel.hasWotGraph.collectAsState()
+    val isInNetwork by viewModel.isInNetwork.collectAsState()
+    val wotVouchCount by viewModel.wotVouchCount.collectAsState()
     val followProfileVersion by viewModel.followProfileVersion.collectAsState()
     val myFollowList by contactRepo.followList.collectAsState()
 
@@ -678,6 +683,9 @@ fun UserProfileScreen(
                     followingCount = followList.size,
                     followerCount = followers.size.takeIf { followers.isNotEmpty() },
                     followedBy = followedBy,
+                    hasWotGraph = hasWotGraph,
+                    isInNetwork = isInNetwork,
+                    wotVouchCount = wotVouchCount,
                     followsYou = !isOwnProfile && userPubkey != null && followList.any { it.pubkey == userPubkey },
                     isBlocked = isBlocked,
                     onMuteUser = onMuteUser,
@@ -1431,6 +1439,9 @@ private fun ProfileHeader(
     followingCount: Int = 0,
     followerCount: Int? = null,
     followedBy: List<String> = emptyList(),
+    hasWotGraph: Boolean = false,
+    isInNetwork: Boolean = false,
+    wotVouchCount: Int = 0,
     followsYou: Boolean = false,
     isBlocked: Boolean = false,
     onMuteUser: (() -> Unit)? = null,
@@ -1539,19 +1550,31 @@ private fun ProfileHeader(
                             }
                         }
                     }
-                    // Follow circle button
+                    // Explicit Follow / Unfollow pill button
                     Surface(
                         onClick = onToggleFollow,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(19.dp),
                         color = if (isFollowing) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(40.dp)
+                        border = if (isFollowing) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                        modifier = Modifier.height(38.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isFollowing) Icons.Default.PersonRemove else Icons.Default.PersonAdd,
-                            contentDescription = if (isFollowing) "Unfollow" else "Follow",
-                            tint = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(9.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isFollowing) Icons.Default.PersonRemove else Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                tint = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isFollowing) "Unfollow" else "Follow",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
                     }
                     // Mute circle button
                     if (onMuteUser != null || onUnmuteUser != null) {
@@ -1594,6 +1617,43 @@ private fun ProfileHeader(
                         )
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
+            }
+        }
+
+        if (!isOwnProfile && (isFollowing || isInNetwork || hasWotGraph)) {
+            Spacer(Modifier.height(4.dp))
+            val trusted = isFollowing || isInNetwork
+            val badgeBg = if (trusted) Color(0xFF163024) else Color(0xFF2B2418)
+            val badgeFg = if (trusted) Color(0xFF6EE7B7) else Color(0xFFFBBF24)
+            val vouchSuffix = if (wotVouchCount > 0) {
+                " \u00B7 $wotVouchCount ${if (wotVouchCount == 1) "vouch" else "vouches"}"
+            } else ""
+            val badgeLabel = if (trusted) {
+                "In your network$vouchSuffix"
+            } else {
+                "Outside your network"
+            }
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = badgeBg
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = badgeFg,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeFg
+                    )
+                }
             }
         }
 

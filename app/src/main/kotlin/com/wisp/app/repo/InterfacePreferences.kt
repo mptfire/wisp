@@ -70,6 +70,10 @@ class InterfacePreferences(context: Context) {
     fun isVideoMutedByDefault(): Boolean = prefs.getBoolean("video_muted", true)
     fun setVideoMutedByDefault(muted: Boolean) = prefs.edit().putBoolean("video_muted", muted).apply()
 
+    fun getVideoVolume(): Float = prefs.getFloat("video_volume", 1.0f).coerceIn(0f, 1f)
+    fun setVideoVolume(volume: Float) =
+        prefs.edit().putFloat("video_volume", volume.coerceIn(0f, 1f)).apply()
+
     fun isMobileDataSaving(): Boolean = prefs.getBoolean("mobile_data_saving", false)
     fun setMobileDataSaving(enabled: Boolean) = prefs.edit().putBoolean("mobile_data_saving", enabled).apply()
 
@@ -181,6 +185,7 @@ class InterfacePreferences(context: Context) {
             .remove("auto_translate")
             .remove("media_layout_style")
             .remove("video_muted")
+            .remove("video_volume")
             .remove("mobile_data_saving")
             .remove("blockheight_tag_enabled")
             .remove(KEY_NOTIFICATION_FEED_STYLE)
