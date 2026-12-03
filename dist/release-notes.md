@@ -1,3 +1,23 @@
+## Fire Wisp 1.3.9 (versionCode 100)
+
+- **Amber (NIP-55) & Bunker (NIP-46) Signer Fixes**:
+  - Fixed Amber sign-in return failures by removing conflicting task launch flags (`FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_CLEAR_TOP`), accepting `signature` fallback extras, and tolerating non-event metadata in the optional `event` extra during `get_public_key` while keeping strict event verification for parseable events and all `sign_event` calls.
+  - Fixed recurring `"Could not reach bunker relays"` posting failures by resetting relay backoff/cooldown and reconnecting disconnected bunker relays on `awaitAnyConnected`, app resume, and watchdog ticks.
+- **Faster NIP-13 Proof-of-Work Mining**:
+  - Parallelized NIP-13 mining across 2–4 worker coroutines using pre-serialized canonical UTF-8 prefix/suffix buffers and raw 32-byte SHA-256 leading-zero bit counting, cutting per-nonce allocation overhead and mining time.
+- **Video Player Volume Overhaul**:
+  - Moved Mute/Unmute and the mini equaliser to the top-left of the video overlay, added an always-visible full-width ember volume slider directly below the top controls bar, added right-edge vertical volume swipe in fullscreen, relabeled the audio boost pill to `Boost`/`Boost 2x`, and persisted `video_volume` across playback sessions.
+- **Live Streams Directory & Preview Bar**:
+  - Added a dedicated **Live Streams** item under `Feeds` in the side drawer with a live count badge and full directory screen (`LiveStreamsScreen`).
+  - Updated the top `LIVE` preview bar (`LiveNowRow`) to show all active live streams ranked by Following, Web of Trust, active chatters, and recency instead of hiding streams without recent chat messages.
+- **Profile Web of Trust, Instant Timechain & Cleaner Navigation**:
+  - Added an Amethyst-style WoT badge (`In your network · N vouches` / `Outside your network`) and explicit `Follow`/`Unfollow` pill button on user profiles.
+  - Prewarmed Bitcoin block height in the background with stale-while-revalidate 0ms lookup, displayed block heights on `SentNoteCard`, and extended block-height stamping to kinds `20`, `21`, `22`, `1068`, and `6969`.
+  - Removed the `"hidden replies from likely spam accounts"` thread banner and excluded spam/muted/blocked remote replies from reply counts.
+  - Updated the Home bottom-bar button so the first press from another tab returns to your last viewed Home thread and the second press pops to the top of Feeds and resets new posts.
+
+---
+
 ## Fire Wisp 1.3.8 (versionCode 99)
 
 - **Bitcoin Block-Height Timestamping**:

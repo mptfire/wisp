@@ -435,14 +435,6 @@ class FeedViewModel @JvmOverloads constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val liveNowStreams: StateFlow<List<com.wisp.app.repo.LiveStream>> = liveStreamRepo.liveStreams
-        .map { streams ->
-            streams.values
-                .filter { it.chatters.isNotEmpty() }
-                .sortedByDescending { it.chatters.size }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val allLiveStreams: StateFlow<List<com.wisp.app.repo.LiveStream>> = liveStreamRepo.liveStreams
         .map { streams ->
             streams.values
@@ -460,6 +452,8 @@ class FeedViewModel @JvmOverloads constructor(
                 )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val liveNowStreams: StateFlow<List<com.wisp.app.repo.LiveStream>> = allLiveStreams
 
     fun refreshLiveStreams() {
         relayPool.registerDedupBypass("live-chat-")
