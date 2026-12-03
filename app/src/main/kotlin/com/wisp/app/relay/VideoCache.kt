@@ -88,31 +88,55 @@ object VideoCache {
     }
 
     /**
-     * Releases the active cache instance and deletes both cached media bytes and
-     * Media3's SQLite cache index from disk (used on logout and account switch).
+     * Releases the active cache instance and schedules deletion of cached media bytes
+     * and Media3's SQLite cache index from disk (used on logout and account switch).
+     * Atomically renames the cache directory before deleting on a daemon IO thread so
+     * callers are never blocked on deleting up to 180 MB of cached segments.
      */
     fun clear(context: Context) {
+        val appContext = context.applicationContext
+        val dirToDelete: File?
         synchronized(this) {
             val active = cacheInstance
             cacheInstance = null
             initFailed = false
             runCatching { active?.release() }
 
-            val appContext = context.applicationContext
             val dir = File(appContext.cacheDir, "video_cache")
-            runCatching {
-                val dbProvider = StandaloneDatabaseProvider(appContext)
-                try {
-                    SimpleCache.delete(dir, dbProvider)
-                } finally {
-                    dbProvider.close()
+            val trashDir = File(appContext.cacheDir, "video_cache_deleting_${System.nanoTime()}")
+            dirToDelete = if (dir.exists() && dir.renameTo(trashDir)) {
+                trashDir
+            } else {
+                if (dir.exists()) {
+                    runCatching {
+                        val dbProvider = StandaloneDatabaseProvider(appContext)
+                        try {
+                            SimpleCache.delete(dir, dbProvider)
+                        } finally {
+                            dbProvider.close()
+                        }
+                    }
+                    runCatching { dir.deleteRecursively() }
                 }
+                null
             }
-            runCatching { dir.deleteRecursively() }
             runCatching {
                 appContext.databaseList()
                     ?.filter { it.startsWith("exoplayer_internal") }
                     ?.forEach { dbName -> appContext.deleteDatabase(dbName) }
+            }
+        }
+
+        val staleTrash = appContext.cacheDir.listFiles { f ->
+            f.isDirectory && f.name.startsWith("video_cache_deleting_")
+        }?.toList().orEmpty()
+        val targets = (listOfNotNull(dirToDelete) + staleTrash).distinct()
+        if (targets.isNotEmpty()) {
+            Thread({
+                targets.forEach { target -> runCatching { target.deleteRecursively() } }
+            }, "video-cache-wipe").apply {
+                isDaemon = true
+                start()
             }
         }
     }

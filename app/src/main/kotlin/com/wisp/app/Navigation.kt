@@ -5,13 +5,24 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.wisp.app.ui.screen.BroadcastStatusBar
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
@@ -255,6 +266,7 @@ fun WispNavHost(
     val signingMode by authViewModel.signingModeFlow.collectAsState()
     val npub by authViewModel.npub.collectAsState()
     val accountSwitching by feedViewModel.accountSwitching.collectAsState()
+    var logoutInProgress by remember { mutableStateOf(false) }
     val activeSigner = remember(signingMode, npub) {
         when (signingMode) {
             SigningMode.REMOTE -> {
@@ -327,7 +339,9 @@ fun WispNavHost(
     val onSwitchAccount: (String) -> Unit = { pubkeyHex ->
         val started = feedViewModel.beginAccountSwitch(
             beforeKeySwap = {
-                com.wisp.app.relay.VideoCache.clear(context)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.wisp.app.relay.VideoCache.clear(context)
+                }
                 groupListViewModel.reset()
                 walletViewModel.suspendForAccountSwitch()
             },
@@ -1084,18 +1098,24 @@ fun WispNavHost(
                 onWalletRefresh = { walletViewModel.refreshState() },
                 onLogout = {
                     var hasRemaining = false
-                    feedViewModel.beginAccountSwitch(
+                    logoutInProgress = true
+                    val started = feedViewModel.beginAccountSwitch(
                         beforeKeySwap = {
-                            com.wisp.app.relay.VideoCache.clear(context)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.wisp.app.relay.VideoCache.clear(context)
+                            }
                             groupListViewModel.reset()
                             walletViewModel.suspendForAccountSwitch()
-                            walletViewModel.nwcRepo.clearConnection()
-                            walletViewModel.sparkRepo.clearMnemonic()
-                            walletViewModel.walletModeRepo.setMode(com.wisp.app.repo.WalletMode.NONE)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                walletViewModel.nwcRepo.clearConnection()
+                                walletViewModel.sparkRepo.clearMnemonic()
+                                walletViewModel.walletModeRepo.setMode(com.wisp.app.repo.WalletMode.NONE)
+                            }
                         },
                         swapKey = { hasRemaining = authViewModel.logOut() },
                         clearPersisted = true
                     ) {
+                    logoutInProgress = false
                     groupListInitKey++
                     activeTab = BottomTab.HOME
                     savedHomeThreadRoute = null
@@ -1118,6 +1138,7 @@ fun WispNavHost(
                         }
                     }
                     }
+                    if (!started) logoutInProgress = false
                 },
                 onMediaServers = {
                     navController.navigate(Routes.BLOSSOM_SERVERS)
@@ -3936,6 +3957,31 @@ fun WispNavHost(
                 }
             }
         )
+    }
+    if (accountSwitching && currentRoute != Routes.LOADING) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.65f))
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() }
+                ) {},
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = if (logoutInProgress) "Logging out..." else "Switching account...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White
+                )
+            }
+        }
     }
     NsecPasteWarningOverlay()
     } // CompositionLocalProvider

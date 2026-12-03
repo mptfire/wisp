@@ -1080,8 +1080,12 @@ class WalletViewModel(
         accountSuspended = true
         navigateHome()
         accountScope.stop()
-        nwcRepo.disconnectAndJoin()
-        sparkRepo.disconnectAndJoin()
+        withTimeoutOrNull(2_000L) {
+            coroutineScope {
+                launch { nwcRepo.disconnectAndJoin() }
+                launch { sparkRepo.disconnectAndJoin() }
+            }
+        }
 
         _walletMode.value = WalletMode.NONE
         _walletState.value = WalletState.NotConnected

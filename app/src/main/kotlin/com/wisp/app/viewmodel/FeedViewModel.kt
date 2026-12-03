@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -548,15 +549,19 @@ class FeedViewModel @JvmOverloads constructor(
 
     /** Blocks until every queued batch write is durable; failures are logged, not fatal. */
     private suspend fun flushPersistedWrites() {
-        for ((name, block) in listOf<Pair<String, suspend () -> Unit>>(
-            "events" to { eventPersistence?.flush() },
-            "profiles" to { profileRepo.flush() },
-            "relay lists" to { relayListRepo.flush() }
-        )) {
-            try {
-                block()
-            } catch (e: Exception) {
-                Log.w("FeedVM", "Persisted write flush failed for $name during account switch", e)
+        coroutineScope {
+            for ((name, block) in listOf<Pair<String, suspend () -> Unit>>(
+                "events" to { eventPersistence?.flush() },
+                "profiles" to { profileRepo.flush() },
+                "relay lists" to { relayListRepo.flush() }
+            )) {
+                launch {
+                    try {
+                        block()
+                    } catch (e: Exception) {
+                        Log.w("FeedVM", "Persisted write flush failed for $name during account switch", e)
+                    }
+                }
             }
         }
     }
@@ -570,7 +575,7 @@ class FeedViewModel @JvmOverloads constructor(
             getApplication<Application>().getSharedPreferences("relay_auth_prefs_$pk", Context.MODE_PRIVATE)
         )
         accountScope.start()
-        if (resumePublications) startPublications()
+        if (resumePublications && pk != null) startPublications()
     }
 
     private var pendingSwitchJob: kotlinx.coroutines.Job? = null
@@ -589,9 +594,11 @@ class FeedViewModel @JvmOverloads constructor(
         clearSigner()
         pendingSwitchJob = viewModelScope.launch {
             // Join every old producer before changing the key or any repository owner.
-            lifecycleManager.stopAndJoin()
+            coroutineScope {
+                launch { lifecycleManager.stopAndJoin() }
+                launch { accountScope.stop() }
+            }
             stopPublications()
-            accountScope.stop()
             // Drain batched writes under the OLD owner before any repo is cleared or rekeyed.
             kotlinx.coroutines.withContext(Dispatchers.IO) { flushPersistedWrites() }
             beforeKeySwap()

@@ -10,6 +10,8 @@
   - Fixed blank `@` candidate filtering past uncached follow-list profiles, prioritized streamer/host and active chatters in autocomplete results, overlaid the mention dropdown above the composer inside the chat pane, and rendered `nostr:` mention tokens as styled `@name` pills in the composer and reply previews.
 - **Block-Height Stamping for Sent Zaps**:
   - Tagged outgoing NIP-57 kind-9734 zap requests with `blockheight` when enabled, extracted block heights from embedded requests on kind-9735 receipts across Feed/Profile zaps, Notifications, DM zaps, Live Chat zap announcements, and the Zap Receipt Inspector, and added unit tests covering NIP-53 freshness/tombstones, zap block-height extraction, and mention candidate ranking.
+- **Fast Non-Blocking Logout & Progress Feedback**:
+  - Moved `VideoCache` cleanup off the main thread using atomic directory rename plus daemon background wipe, parallelized relay/session teardown and persisted write flushes, bounded Spark/NWC disconnect wait to 2 seconds during account teardown, skipped starting publications on full logout, and added a translucent logout/account-switch progress overlay.
 
 ---
 
