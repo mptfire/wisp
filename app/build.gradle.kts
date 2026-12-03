@@ -163,6 +163,11 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.maxHeapSize = "2g"
+            it.testLogging {
+                events("started", "passed", "failed", "skipped")
+                showExceptions = true
+                showStackTraces = true
+            }
             it.jvmArgs(
                 "--add-opens=java.base/java.lang=ALL-UNNAMED",
                 "--add-opens=java.base/java.util=ALL-UNNAMED",

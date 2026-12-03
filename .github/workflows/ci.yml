@@ -23,6 +23,7 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
       - name: Run JVM unit tests
+        timeout-minutes: 8
         run: ./gradlew testDebugUnitTest --no-daemon
       - name: Upload test reports
         if: always()

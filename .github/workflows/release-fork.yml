@@ -70,6 +70,7 @@ jobs:
           done
 
       - name: Unit test gate
+        timeout-minutes: 8
         env:
           BREEZ_API_KEY: ${{ secrets.BREEZ_API_KEY }}
         run: ./gradlew --no-daemon testDebugUnitTest
