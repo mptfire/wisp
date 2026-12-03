@@ -164,7 +164,7 @@ android {
         unitTests.all {
             it.maxHeapSize = "2g"
             it.testLogging {
-                events("started", "passed", "failed", "skipped")
+                events("failed", "skipped")
                 showExceptions = true
                 showStackTraces = true
             }

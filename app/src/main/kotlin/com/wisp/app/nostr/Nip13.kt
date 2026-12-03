@@ -3,6 +3,7 @@ package com.wisp.app.nostr
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -162,7 +163,7 @@ object Nip13 {
         val prefixBytes = buildCanonicalPrefixBytes(pubkeyHex, createdAt, kind, tags)
         val suffixBytes = buildCanonicalSuffixBytes(targetDifficulty, content)
         val workers = if (targetDifficulty >= 10) {
-            Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4)
         } else {
             1
         }
@@ -181,6 +182,9 @@ object Nip13 {
             while (!found.get()) {
                 if ((localCount and 1023L) == 0L) {
                     coroutineContext.ensureActive()
+                    if (localCount > 0L && (localCount and 4095L) == 0L) {
+                        yield()
+                    }
                     if (localCount > 0L && onProgress != null) {
                         val next = totalAttempts.addAndGet(1024L)
                         val prev = next - 1024L
