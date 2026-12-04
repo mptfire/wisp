@@ -151,7 +151,7 @@ data class MediaSettings(
     val videoLoop: Boolean = true,
     val mediaLayoutStyle: com.wisp.app.repo.InterfacePreferences.MediaLayoutStyle =
         com.wisp.app.repo.InterfacePreferences.MediaLayoutStyle.GALLERY,
-    val linkPreviewsEnabled: Boolean = false,
+    val linkPreviewsEnabled: Boolean = true,
     val dmLinkPreviewsEnabled: Boolean = false,
     val allowVideoDiskCache: Boolean = true
 )
@@ -636,9 +636,7 @@ private fun LightningInvoiceCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                painter = painterResource(
-                    if (com.wisp.app.ui.util.isFiatMode()) com.wisp.app.R.drawable.ic_coin_stack else com.wisp.app.R.drawable.ic_bolt
-                ),
+                painter = painterResource(com.wisp.app.R.drawable.ic_bolt),
                 contentDescription = null,
                 tint = primary,
                 modifier = Modifier.size(20.dp)
@@ -3559,11 +3557,12 @@ internal fun rememberMediaPlaceholderPainter(
 
 // --- Link Preview (OG tags) ---
 
-private data class OgData(
+internal data class OgData(
     val title: String?,
     val description: String?,
     val image: String?,
-    val siteName: String?
+    val siteName: String?,
+    val isSpotify: Boolean = false
 )
 
 private val ogCache = LruCache<String, OgData>(200)
@@ -3584,6 +3583,51 @@ private val youtubeRegex = Regex(
     """(?:https?://)?(?:www\.)?(?:youtube\.com/(?:watch\?.*v=|shorts/|embed/|live/)|youtu\.be/)([a-zA-Z0-9_-]{11})""",
     RegexOption.IGNORE_CASE
 )
+
+private val spotifyRegex = Regex(
+    """^https://open\.spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist|episode|show)/([a-zA-Z0-9]+)(?:[/?#].*)?$""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun buildSpotifyOembedUrl(url: String): String? {
+    val safeTarget = SafeHttp.validatePreviewUrl(url) ?: return null
+    if (!spotifyRegex.matches(safeTarget)) return null
+    val encoded = URLEncoder.encode(safeTarget, "UTF-8")
+    return "https://open.spotify.com/oembed?url=$encoded"
+}
+
+internal suspend fun fetchSpotifyOembed(
+    url: String,
+    client: okhttp3.OkHttpClient = httpClient
+): OgData? = withContext(Dispatchers.IO) {
+    val oembedUrl = buildSpotifyOembedUrl(url) ?: return@withContext null
+    try {
+        val response = SafeHttp.executeGuardedPreviewGet(client, oembedUrl) ?: return@withContext null
+        response.use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            val ct = resp.header("Content-Type") ?: ""
+            if (!ct.contains("json", ignoreCase = true)) return@withContext null
+            val body = SafeHttp.readUtf8Capped(resp.body, 65_536) ?: return@withContext null
+            val json = JSONObject(body)
+            val rawThumb = json.optString("thumbnail_url").ifEmpty { null }
+            val safeThumb = rawThumb?.let { SafeHttp.validatePreviewUrl(it) }
+            val title = json.optString("title").ifEmpty { null } ?: return@withContext null
+            val desc = json.optString("author_name").ifEmpty { null }
+                ?: json.optString("provider_name").ifEmpty { null }
+            OgData(
+                title = title,
+                description = desc,
+                image = safeThumb,
+                siteName = "Spotify",
+                isSpotify = true
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+}
 
 private suspend fun fetchYoutubeOembed(url: String): OgData? = withContext(Dispatchers.IO) {
     val safeTarget = SafeHttp.validatePreviewUrl(url) ?: return@withContext null
@@ -3624,6 +3668,10 @@ private suspend fun fetchOgData(url: String): OgData? = withContext(Dispatchers.
     if (youtubeRegex.containsMatchIn(safeUrl)) {
         val yt = fetchYoutubeOembed(safeUrl)
         if (yt != null) { ogCache.put(safeUrl, yt); return@withContext yt }
+    }
+    if (spotifyRegex.matches(safeUrl)) {
+        val sp = fetchSpotifyOembed(safeUrl)
+        if (sp != null) { ogCache.put(safeUrl, sp); return@withContext sp }
     }
     try {
         val response = SafeHttp.executeGuardedPreviewGet(
@@ -3760,7 +3808,63 @@ private fun LinkPreview(url: String) {
     }
 
     val data = ogData
-    if (data != null) {
+    if (data != null && data.isSpotify) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clickable { uriHandler.openUri(url) }
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(10.dp)
+            ) {
+                data.image?.let { imageUrl ->
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = (data.siteName ?: "SPOTIFY").uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF1DB954),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    data.title?.let { title ->
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    data.description?.let { desc ->
+                        Text(
+                            text = desc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    } else if (data != null) {
         Surface(
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

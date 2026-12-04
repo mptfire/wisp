@@ -452,9 +452,9 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
         signer ?: return
         val repo = liveStreamRepo ?: return
         val emojiUrl = if (emoji.startsWith(":") && emoji.endsWith(":")) {
-            resolvedEmojis[emoji.removeSurrounding(":")]
+            resolvedEmojis[emoji.removeSurrounding(":")]?.takeIf { it.startsWith("https://", ignoreCase = true) }
         } else null
-        repo.addReaction(aTagValue, messageId, signer.pubkeyHex, emoji)
+        repo.addReaction(aTagValue, messageId, signer.pubkeyHex, emoji, emojiUrl)
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val tags = mutableListOf(

@@ -1,3 +1,26 @@
+## Fire Wisp 1.3.11 (versionCode 102)
+
+- **Startup Performance & Instant Logout**:
+  - Bypassed `LoadingScreen` on warm starts (`startDestination = Routes.FEED` with `(deepLinkUri, currentRoute)` and `(pendingShare, currentRoute)` handling), removed hardcoded `1500ms`/`300ms` loading delays, and added a 3s post-EOSE empty-feed grace timer + reactive `profileVersion` avatar updates + clean `computeFeedSinceTimestamp` cache-empty guard on logout/re-login.
+  - Added two-stage ObjectBox feed seeding (~100 newest notes immediately, ~1,900 backfill in background), `@Volatile` process-wide `EncryptedSharedPreferences` singleton caching in `KeyRepository`, lazy scoping of 5 non-home ViewModels out of root `WispNavHost`, and deferred `TorManager`/`ZapSender` boot initialization.
+  - Added `beginInstantLogout` + serialized `awaitAccountSwitch()` so logout transitions immediately without blocking the main thread.
+- **Login & Splash Overhaul**:
+  - Replaced the pre-login Primal 300-avatar collage and 5-screen onboarding tutorial with a static matte dark gradient, a centered top e-ink Bitcoin Block Clock, and direct 1-tap **Amber / Amethyst** external signer buttons with real launcher icons (plus `"Other signer apps"` picker when additional signers are installed).
+- **Home Top Bar, Side Drawer & Block Clock**:
+  - Refactored the Home top bar into a single 48dp row splitting a dedicated **`Home`** pill (with Home icon) from the **`Follows ▾`** feed dropdown plus a 1-tap **Data Saver** toggle, added **Home** (`For You`) + **Feeds** (`Follows`) and **`NWC`** wallet CTA to the drawer, and added a right-aligned 7-tile matte e-ink Bitcoin Block Clock in **Notifications** and above the **Compose** text box.
+- **Profile `Feed` Tab & Repost Separation**:
+  - Kept the profile **`Notes`** tab strictly for authored root posts (deduplicating pinned notes) and added a **`Feed`** tab right after `Notes` combining notes, replies, reposts (ordered by repost time), and lazy-loaded `kind: 7` reactions.
+- **Web of Trust & Privacy**:
+  - Split **Notifications/Replies WoT filtering** from the main Feed WoT toggle with automatic upgrade migration, replaced pre-query `SocialGraphDb.clearAll()` with transactional `replaceAllAtomically` + account-switch pubkey guards, and added Wi-Fi/unmetered + non-Data-Saver 24–72h background WoT auto-refresh and manual Refresh controls.
+  - Stripped `client` and `blockheight` tags on anonymous/private zaps, added optional NIP-XX 64-hex `<blockhash>` not-before stamping on public non-zap events, and enforced strict `isEnabled()` / Tor fail-closed checks on `BlockClockRepository.refreshIfStale()`.
+- **Link Previews, Quick Translate & Live Streams**:
+  - Enabled public feed link previews by default (keeping DMs OFF by default), added `SafeHttp`-hardened Spotify oEmbed preview cards (`https://open.spotify.com` strict origin match), and added an inline **`Translate` / `Show Original`** action above `ActionBar` when offline language packs are installed locally.
+  - Replaced the horizontal live stream volume bar with a left-edge vertical ember slider featuring a 50% enlarged mute icon, removed the duplicate bottom Play/Pause button, offset `LIVE` / `Go Live` cleanly to the right of the volume bar, cached live chat `@` relay search profiles in `ProfileRepository`, prevented focus-stealing popups, and rendered custom `:shortcode:` NIP-30 chat emotes and reactions.
+- **Debloat (~10 MB Smaller APK)**:
+  - Removed embedded Spark Wallet (`breez-sdk-spark`), CoinGecko/Fiat mode pricing, balance-visibility/sats toggles, Drafts/Scheduled posts (`Nip37`), `FeedContentFilter`, `SocialGraphScreen`, Relay Health, Console, Custom HSV Theme picker/presets, and Zap Icon toggles—keeping pure NWC + Lightning ⚡ + sats display + 5-tap Diagnostics.
+
+---
+
 ## Fire Wisp 1.3.10 (versionCode 101)
 
 - **Live Stream & Video Player Controls Layout**:

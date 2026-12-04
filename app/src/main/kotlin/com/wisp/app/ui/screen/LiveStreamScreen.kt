@@ -78,6 +78,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import com.wisp.app.ui.component.EmojiShortcodePopup
+import com.wisp.app.ui.component.detectEmojiAutocomplete
+import com.wisp.app.ui.component.insertEmojiShortcode
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
@@ -150,6 +155,7 @@ fun LiveStreamScreen(
         if (tfv.text != messageText) tfv = TextFieldValue(messageText, TextRange(messageText.length))
     }
     val mentionAutocomplete = remember(tfv) { detectLiveMentionAutocomplete(tfv) }
+    val emojiAutocomplete = remember(tfv) { detectEmojiAutocomplete(tfv) }
     LaunchedEffect(mentionAutocomplete) {
         if (mentionAutocomplete != null) viewModel.searchMention(mentionAutocomplete.query)
         else viewModel.clearMentionState()
@@ -297,44 +303,65 @@ fun LiveStreamScreen(
                 }
             }
             if (mentionCandidates.isNotEmpty() && mentionAutocomplete != null) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    tonalElevation = 4.dp,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .heightIn(max = 200.dp)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                Popup(
+                    alignment = Alignment.BottomStart,
+                    onDismissRequest = { viewModel.clearMentionState() },
+                    properties = PopupProperties(focusable = false)
                 ) {
-                    LazyColumn {
-                        items(mentionCandidates, key = { it.profile.pubkey }) { candidate ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val uri = "nostr:" + Nip19.nprofileEncode(candidate.profile.pubkey)
-                                        val newTfv = insertLiveMentionAutocomplete(
-                                            tfv, mentionAutocomplete.triggerIndex, uri
-                                        )
-                                        tfv = newTfv
-                                        viewModel.updateText(newTfv.text)
-                                        viewModel.clearMentionState()
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ProfilePicture(url = candidate.profile.picture, size = 28)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = candidate.profile.displayString,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        LazyColumn {
+                            items(mentionCandidates, key = { it.profile.pubkey }) { candidate ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val uri = "nostr:" + Nip19.nprofileEncode(candidate.profile.pubkey)
+                                            val newTfv = insertLiveMentionAutocomplete(
+                                                tfv, mentionAutocomplete.triggerIndex, uri
+                                            )
+                                            tfv = newTfv
+                                            viewModel.updateText(newTfv.text)
+                                            viewModel.clearMentionState()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ProfilePicture(url = candidate.profile.picture, size = 28)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = candidate.profile.displayString,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
+                }
+            }
+            if (emojiAutocomplete != null && mentionAutocomplete == null && resolvedEmojis.isNotEmpty()) {
+                Popup(
+                    alignment = Alignment.BottomStart,
+                    properties = PopupProperties(focusable = false)
+                ) {
+                    EmojiShortcodePopup(
+                        query = emojiAutocomplete.query,
+                        resolvedEmojis = resolvedEmojis,
+                        onSelect = { shortcode ->
+                            val newTfv = insertEmojiShortcode(tfv, emojiAutocomplete.triggerIndex, shortcode)
+                            tfv = newTfv
+                            viewModel.updateText(newTfv.text)
+                        }
+                    )
                 }
             }
         }
@@ -441,7 +468,7 @@ fun LiveStreamScreen(
                 tfv = TextFieldValue(converted, TextRange(converted.length))
                 viewModel.updateText(converted)
             }
-            viewModel.sendMessage(signer)
+            viewModel.sendMessage(signer, resolvedEmojis)
         }
 
         // Input bar
@@ -482,6 +509,7 @@ fun LiveStreamScreen(
                 }
                 if (showComposerEmojiPicker) {
                     StandardLiveChatEmotePopup(
+                        resolvedEmojis = resolvedEmojis,
                         onSelect = { emoji ->
                             val text = tfv.text
                             val start = tfv.selection.start.coerceIn(0, text.length)
@@ -706,18 +734,11 @@ private fun StreamInfoBar(
                             )
                         }
                         Spacer(Modifier.width(4.dp))
-                        // In fiat mode the surrounding wallet UX uses
-                        // "Send Money" / "Send $X.XX" wording — match it
-                        // here so the user doesn't see "Zap" / "Zapping…"
-                        // alongside dollar amounts on the same screen.
-                        val ctx = LocalContext.current
-                        val zapFiatPrefs = remember { com.wisp.app.repo.FiatPreferences.get(ctx) }
-                        val zapFiatMode by zapFiatPrefs.fiatMode.collectAsState()
                         Text(
                             text = when {
                                 isZapAnimating -> "Sent!"
-                                isZapInProgress -> if (zapFiatMode) "Sending..." else "Zapping..."
-                                else -> if (zapFiatMode) "Send" else "Zap"
+                                isZapInProgress -> "Zapping..."
+                                else -> "Zap"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
@@ -1110,7 +1131,7 @@ private fun LiveChatBubble(
                         message.reactions.forEach { (emoji, reactors) ->
                             val isMe = myPubkey != null && myPubkey in reactors
                             val shortcode = if (emoji.startsWith(":") && emoji.endsWith(":")) emoji.removeSurrounding(":") else null
-                            val emojiUrl = shortcode?.let { resolvedEmojis[it] }
+                            val emojiUrl = message.reactionEmojiTags[emoji] ?: shortcode?.let { resolvedEmojis[it] }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (isMe) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)

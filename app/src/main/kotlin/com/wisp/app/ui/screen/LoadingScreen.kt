@@ -52,46 +52,63 @@ fun LoadingScreen(
     val switching by viewModel.accountSwitching.collectAsState()
     val generation by viewModel.accountGeneration.collectAsState()
 
-    var minTimeElapsed by remember(generation, switching) { mutableStateOf(false) }
     var timedOut by remember(generation, switching) { mutableStateOf(false) }
-    // Feed "settle": true once the feed stopped growing for a short window, so we
-    // never dismiss into a feed that is still visibly filling in (account switches
-    // seed thousands of events in one burst, then trickle).
+    var emptyDoneGraceExpired by remember(generation, switching) { mutableStateOf(false) }
     var feedSettled by remember(generation, switching) { mutableStateOf(false) }
     LaunchedEffect(feed.size, generation, switching) {
         feedSettled = false
         if (!switching && feed.isNotEmpty()) {
-            delay(400)
+            delay(150)
             feedSettled = true
         }
     }
+    LaunchedEffect(initLoadingState, feed.isEmpty(), generation, switching) {
+        emptyDoneGraceExpired = false
+        if (!switching && initLoadingState == InitLoadingState.Done && feed.isEmpty()) {
+            delay(3_000)
+            emptyDoneGraceExpired = true
+        }
+    }
 
+    val profileVersion by viewModel.eventRepo.profileVersion.collectAsState()
     val pubkey = remember(generation, switching) { if (switching) null else viewModel.getUserPubkey() }
-    val cachedProfile = remember(pubkey) { pubkey?.let { viewModel.profileRepo.get(it) } }
+    val liveProfile = remember(pubkey, profileVersion, switching) {
+        if (switching) null else pubkey?.let { viewModel.profileRepo.get(it) }
+    }
 
     // Use locally cached avatar file if available (instant, no network/decode overhead),
-    // otherwise fall back to the remote URL
-    val localAvatar = remember(pubkey) { pubkey?.let { viewModel.profileRepo.getLocalAvatar(it) } }
+    // otherwise fall back to the remote URL or persisted account-list metadata
+    val localAvatar = remember(pubkey, profileVersion, switching) {
+        if (switching) null else pubkey?.let { viewModel.profileRepo.getLocalAvatar(it) }
+    }
+    val accountMeta = remember(pubkey, switching) {
+        if (switching || pubkey == null) null
+        else viewModel.keyRepo.getAccountList().firstOrNull { it.pubkeyHex == pubkey }
+    }
 
-    // Sticky profile state — once we learn the profile pic/name, keep showing it
-    var stickyPicture by remember(pubkey) { mutableStateOf(localAvatar ?: cachedProfile?.picture) }
-    var stickyName by remember(pubkey) { mutableStateOf(cachedProfile?.displayString) }
+    // Sticky profile state — updates reactively when profile kind-0 or local avatar arrives
+    var stickyPicture by remember(pubkey) {
+        mutableStateOf(localAvatar ?: liveProfile?.picture ?: accountMeta?.picture)
+    }
+    var stickyName by remember(pubkey) {
+        mutableStateOf(liveProfile?.displayString ?: accountMeta?.displayName)
+    }
 
-    // Update sticky state whenever FoundProfile is emitted
-    if (!switching && initLoadingState is InitLoadingState.FoundProfile) {
-        val fp = initLoadingState as InitLoadingState.FoundProfile
-        stickyPicture = fp.picture
-        stickyName = fp.name
+    val foundProfile = if (!switching) initLoadingState as? InitLoadingState.FoundProfile else null
+    val resolvedPicture = localAvatar ?: foundProfile?.picture ?: liveProfile?.picture ?: accountMeta?.picture
+    val resolvedName = foundProfile?.name ?: liveProfile?.displayString ?: accountMeta?.displayName
+    if (!switching) {
+        if (stickyPicture == null && resolvedPicture != null) {
+            stickyPicture = resolvedPicture
+        } else if (resolvedPicture != null && localAvatar != null && stickyPicture != localAvatar) {
+            stickyPicture = localAvatar
+        }
+        if (stickyName == null && resolvedName != null) {
+            stickyName = resolvedName
+        }
     }
 
     val showProfilePic = stickyPicture != null
-
-    // Minimum display time
-    LaunchedEffect(generation, switching) {
-        if (switching) return@LaunchedEffect
-        delay(1500)
-        minTimeElapsed = true
-    }
 
     // Safety timeout
     LaunchedEffect(generation, switching) {
@@ -100,28 +117,23 @@ fun LoadingScreen(
         timedOut = true
     }
 
-    // Navigate when ready: require Done + feed content, or 5+ notes and a quiet
-    // feed. The feedSettled requirement means we never dismiss the exact moment
-    // new events land mid-insert — dismissal always lands on a stable, fully
-    // painted feed (cards no longer visibly pop in behind the transition).
-    LaunchedEffect(minTimeElapsed, initLoadingState, timedOut, feed.size, initialLoadDone, feedSettled, generation, switching) {
+    // Navigate when ready: proceed as soon as init is done with notes, or 5+ notes have settled,
+    // or 3s after init reaches Done if relays returned zero events.
+    LaunchedEffect(initLoadingState, timedOut, emptyDoneGraceExpired, feed.size, initialLoadDone, feedSettled, generation, switching) {
         if (switching || viewModel.accountSwitching.value || generation != viewModel.accountGeneration.value) return@LaunchedEffect
         val initDone = initLoadingState == InitLoadingState.Done
         val feedReady = feed.isNotEmpty()
         if (timedOut && feedReady) {
             viewModel.markLoadingComplete()
             onReady()
-        } else if (timedOut && initDone) {
+        } else if ((timedOut || emptyDoneGraceExpired) && initDone) {
             // Safety: init finished but no notes arrived — don't wait forever
             viewModel.markLoadingComplete()
             onReady()
-        } else if (minTimeElapsed && initDone && feedReady) {
-            // Brief settle so "Done" state is visible
-            delay(300)
-            if (viewModel.accountSwitching.value || generation != viewModel.accountGeneration.value) return@LaunchedEffect
+        } else if (initDone && feedReady) {
             viewModel.markLoadingComplete()
             onReady()
-        } else if (minTimeElapsed && feed.size >= 5 && feedSettled) {
+        } else if (feed.size >= 5 && feedSettled) {
             // Early exit: enough notes to show a useful feed and the feed has gone
             // quiet — don't wait for full EOSE, notes keep trickling after.
             viewModel.markLoadingComplete()
@@ -130,8 +142,8 @@ fun LoadingScreen(
     }
 
     val isWarmStart = initLoadingState is InitLoadingState.WarmLoading ||
-        (initLoadingState is InitLoadingState.Subscribing && stickyPicture != null && cachedProfile != null) ||
-        (initLoadingState is InitLoadingState.Done && stickyPicture != null && cachedProfile != null)
+        (initLoadingState is InitLoadingState.Subscribing && stickyPicture != null && liveProfile != null) ||
+        (initLoadingState is InitLoadingState.Done && stickyPicture != null && liveProfile != null)
 
     // Rotating status text for warm start
     var warmMessageIndex by remember { mutableStateOf(0) }

@@ -58,6 +58,30 @@ private fun ProfileSortMode.relaySlug() = when (this) {
     ProfileSortMode.RECENCY -> error("No relay URL for recency")
 }
 
+sealed class ProfileFeedEntry {
+    abstract val key: String
+    abstract val sortTime: Long
+
+    data class Post(
+        val event: NostrEvent,
+        val repostedBy: String? = null,
+        override val sortTime: Long = event.created_at
+    ) : ProfileFeedEntry() {
+        override val key: String = if (repostedBy != null) "repost-${event.id}" else "post-${event.id}"
+    }
+
+    data class Reaction(
+        val reactionEvent: NostrEvent,
+        val targetEventId: String,
+        val targetEvent: NostrEvent?,
+        val emoji: String,
+        val emojiUrl: String?,
+        override val sortTime: Long = reactionEvent.created_at
+    ) : ProfileFeedEntry() {
+        override val key: String = "react-${reactionEvent.id}"
+    }
+}
+
 class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val keyRepo = KeyRepository(app)
 
@@ -73,7 +97,19 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val _replies = MutableStateFlow<List<NostrEvent>>(emptyList())
     val replies: StateFlow<List<NostrEvent>> = _replies
 
-    // Track which root notes are reposts: inner event id -> reposter pubkey
+    private val _feedEntries = MutableStateFlow<List<ProfileFeedEntry>>(emptyList())
+    val feedEntries: StateFlow<List<ProfileFeedEntry>> = _feedEntries
+
+    private val _reactionsLoading = MutableStateFlow(false)
+    val reactionsLoading: StateFlow<Boolean> = _reactionsLoading
+
+    // Repost tracking separated from _rootNotes so Notes tab shows only authored notes
+    private val repostedEventsByInnerId = linkedMapOf<String, NostrEvent>()
+    private val reactionEventsById = linkedMapOf<String, NostrEvent>()
+    private var reactionsRequestedForPubkey: String? = null
+    private var reactionsFetchJob: Job? = null
+
+    // Track which reposts belong to which inner event / wrapper timestamps for Feed & NIP-09
     private val _repostAuthors = mutableMapOf<String, String>()
     val repostAuthors: Map<String, String> get() = _repostAuthors
 
@@ -180,7 +216,19 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private val PUBLIC_POST_KINDS = setOf(1, Nip22.KIND_COMMENT, 20, 21, 22, 1068, 6969)
-        private val SUB_IDS = setOf("userprofile", "userposts", "usergallery", "userfollows", "userrelays", "userpins", "usergroups", "followprofiles")
+        private val SUB_IDS = setOf(
+            "userprofile",
+            "userposts",
+            "usergallery",
+            "userfollows",
+            "userrelays",
+            "userpins",
+            "usergroups",
+            "followprofiles",
+            "userreactions",
+            "userreaction-targets",
+            "userreaction-profiles"
+        )
     }
 
     fun loadProfile(
@@ -202,6 +250,13 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         _repostEventTargets.clear()
         _repostEventTimes.clear()
         _deletedRepostEventIds.clear()
+        repostedEventsByInnerId.clear()
+        reactionEventsById.clear()
+        reactionsRequestedForPubkey = null
+        reactionsFetchJob?.cancel()
+        reactionsFetchJob = null
+        _reactionsLoading.value = false
+        _feedEntries.value = emptyList()
         eventRepoRef = eventRepo
         relayPoolRef = relayPool
         outboxRouterRef = outboxRouter
@@ -247,10 +302,11 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                         it.kind == Nip22.KIND_COMMENT || (it.kind == 1 && Nip10.getReplyTarget(it) != null)
                     }
                     _rootNotes.value = (_rootNotes.value + roots).distinctBy { it.id }
-                        .sortedByDescending { _repostSortTime[it.id] ?: it.created_at }
+                        .sortedByDescending { it.created_at }
                     _replies.value = (_replies.value + replies).distinctBy { it.id }.sortedByDescending { it.created_at }
                     _galleryPosts.value = (_galleryPosts.value + local.filter { it.kind in setOf(20, 21, 22) })
                         .distinctBy { it.id }.sortedByDescending { it.created_at }
+                    rebuildFeedEntries()
                 }
             }
         }
@@ -393,8 +449,9 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                 val current = _rootNotes.value.toMutableList()
                                 if (current.none { it.id == event.id }) {
                                     current.add(event)
-                                    current.sortByDescending { _repostSortTime[it.id] ?: it.created_at }
+                                    current.sortByDescending { it.created_at }
                                     _rootNotes.value = current
+                                    rebuildFeedEntries()
                                 }
                             } else {
                                 if (event.created_at < oldestReplyTimestamp) oldestReplyTimestamp = event.created_at
@@ -403,6 +460,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                     current.add(event)
                                     current.sortByDescending { it.created_at }
                                     _replies.value = current
+                                    rebuildFeedEntries()
                                 }
                             }
                         }
@@ -412,8 +470,9 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                             val current = _rootNotes.value.toMutableList()
                             if (current.none { it.id == event.id }) {
                                 current.add(event)
-                                current.sortByDescending { _repostSortTime[it.id] ?: it.created_at }
+                                current.sortByDescending { it.created_at }
                                 _rootNotes.value = current
+                                rebuildFeedEntries()
                             }
                         }
                         20, 21, 22 -> {
@@ -426,19 +485,21 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                 gallery.sortByDescending { it.created_at }
                                 _galleryPosts.value = gallery
                             }
-                            // Only surface gallery kinds in the chronological notes feed when
-                            // they arrive via the time-bounded, paginated posts stream.
-                            // The usergallery sub has no time bound and reaches arbitrarily far
-                            // back — letting it into rootNotes both collapses the feed into
-                            // gallery-only content and poisons oldestNoteTimestamp pagination.
                             if (subscriptionId == "userposts" || subscriptionId == "userposts-more") {
                                 if (event.created_at < oldestNoteTimestamp) oldestNoteTimestamp = event.created_at
                                 val current = _rootNotes.value.toMutableList()
                                 if (current.none { it.id == event.id }) {
                                     current.add(event)
-                                    current.sortByDescending { _repostSortTime[it.id] ?: it.created_at }
+                                    current.sortByDescending { it.created_at }
                                     _rootNotes.value = current
+                                    rebuildFeedEntries()
                                 }
+                            }
+                        }
+                        7 -> {
+                            if (subscriptionId == "userreactions") {
+                                reactionEventsById[event.id] = event
+                                rebuildFeedEntries()
                             }
                         }
                         5 -> {
@@ -447,9 +508,11 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                             val currentReplies = _replies.value.toMutableList()
                             var rootsChanged = false
                             var repliesChanged = false
+                            var feedChanged = false
 
                             for (deletedId in Nip09.getDeletedEventIds(event)) {
                                 _deletedRepostEventIds.add(deletedId)
+                                if (reactionEventsById.remove(deletedId) != null) feedChanged = true
                                 val targetId = _repostEventTargets.remove(deletedId)
                                 if (targetId != null) {
                                     val repostIds = _repostEventIdsByTarget[targetId]
@@ -460,16 +523,12 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                         _repostEventTimes.remove(targetId)
                                         _repostAuthors.remove(targetId)
                                         _repostSortTime.remove(targetId)
-                                        val original = currentRoots.firstOrNull { it.id == targetId }
-                                            ?: eventRepo.getEvent(targetId)
-                                        if (original?.pubkey != pubkey) {
-                                            if (currentRoots.removeAll { it.id == targetId }) rootsChanged = true
-                                        }
+                                        repostedEventsByInnerId.remove(targetId)
                                     } else {
                                         _repostSortTime[targetId] =
                                             _repostEventTimes[targetId]?.values?.maxOrNull() ?: 0L
                                     }
-                                    rootsChanged = true
+                                    feedChanged = true
                                 } else {
                                     if (currentRoots.removeAll { it.id == deletedId }) rootsChanged = true
                                     if (currentReplies.removeAll { it.id == deletedId }) repliesChanged = true
@@ -477,17 +536,19 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                             }
 
                             if (rootsChanged) {
-                                currentRoots.sortByDescending { _repostSortTime[it.id] ?: it.created_at }
+                                currentRoots.sortByDescending { it.created_at }
                                 _rootNotes.value = currentRoots
                             }
                             if (repliesChanged) _replies.value = currentReplies
+                            if (rootsChanged || repliesChanged || feedChanged) {
+                                rebuildFeedEntries()
+                            }
                         }
                         6 -> {
                             if (event.id in _deletedRepostEventIds) return@collect
                             eventRepo.addEvent(event)
                             if (event.created_at < oldestNoteTimestamp) oldestNoteTimestamp = event.created_at
-                            // Show the reposted event in profile's root notes and retain the
-                            // wrapper IDs/timestamps so a later kind-5 deletion can undo it.
+                            // Track reposted event separately for Feed tab and retain wrapper IDs/timestamps for NIP-09.
                             if (event.content.isNotBlank()) {
                                 try {
                                     val inner = NostrEvent.fromJson(event.content)
@@ -498,11 +559,8 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                     times[event.id] = event.created_at
                                     _repostAuthors[inner.id] = event.pubkey
                                     _repostSortTime[inner.id] = times.values.maxOrNull() ?: event.created_at
-                                    val current = _rootNotes.value.toMutableList()
-                                    current.removeAll { it.id == inner.id }
-                                    current.add(inner)
-                                    current.sortByDescending { _repostSortTime[it.id] ?: it.created_at }
-                                    _rootNotes.value = current
+                                    repostedEventsByInnerId[inner.id] = inner
+                                    rebuildFeedEntries()
                                 } catch (_: Exception) {}
                             }
                         }
@@ -571,8 +629,11 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                             _groupsLoading.value = false
                         }
                     }
+                } else if (subscriptionId == "userreaction-targets") {
+                    eventRepo.cacheEvent(event)
+                    rebuildFeedEntries()
                 } else if (event.kind == 0) {
-                    // Profile for a followed user
+                    // Profile for a followed user or reaction target author
                     eventRepo.cacheEvent(event)
                     _followProfileVersion.value++
                 }
@@ -586,6 +647,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
 
         val eventIds = (_rootNotes.value.map { it.id } +
             _replies.value.map { it.id } +
+            repostedEventsByInnerId.keys +
             _sortedNotes.value.map { it.id } +
             _sortedReplies.value.map { it.id }).distinct()
         if (eventIds.isEmpty()) return
@@ -645,6 +707,114 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         profileFeedRepliesJob = null
         profileFollowersJob?.cancel()
         profileFollowersJob = null
+        reactionsFetchJob?.cancel()
+        reactionsFetchJob = null
+    }
+
+    private fun rebuildFeedEntries() {
+        val repo = eventRepoRef
+        val postsById = linkedMapOf<String, ProfileFeedEntry.Post>()
+        for (ev in _rootNotes.value) {
+            postsById[ev.id] = ProfileFeedEntry.Post(event = ev, repostedBy = null, sortTime = ev.created_at)
+        }
+        for (ev in _replies.value) {
+            postsById.putIfAbsent(ev.id, ProfileFeedEntry.Post(event = ev, repostedBy = null, sortTime = ev.created_at))
+        }
+        for ((innerId, inner) in repostedEventsByInnerId) {
+            val repostTime = _repostSortTime[innerId] ?: inner.created_at
+            val reposter = _repostAuthors[innerId] ?: targetPubkey
+            postsById[innerId] = ProfileFeedEntry.Post(
+                event = inner,
+                repostedBy = reposter,
+                sortTime = repostTime
+            )
+        }
+        val reactions = reactionEventsById.values.mapNotNull { ev ->
+            val targetId = ev.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1) ?: return@mapNotNull null
+            val rawEmoji = ev.content.ifBlank { "+" }
+            val shortcode = rawEmoji.removeSurrounding(":")
+            val emojiUrl = if (rawEmoji.startsWith(":") && rawEmoji.endsWith(":") && shortcode.isNotEmpty()) {
+                ev.tags.firstOrNull { it.size >= 3 && it[0] == "emoji" && it[1] == shortcode }?.get(2)
+                    ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+            } else null
+            ProfileFeedEntry.Reaction(
+                reactionEvent = ev,
+                targetEventId = targetId,
+                targetEvent = repo?.getEvent(targetId),
+                emoji = rawEmoji,
+                emojiUrl = emojiUrl,
+                sortTime = ev.created_at
+            )
+        }
+        _feedEntries.value = (postsById.values + reactions).sortedByDescending { it.sortTime }
+    }
+
+    fun loadFeedReactions() {
+        val pubkey = targetPubkey.ifBlank { return }
+        if (reactionsRequestedForPubkey == pubkey) return
+        val pool = relayPoolRef ?: return
+        val repo = eventRepoRef
+        reactionsRequestedForPubkey = pubkey
+        reactionsFetchJob?.cancel()
+        reactionsFetchJob = viewModelScope.launch {
+            _reactionsLoading.value = true
+            try {
+                val filter = Filter(kinds = listOf(7), authors = listOf(pubkey), limit = 50)
+                val router = outboxRouterRef
+                if (router != null) {
+                    router.subscribeToUserWriteRelays("userreactions", pubkey, filter)
+                } else {
+                    pool.sendToReadRelays(ClientMessage.req("userreactions", filter))
+                }
+                for (url in topRelayUrls) {
+                    pool.sendToRelayOrEphemeral(url, ClientMessage.req("userreactions", filter))
+                }
+                withTimeoutOrNull(4_000) {
+                    pool.eoseSignals.first { it == "userreactions" }
+                }
+                pool.closeOnAllRelays("userreactions")
+                _reactionsLoading.value = false
+
+                val missingTargetIds = reactionEventsById.values
+                    .mapNotNull { ev -> ev.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1) }
+                    .distinct()
+                    .filter { repo?.getEvent(it) == null }
+                    .take(50)
+                if (missingTargetIds.isNotEmpty()) {
+                    val targetFilter = Filter(ids = missingTargetIds, limit = missingTargetIds.size)
+                    pool.sendToReadRelays(ClientMessage.req("userreaction-targets", targetFilter))
+                    for (url in topRelayUrls) {
+                        pool.sendToRelayOrEphemeral(url, ClientMessage.req("userreaction-targets", targetFilter))
+                    }
+                    withTimeoutOrNull(4_000) {
+                        pool.eoseSignals.first { it == "userreaction-targets" }
+                    }
+                    pool.closeOnAllRelays("userreaction-targets")
+                    rebuildFeedEntries()
+                }
+
+                val missingAuthors = reactionEventsById.values
+                    .mapNotNull { ev -> ev.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1) }
+                    .mapNotNull { repo?.getEvent(it)?.pubkey }
+                    .distinct()
+                    .filter { repo?.getProfileData(it) == null }
+                    .take(50)
+                if (missingAuthors.isNotEmpty()) {
+                    val profFilter = Filter(kinds = listOf(0), authors = missingAuthors, limit = missingAuthors.size)
+                    pool.sendToReadRelays(ClientMessage.req("userreaction-profiles", profFilter))
+                    for (url in topRelayUrls) {
+                        pool.sendToRelayOrEphemeral(url, ClientMessage.req("userreaction-profiles", profFilter))
+                    }
+                    withTimeoutOrNull(4_000) {
+                        pool.eoseSignals.first { it == "userreaction-profiles" }
+                    }
+                    pool.closeOnAllRelays("userreaction-profiles")
+                    rebuildFeedEntries()
+                }
+            } finally {
+                _reactionsLoading.value = false
+            }
+        }
     }
 
     override fun onCleared() {

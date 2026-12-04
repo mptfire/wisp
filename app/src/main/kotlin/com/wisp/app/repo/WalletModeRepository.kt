@@ -2,9 +2,7 @@ package com.wisp.app.repo
 
 import android.content.Context
 
-enum class WalletMode { NONE, NWC, SPARK }
-
-enum class BalanceUnit { BITCOIN, LIGHTNING, SATS }
+enum class WalletMode { NONE, NWC }
 
 class WalletModeRepository(private val context: Context, pubkeyHex: String? = null) {
 
@@ -24,26 +22,6 @@ class WalletModeRepository(private val context: Context, pubkeyHex: String? = nu
 
     fun setMode(mode: WalletMode) {
         prefs.edit().putString("wallet_mode", mode.name).apply()
-    }
-
-    fun getBalanceUnit(): BalanceUnit {
-        val name = prefs.getString("balance_unit", null) ?: return BalanceUnit.SATS
-        return try { BalanceUnit.valueOf(name) } catch (_: Exception) { BalanceUnit.SATS }
-    }
-
-    fun setBalanceUnit(unit: BalanceUnit) {
-        prefs.edit().putString("balance_unit", unit.name).apply()
-    }
-
-    /**
-     * True once the user has explicitly disconnected a wallet on this account.
-     * Disables the first-entry auto-creation of the default Spark wallet so the
-     * user isn't surprised by it reappearing after they deliberately removed it.
-     */
-    fun isAutoCreateSkipped(): Boolean = prefs.getBoolean("auto_create_skipped", false)
-
-    fun setAutoCreateSkipped(skipped: Boolean) {
-        prefs.edit().putBoolean("auto_create_skipped", skipped).apply()
     }
 
     companion object {

@@ -42,6 +42,7 @@ fun detectEmojiAutocomplete(tfv: TextFieldValue): EmojiAutocompleteState? {
         val c = text[i]
         when {
             c == ':' -> {
+                if (i > 0 && !text[i - 1].isWhitespace()) return null
                 val query = text.substring(i + 1, cursor)
                 if (!query.contains(' ') && !query.contains('\n') && !query.contains(':')) {
                     return EmojiAutocompleteState(i, query)

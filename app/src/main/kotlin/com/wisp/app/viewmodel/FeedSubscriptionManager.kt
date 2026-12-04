@@ -41,8 +41,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
-enum class FeedContentFilter { ALL, TEXT_ONLY, GALLERY_ONLY, POLLS_ONLY }
-
 /**
  * Manages feed subscription lifecycle, feed type switching, engagement subscriptions,
  * relay feed status monitoring, and load-more pagination.
@@ -184,21 +182,6 @@ class FeedSubscriptionManager(
 
     private val _trendingUsersLoading = MutableStateFlow(false)
     val trendingUsersLoading: StateFlow<Boolean> = _trendingUsersLoading
-
-    private val _feedContentFilter = MutableStateFlow(FeedContentFilter.ALL)
-    val feedContentFilter: StateFlow<FeedContentFilter> = _feedContentFilter
-
-    fun setFeedContentFilter(filter: FeedContentFilter) {
-        invalidateDisplayedFeed()
-        _feedContentFilter.value = filter
-        // Client-side filter: rebuild the filtered feed view
-        when (filter) {
-            FeedContentFilter.ALL -> eventRepo.setKindFilter(null)
-            FeedContentFilter.TEXT_ONLY -> eventRepo.setKindFilter(setOf(1, 6, 30023))
-            FeedContentFilter.GALLERY_ONLY -> eventRepo.setKindFilter(setOf(20, 21, 22))
-            FeedContentFilter.POLLS_ONLY -> eventRepo.setKindFilter(setOf(Nip88.KIND_POLL, Nip69.KIND_ZAP_POLL))
-        }
-    }
 
     private val _relayFeedStatus = MutableStateFlow<RelayFeedStatus>(RelayFeedStatus.Idle)
     val relayFeedStatus: StateFlow<RelayFeedStatus> = _relayFeedStatus
@@ -457,8 +440,13 @@ class FeedSubscriptionManager(
         val savedFeedTs = if (catchupFeed && timestampKey != null) {
             prefs.getLong(timestampKey, 0L).coerceIn(0L, nowSeconds)
         } else 0L
-        val sinceTimestamp = if (savedFeedTs > 0) maxOf(savedFeedTs - 5 * 60, defaultSince)
-                             else defaultSince
+        val hasCachedEvents = eventRepo.getNewestFeedEventTimestamp() != null
+        val sinceTimestamp = computeFeedSinceTimestamp(
+            nowSeconds = nowSeconds,
+            defaultWindowSeconds = defaultWindowSeconds,
+            savedFeedTs = savedFeedTs,
+            hasCachedEvents = hasCachedEvents
+        )
         Log.d("RLC", "[FeedSub] resubscribeFeed: since=$sinceTimestamp (savedFeedTs=$savedFeedTs, followCount=$followCount, windowDays=${defaultWindowSeconds/86400})")
         val indexerRelays = getIndexerRelays()
         val excludedUrls = getExcludedRelayUrls()
@@ -599,14 +587,7 @@ class FeedSubscriptionManager(
                     listOfNotNull(pubkeyHex) + firstDegree
                 }
                 if (allAuthors.isEmpty()) { isLoadingMore = false; return }
-                // Use content-specific kinds when a filter is active
-                val loadMoreKinds = when (_feedContentFilter.value) {
-                    FeedContentFilter.GALLERY_ONLY -> listOf(20, 21, 22)
-                    FeedContentFilter.TEXT_ONLY -> listOf(1, 6, 30023)
-                    FeedContentFilter.POLLS_ONLY -> listOf(Nip88.KIND_POLL, Nip69.KIND_ZAP_POLL)
-                    FeedContentFilter.ALL -> FEED_KINDS
-                }
-                val templateFilter = Filter(kinds = loadMoreKinds, until = oldest - 1, limit = 50)
+                val templateFilter = Filter(kinds = FEED_KINDS, until = oldest - 1, limit = 50)
                 outboxRouter.subscribeByAuthors(
                     "loadmore", allAuthors, templateFilter,
                     indexerRelays = indexerRelays, blockedUrls = excludedUrls
@@ -1394,8 +1375,6 @@ class FeedSubscriptionManager(
         subManager.closeSubscription("list-prefetch")
         engagementState.clear()
         _feedType.value = FeedType.FOR_YOU
-        _feedContentFilter.value = FeedContentFilter.ALL
-        eventRepo.setKindFilter(null)
         eventRepo.setAuthorFilter(null)
         eventRepo.countNewNotes = false
         listRepo.selectList(null)
@@ -1414,11 +1393,12 @@ class FeedSubscriptionManager(
         _trendingUsersLoading.value = false
         isLoadingMore = false
         hasRestoredFeedType = false
-        prefs.edit()
+        val editor = prefs.edit()
             .remove(KEY_LAST_FEED_TYPE).remove(KEY_LAST_RELAY_URL)
             .remove(KEY_LAST_RELAY_SET_NAME).remove(KEY_LAST_RELAY_SET_RELAYS)
             .remove(KEY_LAST_LIST_PUBKEY).remove(KEY_LAST_LIST_DTAG)
-            .apply()
+        pubkeyHex?.let { editor.remove("latest_follows_feed_ts_$it") }
+        editor.apply()
     }
 
     private fun persistFeedSelection(type: FeedType) {
@@ -1700,4 +1680,15 @@ class FeedSubscriptionManager(
             subManager.closeSubscription(subId)
         }
     }
+}
+
+internal fun computeFeedSinceTimestamp(
+    nowSeconds: Long,
+    defaultWindowSeconds: Long,
+    savedFeedTs: Long,
+    hasCachedEvents: Boolean
+): Long {
+    val defaultSince = nowSeconds - defaultWindowSeconds
+    if (!hasCachedEvents || savedFeedTs <= 0L) return defaultSince
+    return maxOf(savedFeedTs - 5 * 60, defaultSince)
 }

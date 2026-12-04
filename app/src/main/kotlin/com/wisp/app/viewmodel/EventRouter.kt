@@ -102,10 +102,15 @@ class EventRouter(
         return true
     }
 
-    private fun shouldCountRemoteReply(event: NostrEvent): Boolean {
+    private fun shouldCountRemoteReply(event: NostrEvent, isNotification: Boolean = false): Boolean {
         if (muteRepo.isBlocked(event.pubkey)) return false
         if (muteRepo.isEventMuted(event)) return false
-        if (eventRepo.isWotFiltered(event.pubkey, event.kind)) return false
+        val wotBlocked = if (isNotification) {
+            eventRepo.isNotificationWotFiltered(event.pubkey, event.kind)
+        } else {
+            eventRepo.isWotFiltered(event.pubkey, event.kind)
+        }
+        if (wotBlocked) return false
         if (eventRepo.isStrangerHashtagSpam(event)) return false
         if (eventRepo.isFeedAuthorSpamFiltered(event, threshold = 0.7f)) return false
         return true
@@ -175,7 +180,7 @@ class EventRouter(
                         eventRepo.cacheEvent(event)
                         if (!Nip10.isStandaloneQuote(event) && !isStrayKind1OnComment(event)) {
                             val parentId = Nip10.getReplyTarget(event)
-                            if (parentId != null && shouldCountRemoteReply(event)) {
+                            if (parentId != null && shouldCountRemoteReply(event, isNotification = true)) {
                                 eventRepo.addReplyCount(parentId, event.id)
                             }
                         }
@@ -201,7 +206,7 @@ class EventRouter(
                 val parentId = if (!Nip10.isStandaloneQuote(event) && !isStrayKind1OnComment(event)) {
                     Nip10.getReplyTarget(event)
                 } else null
-                if (parentId != null && shouldCountRemoteReply(event)) {
+                if (parentId != null && shouldCountRemoteReply(event, isNotification = true)) {
                     eventRepo.addReplyCount(parentId, event.id)
                 }
                 // Only bypass the p-tag check if this is a DIRECT reply to one of our own
@@ -392,7 +397,15 @@ class EventRouter(
                     val aTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "a" }?.get(1)
                         ?.let { Nip53.normalizeATag(it) ?: it }
                     if (eTag != null && aTag != null) {
-                        liveStreamRepo?.addReaction(aTag, eTag, event.pubkey, event.content)
+                        val rawContent = event.content.trim()
+                        val shortcode = if (rawContent.startsWith(":") && rawContent.endsWith(":") && rawContent.length > 2) {
+                            rawContent.removeSurrounding(":")
+                        } else null
+                        val emojiUrl = shortcode?.let { sc ->
+                            event.tags.firstOrNull { it.size >= 3 && it[0] == "emoji" && it[1] == sc }?.get(2)
+                                ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                        }
+                        liveStreamRepo?.addReaction(aTag, eTag, event.pubkey, rawContent.ifEmpty { event.content }, emojiUrl)
                     }
                 }
                 9735 -> {

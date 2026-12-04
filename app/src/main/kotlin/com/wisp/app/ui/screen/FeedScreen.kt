@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
@@ -119,7 +120,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.wisp.app.nostr.RelaySet
 import com.wisp.app.relay.BroadcastState
-import com.wisp.app.viewmodel.FeedContentFilter
 import com.wisp.app.viewmodel.FeedType
 import com.wisp.app.viewmodel.FeedViewModel
 import com.wisp.app.viewmodel.InitLoadingState
@@ -138,10 +138,7 @@ import com.wisp.app.ui.theme.WispThemeColors
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.automirrored.outlined.Article
-import androidx.compose.material.icons.outlined.CurrencyBitcoin
 import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.HowToVote
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Hub
@@ -184,16 +181,11 @@ fun FeedScreen(
     onAddAccount: () -> Unit = {},
     onMoveAccount: (pubkeyHex: String, offset: Int) -> Unit = { _, _ -> },
     onLogout: () -> Unit = {},
-    hasEmbeddedWallet: Boolean = false,
     onMediaServers: () -> Unit = {},
     onWallet: () -> Unit = {},
     onLists: () -> Unit = {},
-    onDrafts: () -> Unit = {},
-    onSocialGraph: () -> Unit = {},
     onSafety: () -> Unit = {},
     onCustomEmojis: () -> Unit = {},
-    onConsole: () -> Unit = {},
-    onRelayHealth: () -> Unit = {},
     onKeys: () -> Unit = {},
     onPowSettings: () -> Unit = {},
     onInterfaceSettings: () -> Unit = {},
@@ -216,7 +208,6 @@ fun FeedScreen(
 ) {
     val feed by viewModel.feed.collectAsState()
     val feedType by viewModel.feedType.collectAsState()
-    val contentFilter by viewModel.feedContentFilter.collectAsState()
     val selectedRelay by viewModel.selectedRelay.collectAsState()
     val selectedRelaySet by viewModel.selectedRelaySet.collectAsState()
     val relayFeedWotOnly by viewModel.relayFeedWotOnly.collectAsState()
@@ -664,9 +655,9 @@ fun FeedScreen(
             confirmButton = {
                 Button(onClick = {
                     showSocialGraphDialog = false
-                    onSocialGraph()
+                    viewModel.refreshWotNetwork()
                 }) {
-                    Text(stringResource(R.string.btn_go_to_social_graph))
+                    Text(stringResource(R.string.safety_wot_compute_now))
                 }
             },
             dismissButton = {
@@ -713,8 +704,13 @@ fun FeedScreen(
                     scope.launch { drawerState.close() }
                     onProfileEdit()
                 },
+                onHome = {
+                    scope.launch { drawerState.close() }
+                    viewModel.setFeedType(FeedType.FOR_YOU)
+                },
                 onFeed = {
                     scope.launch { drawerState.close() }
+                    viewModel.setFeedType(FeedType.FOLLOWS)
                 },
                 onLiveStreams = {
                     scope.launch { drawerState.close() }
@@ -737,17 +733,9 @@ fun FeedScreen(
                     scope.launch { drawerState.close() }
                     onLists()
                 },
-                onDrafts = {
-                    scope.launch { drawerState.close() }
-                    onDrafts()
-                },
                 onMediaServers = {
                     scope.launch { drawerState.close() }
                     onMediaServers()
-                },
-                onSocialGraph = {
-                    scope.launch { drawerState.close() }
-                    onSocialGraph()
                 },
                 onSafety = {
                     scope.launch { drawerState.close() }
@@ -764,14 +752,6 @@ fun FeedScreen(
                 onPowSettings = {
                     scope.launch { drawerState.close() }
                     onPowSettings()
-                },
-                onConsole = {
-                    scope.launch { drawerState.close() }
-                    onConsole()
-                },
-                onRelayHealth = {
-                    scope.launch { drawerState.close() }
-                    onRelayHealth()
                 },
                 onRelaySettings = {
                     scope.launch { drawerState.close() }
@@ -798,13 +778,6 @@ fun FeedScreen(
                     }
                     viewModel.setTorEnabled(enable)
                 },
-                mobileDataSaving = mobileDataSaving,
-                onToggleMobileDataSaving = {
-                    val next = !mobileDataSaving
-                    mobileDataSaving = next
-                    viewModel.interfacePrefs.setMobileDataSaving(next)
-                },
-                hasEmbeddedWallet = hasEmbeddedWallet,
                 walletConfigured = walletConfigured,
                 walletBalanceMsats = walletBalanceMsats,
                 isWatchOnly = isWatchOnly,
@@ -822,175 +795,217 @@ fun FeedScreen(
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                CenterAlignedTopAppBar(
-                    // Compact: reserve the status-bar inset via
-                    // `windowInsetsPadding` (layout-time, no first-frame
-                    // snap) and clamp the content area to 48dp (was
-                    // Material's default 64dp). Disable the bar's
-                    // internal inset handling to avoid double-padding.
+                val topBarContext = LocalContext.current
+                val mobileDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(topBarContext).collectAsState()
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
                     modifier = Modifier
+                        .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.statusBars)
-                        .height(48.dp),
-                    windowInsets = WindowInsets(0),
-                    title = {
-                                Box {
-                                    Surface(
-                                        onClick = { showFeedTypeDropdown = true },
-                                        shape = RoundedCornerShape(20.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            val feedLabel = when (feedType) {
-                                                FeedType.FOR_YOU -> stringResource(R.string.tab_for_you)
-                                                FeedType.FOLLOWS -> stringResource(R.string.tab_follows)
-                                                FeedType.EXTENDED_FOLLOWS -> stringResource(R.string.tab_extended)
-                                                FeedType.RELAY -> if (selectedRelay != null) {
-                                                    selectedRelay!!.removePrefix("wss://").removeSuffix("/")
-                                                } else stringResource(R.string.tab_relay)
-                                                FeedType.LIST -> if (selectedList != null) {
-                                                    selectedList!!.name
-                                                } else stringResource(R.string.tab_list)
-                                                FeedType.TRENDING -> stringResource(R.string.tab_trending)
-                                            }
-                                            Text(
-                                                feedLabel,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                maxLines = 1,
-                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 140.dp)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Icon(
-                                                Icons.Default.ArrowDropDown,
-                                                contentDescription = "Change feed",
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                DropdownMenu(
-                                    expanded = showFeedTypeDropdown,
-                                    onDismissRequest = { showFeedTypeDropdown = false },
-                                    containerColor = MaterialTheme.colorScheme.surface
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.tab_for_you)) },
-                                        onClick = {
-                                            showFeedTypeDropdown = false
-                                            viewModel.setFeedType(FeedType.FOR_YOU)
-                                        },
-                                        trailingIcon = if (feedType == FeedType.FOR_YOU) {{
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }} else null
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.tab_follows)) },
-                                        onClick = {
-                                            showFeedTypeDropdown = false
-                                            viewModel.setFeedType(FeedType.FOLLOWS)
-                                        },
-                                        trailingIcon = if (feedType == FeedType.FOLLOWS) {{
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }} else null
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.tab_extended)) },
-                                        onClick = {
-                                            showFeedTypeDropdown = false
-                                            if (viewModel.extendedNetworkRepo.cachedNetwork.value == null) {
-                                                showSocialGraphDialog = true
-                                            } else {
-                                                viewModel.setFeedType(FeedType.EXTENDED_FOLLOWS)
-                                            }
-                                        },
-                                        trailingIcon = if (feedType == FeedType.EXTENDED_FOLLOWS) {{
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }} else null
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.tab_trending)) },
-                                        onClick = {
-                                            showFeedTypeDropdown = false
-                                            viewModel.setFeedType(FeedType.TRENDING)
-                                        },
-                                        trailingIcon = if (feedType == FeedType.TRENDING) {{
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }} else null
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.tab_relay)) },
-                                        onClick = {
-                                            showFeedTypeDropdown = false
-                                            showRelayPicker = true
-                                        },
-                                        trailingIcon = if (feedType == FeedType.RELAY) {{
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }} else null
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.tab_list)) },
-                                        onClick = {
-                                            showFeedTypeDropdown = false
-                                            showListPicker = true
-                                        },
-                                        trailingIcon = if (feedType == FeedType.LIST) {{
-                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }} else null
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.tab_hashtags)) },
-                                        onClick = {
-                                            showFeedTypeDropdown = false
-                                            showHashtagPicker = true
-                                        }
-                                    )
-                                }
-                                }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background
-                    ),
-                    navigationIcon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                ProfilePicture(url = userProfile?.picture, size = 32)
-                            }
-                            // Content type filter toggle — rotates through All → Notes → Gallery → Polls
-                            IconButton(
-                                onClick = {
-                                    val next = when (contentFilter) {
-                                        FeedContentFilter.ALL -> FeedContentFilter.TEXT_ONLY
-                                        FeedContentFilter.TEXT_ONLY -> FeedContentFilter.GALLERY_ONLY
-                                        FeedContentFilter.GALLERY_ONLY -> FeedContentFilter.POLLS_ONLY
-                                        FeedContentFilter.POLLS_ONLY -> FeedContentFilter.ALL
-                                    }
-                                    viewModel.setFeedContentFilter(next)
-                                },
-                                modifier = Modifier.size(36.dp)
+                        .height(48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { scope.launch { drawerState.open() } },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            ProfilePicture(url = userProfile?.picture, size = 30)
+                        }
+
+                        Spacer(Modifier.width(4.dp))
+
+                        // Dedicated Home (For You) button
+                        val forYouSelected = feedType == FeedType.FOR_YOU
+                        Surface(
+                            onClick = { viewModel.setFeedType(FeedType.FOR_YOU) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (forYouSelected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            val homeTint = if (forYouSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            Row(
+                                modifier = Modifier
+                                    .widthIn(min = 92.dp)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
                             ) {
-                                val (icon, tint) = when (contentFilter) {
-                                    // GridView = 2x2 of equal squares (matches iOS).
-                                    // Dashboard was 1 large + 3 small panels.
-                                    FeedContentFilter.ALL -> Icons.Outlined.GridView to MaterialTheme.colorScheme.onSurfaceVariant
-                                    FeedContentFilter.TEXT_ONLY -> Icons.AutoMirrored.Outlined.Article to MaterialTheme.colorScheme.primary
-                                    FeedContentFilter.GALLERY_ONLY -> Icons.Outlined.Photo to MaterialTheme.colorScheme.primary
-                                    FeedContentFilter.POLLS_ONLY -> Icons.Outlined.HowToVote to MaterialTheme.colorScheme.primary
-                                }
-                                Icon(icon, contentDescription = "Filter: ${contentFilter.name}", tint = tint, modifier = Modifier.size(22.dp))
+                                Icon(
+                                    imageVector = if (forYouSelected) Icons.Filled.Home else Icons.Outlined.Home,
+                                    contentDescription = null,
+                                    tint = homeTint,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = stringResource(R.string.nav_home),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = homeTint,
+                                    maxLines = 1
+                                )
                             }
                         }
-                    },
-                    actions = {
+
+                        Spacer(Modifier.width(4.dp))
+
+                        // Secondary feed selector dropdown (Follows, Extended, Trending, Relay, List, Hashtags)
+                        val secondarySelected = !forYouSelected
+                        Box {
+                            Surface(
+                                onClick = { showFeedTypeDropdown = true },
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (secondarySelected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val feedLabel = when (feedType) {
+                                        FeedType.FOR_YOU, FeedType.FOLLOWS -> stringResource(R.string.tab_follows)
+                                        FeedType.EXTENDED_FOLLOWS -> stringResource(R.string.tab_extended)
+                                        FeedType.RELAY -> if (selectedRelay != null) {
+                                            selectedRelay!!.removePrefix("wss://").removeSuffix("/")
+                                        } else stringResource(R.string.tab_relay)
+                                        FeedType.LIST -> if (selectedList != null) {
+                                            selectedList!!.name
+                                        } else stringResource(R.string.tab_list)
+                                        FeedType.TRENDING -> stringResource(R.string.tab_trending)
+                                    }
+                                    Text(
+                                        text = feedLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (secondarySelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 88.dp)
+                                    )
+                                    Icon(
+                                        Icons.Default.ArrowDropDown,
+                                        contentDescription = "Change feed",
+                                        tint = if (secondarySelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showFeedTypeDropdown,
+                                onDismissRequest = { showFeedTypeDropdown = false },
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_follows)) },
+                                    onClick = {
+                                        showFeedTypeDropdown = false
+                                        viewModel.setFeedType(FeedType.FOLLOWS)
+                                    },
+                                    trailingIcon = if (feedType == FeedType.FOLLOWS) {{
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }} else null
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_extended)) },
+                                    onClick = {
+                                        showFeedTypeDropdown = false
+                                        if (viewModel.extendedNetworkRepo.cachedNetwork.value == null) {
+                                            showSocialGraphDialog = true
+                                        } else {
+                                            viewModel.setFeedType(FeedType.EXTENDED_FOLLOWS)
+                                        }
+                                    },
+                                    trailingIcon = if (feedType == FeedType.EXTENDED_FOLLOWS) {{
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }} else null
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_trending)) },
+                                    onClick = {
+                                        showFeedTypeDropdown = false
+                                        viewModel.setFeedType(FeedType.TRENDING)
+                                    },
+                                    trailingIcon = if (feedType == FeedType.TRENDING) {{
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }} else null
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_relay)) },
+                                    onClick = {
+                                        showFeedTypeDropdown = false
+                                        showRelayPicker = true
+                                    },
+                                    trailingIcon = if (feedType == FeedType.RELAY) {{
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }} else null
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_list)) },
+                                    onClick = {
+                                        showFeedTypeDropdown = false
+                                        showListPicker = true
+                                    },
+                                    trailingIcon = if (feedType == FeedType.LIST) {{
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }} else null
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_hashtags)) },
+                                    onClick = {
+                                        showFeedTypeDropdown = false
+                                        showHashtagPicker = true
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        // Mobile Data Saver quick switch
+                        Surface(
+                            onClick = { viewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Data",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (mobileDataSaving) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (mobileDataSaving) WispThemeColors.zapColor
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        )
+                                )
+                            }
+                        }
+
                         if (onlinePubkeys.isNotEmpty()) {
+                            Spacer(Modifier.width(4.dp))
                             Surface(
                                 onClick = { showOnlineSheet = true },
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
@@ -999,7 +1014,7 @@ fun FeedScreen(
                                         modifier = Modifier.size(14.dp),
                                         tint = WispThemeColors.repostColor
                                     )
-                                    Spacer(Modifier.width(4.dp))
+                                    Spacer(Modifier.width(3.dp))
                                     Text(
                                         "${onlinePubkeys.size}",
                                         style = MaterialTheme.typography.labelMedium,
@@ -1007,8 +1022,10 @@ fun FeedScreen(
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(4.dp))
                         }
+
+                        Spacer(Modifier.width(4.dp))
+
                         Box {
                             Surface(
                                 onClick = { showRelayDropdown = true },
@@ -1016,7 +1033,7 @@ fun FeedScreen(
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
@@ -1028,7 +1045,7 @@ fun FeedScreen(
                                         else
                                             androidx.compose.ui.graphics.Color(0xFFFF5252)
                                     )
-                                    Spacer(Modifier.width(4.dp))
+                                    Spacer(Modifier.width(3.dp))
                                     Text(
                                         "$connectedCount",
                                         style = MaterialTheme.typography.labelMedium,
@@ -1077,7 +1094,7 @@ fun FeedScreen(
                             }
                         }
                     }
-                )
+                }
             },
             floatingActionButton = {
                 if (onCompose != null) {
@@ -1185,8 +1202,8 @@ fun FeedScreen(
                                         textAlign = TextAlign.Center
                                     )
                                     Spacer(Modifier.height(12.dp))
-                                    Button(onClick = { onSocialGraph() }) {
-                                        Text(stringResource(R.string.btn_go_to_social_graph))
+                                    Button(onClick = { viewModel.refreshWotNetwork() }) {
+                                        Text(stringResource(R.string.safety_wot_compute_now))
                                     }
                                 }
                             }
@@ -1218,18 +1235,6 @@ fun FeedScreen(
                             }
                             initLoadingState != InitLoadingState.Done -> {
                                 FeedSkeleton()
-                            }
-                            contentFilter != FeedContentFilter.ALL -> {
-                                // Content filter active but no matching posts
-                                Text(
-                                    when (contentFilter) {
-                                        FeedContentFilter.GALLERY_ONLY -> "No gallery posts in your feed yet"
-                                        FeedContentFilter.POLLS_ONLY -> "No polls in your feed yet"
-                                        FeedContentFilter.TEXT_ONLY -> "No notes in your feed yet"
-                                        else -> "No posts yet"
-                                    },
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                             else -> {
                                 Text(
@@ -1337,7 +1342,7 @@ fun FeedScreen(
 
                         // Keys exclude headers/loaders and stay correct when the displayed feed changes.
                         LaunchedEffect(
-                            listState, viewModel, feed, feedType, contentFilter,
+                            listState, viewModel, feed, feedType,
                             selectedList, selectedRelay, selectedRelaySet,
                             trendingMetric, trendingTimeframe, trendingMode
                         ) {

@@ -23,6 +23,9 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
     private val _wotFilterEnabled = MutableStateFlow(prefs.getBoolean(KEY_WOT_FILTER, false))
     val wotFilterEnabled: StateFlow<Boolean> = _wotFilterEnabled
 
+    private val _wotFilterNotificationsEnabled = MutableStateFlow(loadWotFilterNotificationsEnabled())
+    val wotFilterNotificationsEnabled: StateFlow<Boolean> = _wotFilterNotificationsEnabled
+
     private val _wotMinVouches = MutableStateFlow(loadMinVouches())
     val wotMinVouches: StateFlow<Int> = _wotMinVouches
 
@@ -33,6 +36,16 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
         HashSet(prefs.getStringSet(KEY_SPAM_SAFELIST, emptySet()) ?: emptySet())
     private val _spamSafelist = MutableStateFlow<Set<String>>(safelistSet.toSet())
     val spamSafelist: StateFlow<Set<String>> = _spamSafelist
+
+    private fun loadWotFilterNotificationsEnabled(): Boolean {
+        if (prefs.contains(KEY_WOT_FILTER_NOTIFICATIONS)) {
+            return prefs.getBoolean(KEY_WOT_FILTER_NOTIFICATIONS, false)
+        }
+        // Upgrade migration: seed notification WoT preference from the legacy shared flag once.
+        val migrated = prefs.getBoolean(KEY_WOT_FILTER, false)
+        prefs.edit().putBoolean(KEY_WOT_FILTER_NOTIFICATIONS, migrated).apply()
+        return migrated
+    }
 
     private fun loadMinVouches(): Int {
         val raw = prefs.getInt(KEY_WOT_MIN_VOUCHES, DEFAULT_MIN_VOUCHES)
@@ -55,6 +68,11 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
     fun setWotFilterEnabled(enabled: Boolean) {
         _wotFilterEnabled.value = enabled
         prefs.edit().putBoolean(KEY_WOT_FILTER, enabled).apply()
+    }
+
+    fun setWotFilterNotificationsEnabled(enabled: Boolean) {
+        _wotFilterNotificationsEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_WOT_FILTER_NOTIFICATIONS, enabled).apply()
     }
 
     fun setWotMinVouches(minVouches: Int) {
@@ -95,6 +113,7 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
         prefs = context.getSharedPreferences(prefsName(newPubkeyHex), Context.MODE_PRIVATE)
         _spamFilterEnabled.value = prefs.getBoolean(KEY_SPAM_FILTER, true)
         _wotFilterEnabled.value = prefs.getBoolean(KEY_WOT_FILTER, false)
+        _wotFilterNotificationsEnabled.value = loadWotFilterNotificationsEnabled()
         _wotMinVouches.value = loadMinVouches()
         _forYouSources.value = loadForYouSources()
         safelistSet = HashSet(prefs.getStringSet(KEY_SPAM_SAFELIST, emptySet()) ?: emptySet())
@@ -104,6 +123,7 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
     companion object {
         private const val KEY_SPAM_FILTER = "spam_filter_enabled"
         private const val KEY_WOT_FILTER = "wot_filter_enabled"
+        private const val KEY_WOT_FILTER_NOTIFICATIONS = "wot_filter_notifications_enabled"
         private const val KEY_WOT_MIN_VOUCHES = "wot_min_vouches"
         private const val KEY_FOR_YOU_SOURCES = "for_you_sources"
         private const val KEY_SPAM_SAFELIST = "spam_safelist"

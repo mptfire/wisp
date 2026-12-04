@@ -195,30 +195,6 @@ class SignerErrorHandlingTest {
     }
 
     @Test
-    fun draftsDeleteDoesNotCallNip44EncryptWithEmptyStringAndEmitsOnFailure() {
-        val app = RuntimeEnvironment.getApplication() as Application
-        val vm = DraftsViewModel(app)
-        val errors = mutableListOf<String>()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val job = scope.launch {
-            vm.actionError.collect { errors.add(it) }
-        }
-        val signer = FailingSigner { BunkerSignerException("Bunker rejected sign_event") }
-
-        vm.deleteDraft(
-            dTag = "draft-1",
-            relayPool = Mockito.mock(RelayPool::class.java),
-            signer = signer,
-            deletedEventsRepo = null
-        )
-
-        Thread.sleep(150)
-        job.cancel()
-        assertEquals(0, signer.emptyNip44EncryptCalls)
-        assertFalse(errors.isEmpty())
-    }
-
-    @Test
     fun userProfileToggleFollowEmitsActionErrorOnBunkerFailure() {
         val app = RuntimeEnvironment.getApplication() as Application
         Mockito.mockConstruction(MasterKey.Builder::class.java) { builder, _ ->

@@ -1,6 +1,9 @@
 package com.wisp.app.repo
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class InterfacePreferences(context: Context) {
     enum class MediaLayoutStyle(val key: String) {
@@ -32,17 +35,11 @@ class InterfacePreferences(context: Context) {
 
     private val prefs = context.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
 
-    fun getAccentColor(): Int = prefs.getInt("accent_color", 0xFFFF9800.toInt())
-    fun setAccentColor(colorInt: Int) = prefs.edit().putInt("accent_color", colorInt).apply()
-
     fun isLargeText(): Boolean = prefs.getBoolean("large_text", false)
     fun setLargeText(enabled: Boolean) = prefs.edit().putBoolean("large_text", enabled).apply()
 
     fun isNewNotesButtonHidden(): Boolean = prefs.getBoolean("new_notes_button_hidden", false)
     fun setNewNotesButtonHidden(hidden: Boolean) = prefs.edit().putBoolean("new_notes_button_hidden", hidden).apply()
-
-    fun getTheme(): String = prefs.getString("theme", "custom") ?: "custom"
-    fun setTheme(theme: String) = prefs.edit().putString("theme", theme).apply()
 
     fun isClientTagEnabled(): Boolean = prefs.getBoolean("client_tag_enabled", true)
     fun setClientTagEnabled(enabled: Boolean) = prefs.edit().putBoolean("client_tag_enabled", enabled).apply()
@@ -53,7 +50,7 @@ class InterfacePreferences(context: Context) {
     fun isAutoLoadMedia(): Boolean = prefs.getBoolean("auto_load_media", true)
     fun setAutoLoadMedia(enabled: Boolean) = prefs.edit().putBoolean("auto_load_media", enabled).apply()
 
-    fun isLinkPreviewsEnabled(): Boolean = prefs.getBoolean("link_previews_enabled", false)
+    fun isLinkPreviewsEnabled(): Boolean = prefs.getBoolean("link_previews_enabled", true)
     fun setLinkPreviewsEnabled(enabled: Boolean) = prefs.edit().putBoolean("link_previews_enabled", enabled).apply()
 
     fun isDmLinkPreviewsEnabled(): Boolean = prefs.getBoolean("dm_link_previews_enabled", false)
@@ -75,7 +72,10 @@ class InterfacePreferences(context: Context) {
         prefs.edit().putFloat("video_volume", volume.coerceIn(0f, 1f)).apply()
 
     fun isMobileDataSaving(): Boolean = prefs.getBoolean("mobile_data_saving", false)
-    fun setMobileDataSaving(enabled: Boolean) = prefs.edit().putBoolean("mobile_data_saving", enabled).apply()
+    fun setMobileDataSaving(enabled: Boolean) {
+        prefs.edit().putBoolean("mobile_data_saving", enabled).apply()
+        getOrInitDataSavingFlow(prefs).value = enabled
+    }
 
     fun getMediaLayoutStyle(): MediaLayoutStyle =
         MediaLayoutStyle.fromKey(prefs.getString("media_layout_style", null))
@@ -95,9 +95,6 @@ class InterfacePreferences(context: Context) {
 
     fun getLanguage(): String = prefs.getString("language", "system") ?: "system"
     fun setLanguage(language: String) = prefs.edit().putString("language", language).apply()
-
-    fun isZapBoltIcon(): Boolean = prefs.getBoolean("zap_bolt_icon", false)
-    fun setZapBoltIcon(enabled: Boolean) = prefs.edit().putBoolean("zap_bolt_icon", enabled).apply()
 
     fun isLiveStreamsHidden(): Boolean = prefs.getBoolean("live_streams_hidden", false)
     fun setLiveStreamsHidden(hidden: Boolean) = prefs.edit().putBoolean("live_streams_hidden", hidden).apply()
@@ -143,15 +140,6 @@ class InterfacePreferences(context: Context) {
         prefs.edit().putLong("quick_zap_amount_sats", clamped).apply()
     }
 
-    fun getQuickZapAmountFiat(): Double =
-        prefs.getString("quick_zap_amount_fiat", "0.10")?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.10
-    fun setQuickZapAmountFiat(amount: Double) {
-        // Fiat clamp happens at fire time against the cached exchange rate
-        // (callers in ZapSheet do `min(localFiat, sats→fiat(10_000))`).
-        val clamped = amount.coerceAtLeast(0.0)
-        prefs.edit().putString("quick_zap_amount_fiat", clamped.toString()).apply()
-    }
-
     fun getQuickZapMessage(): String = prefs.getString("quick_zap_message", "") ?: ""
     fun setQuickZapMessage(message: String) = prefs.edit().putString("quick_zap_message", message).apply()
 
@@ -164,6 +152,22 @@ class InterfacePreferences(context: Context) {
          * filter their `OnSharedPreferenceChangeListener` callbacks by it.
          */
         const val KEY_NOTIFICATION_FEED_STYLE = "notification_feed_style"
+
+        @Volatile
+        private var _mobileDataSavingFlow: MutableStateFlow<Boolean>? = null
+
+        private fun getOrInitDataSavingFlow(prefs: android.content.SharedPreferences): MutableStateFlow<Boolean> {
+            return _mobileDataSavingFlow ?: synchronized(this) {
+                _mobileDataSavingFlow ?: MutableStateFlow(prefs.getBoolean("mobile_data_saving", false)).also {
+                    _mobileDataSavingFlow = it
+                }
+            }
+        }
+
+        fun mobileDataSavingFlow(context: Context): StateFlow<Boolean> {
+            val prefs = context.applicationContext.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
+            return getOrInitDataSavingFlow(prefs).asStateFlow()
+        }
     }
 
     /** Reset all interface preferences to defaults (called on full logout). */
@@ -188,7 +192,9 @@ class InterfacePreferences(context: Context) {
             .remove("video_volume")
             .remove("mobile_data_saving")
             .remove("blockheight_tag_enabled")
+            .remove("quick_zap_amount_fiat")
             .remove(KEY_NOTIFICATION_FEED_STYLE)
             .apply()
+        getOrInitDataSavingFlow(prefs).value = false
     }
 }

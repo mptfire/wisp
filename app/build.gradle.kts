@@ -1,4 +1,3 @@
-import java.util.Properties
 import org.gradle.api.GradleException
 
 plugins {
@@ -9,40 +8,7 @@ plugins {
     alias(libs.plugins.objectbox)
 }
 
-// Fork BREEZ_API_KEY: env first, then local.properties. Only Release-variant
-// tasks are gated on it (see taskGraph.whenReady below) so debug builds,
-// testDebugUnitTest and lint run without a key.
-val breezApiKey = System.getenv("BREEZ_API_KEY")?.trim()
-    ?.takeIf { it.isNotEmpty() }
-    ?: run {
-        val localProps = rootProject.file("local.properties")
-        if (localProps.exists()) {
-            val props = Properties()
-            localProps.inputStream().use { props.load(it) }
-            props.getProperty("breez.api.key", "")?.trim() ?: ""
-        } else ""
-    }
-// Escape for the generated BuildConfig string literal.
-val breezApiKeyLiteral = breezApiKey
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
-val allowEmptyBreezKey =
-    providers.gradleProperty("allowEmptyBreezApiKey").getOrElse("false") == "true"
 
-// Release-only gate: building the Release variant without a key fails fast.
-gradle.taskGraph.whenReady {
-    val needsKey = allTasks.any {
-        it.name.contains("Release", ignoreCase = true) &&
-            !it.name.contains("UnitTest", ignoreCase = true)
-    }
-    if (needsKey && breezApiKey.isEmpty() && !allowEmptyBreezKey) {
-        throw GradleException(
-            "BREEZ_API_KEY is empty - the Release wallet would ship non-functional. " +
-                "Set env BREEZ_API_KEY or breez.api.key in local.properties, or pass " +
-                "-PallowEmptyBreezApiKey=true to build knowingly without a wallet."
-        )
-    }
-}
 
 android {
     val baseApplicationId = rootProject.extra["baseApplicationId"] as String
@@ -57,8 +23,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 101
-        versionName = "1.3.10"
+        versionCode = 102
+        versionName = "1.3.11"
         resValue("string", "app_name", "Fire Wisp")
 
         ndk {
@@ -71,9 +37,6 @@ android {
                 arguments += listOf("-DANDROID_STL=c++_shared", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5")
             }
         }
-
-        buildConfigField("String", "BREEZ_API_KEY", "\"$breezApiKeyLiteral\"")
-        buildConfigField("String", "BREEZ_SDK_VERSION", "\"${libs.versions.breez.sdk.spark.get()}\"")
     }
 
     var hasForkSigning = false
@@ -252,12 +215,6 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.objectbox.android)
     implementation(libs.objectbox.kotlin)
-    implementation(libs.breez.sdk.spark) {
-        // Wisp only uses Seed.Mnemonic; strip Breez's optional Passkey/Google auth transitives.
-        exclude(group = "androidx.credentials", module = "credentials-play-services-auth")
-        exclude(group = "com.google.android.gms", module = "play-services-auth")
-        exclude(group = "com.google.android.libraries.identity.googleid", module = "googleid")
-    }
     implementation(libs.kmp.tor.runtime)
     implementation(libs.kmp.tor.runtime.service.ui)
     implementation(libs.kmp.tor.resource.exec)

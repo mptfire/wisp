@@ -160,35 +160,76 @@ class SocialGraphDb(private val context: Context, initialPubkeyHex: String? = nu
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
-            db.execSQL("DELETE FROM wot_meta")
-            db.execSQL("DELETE FROM wot_qualified")
-            val metaStmt = db.compileStatement("""
-                INSERT INTO wot_meta (
-                    id, computed_at_epoch, first_degree_count, total_second_degree,
-                    relays_covered, first_degree_json, relay_urls_json, relay_hints_json
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-            """.trimIndent())
-            metaStmt.bindLong(1, cache.computedAtEpoch)
-            metaStmt.bindLong(2, cache.stats.firstDegreeCount.toLong())
-            metaStmt.bindLong(3, cache.stats.totalSecondDegree.toLong())
-            metaStmt.bindLong(4, cache.stats.relaysCovered.toLong())
-            metaStmt.bindString(5, json.encodeToString(cache.firstDegreePubkeys.toList()))
-            metaStmt.bindString(6, json.encodeToString(cache.relayUrls))
-            metaStmt.bindString(7, json.encodeToString(cache.relayHints.mapValues { it.value.toList() }))
-            metaStmt.executeInsert()
-
-            val qStmt = db.compileStatement("INSERT OR REPLACE INTO wot_qualified (pubkey, vouches) VALUES (?, ?)")
-            for (pk in cache.qualifiedPubkeys) {
-                qStmt.bindString(1, pk)
-                qStmt.bindLong(2, (vouchCounts[pk] ?: 1).toLong())
-                qStmt.executeInsert()
-                qStmt.clearBindings()
-            }
+            writeWotCacheInTx(db, cache, vouchCounts)
             db.setTransactionSuccessful()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save WoT cache in SQLite", e)
         } finally {
             db.endTransaction()
+        }
+    }
+
+    /**
+     * Atomically replaces the entire social graph (`followed_by`, `wot_meta`, and `wot_qualified`)
+     * inside a single SQLite transaction so an aborted or empty discovery never leaves the
+     * previous graph wiped on disk.
+     */
+    fun replaceAllAtomically(
+        followedByRows: List<Pair<String, String>>,
+        cache: ExtendedNetworkCache,
+        vouchCounts: Map<String, Int>
+    ) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM followed_by")
+            if (followedByRows.isNotEmpty()) {
+                val stmt: SQLiteStatement =
+                    db.compileStatement("INSERT OR IGNORE INTO followed_by (pubkey, follower) VALUES (?, ?)")
+                for ((pubkey, follower) in followedByRows) {
+                    stmt.bindString(1, pubkey)
+                    stmt.bindString(2, follower)
+                    stmt.executeInsert()
+                    stmt.clearBindings()
+                }
+            }
+            writeWotCacheInTx(db, cache, vouchCounts)
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to replace social graph atomically", e)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun writeWotCacheInTx(
+        db: SQLiteDatabase,
+        cache: ExtendedNetworkCache,
+        vouchCounts: Map<String, Int>
+    ) {
+        db.execSQL("DELETE FROM wot_meta")
+        db.execSQL("DELETE FROM wot_qualified")
+        val metaStmt = db.compileStatement("""
+            INSERT INTO wot_meta (
+                id, computed_at_epoch, first_degree_count, total_second_degree,
+                relays_covered, first_degree_json, relay_urls_json, relay_hints_json
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+        """.trimIndent())
+        metaStmt.bindLong(1, cache.computedAtEpoch)
+        metaStmt.bindLong(2, cache.stats.firstDegreeCount.toLong())
+        metaStmt.bindLong(3, cache.stats.totalSecondDegree.toLong())
+        metaStmt.bindLong(4, cache.stats.relaysCovered.toLong())
+        metaStmt.bindString(5, json.encodeToString(cache.firstDegreePubkeys.toList()))
+        metaStmt.bindString(6, json.encodeToString(cache.relayUrls))
+        metaStmt.bindString(7, json.encodeToString(cache.relayHints.mapValues { it.value.toList() }))
+        metaStmt.executeInsert()
+
+        val qStmt = db.compileStatement("INSERT OR REPLACE INTO wot_qualified (pubkey, vouches) VALUES (?, ?)")
+        for (pk in cache.qualifiedPubkeys) {
+            qStmt.bindString(1, pk)
+            qStmt.bindLong(2, (vouchCounts[pk] ?: 1).toLong())
+            qStmt.executeInsert()
+            qStmt.clearBindings()
         }
     }
 

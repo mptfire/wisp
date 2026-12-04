@@ -9,7 +9,6 @@ name: fork-release
 #   WISP_FORK_KEYSTORE_BASE64    - base64 of the fork release keystore (.jks)
 #   WISP_FORK_KEYSTORE_PASSWORD  - keystore password (PKCS12 key password)
 #   WISP_FORK_KEY_ALIAS          - key alias (wisp-fork)
-#   BREEZ_API_KEY                - Spark/Lightning API key (build fails without it)
 
 on:
   push:
@@ -44,10 +43,9 @@ jobs:
           WISP_FORK_KEYSTORE_BASE64: ${{ secrets.WISP_FORK_KEYSTORE_BASE64 }}
           WISP_FORK_KEYSTORE_PASSWORD: ${{ secrets.WISP_FORK_KEYSTORE_PASSWORD }}
           WISP_FORK_KEY_ALIAS: ${{ secrets.WISP_FORK_KEY_ALIAS }}
-          BREEZ_API_KEY: ${{ secrets.BREEZ_API_KEY }}
         run: |
           missing=0
-          for v in WISP_FORK_KEYSTORE_BASE64 WISP_FORK_KEYSTORE_PASSWORD WISP_FORK_KEY_ALIAS BREEZ_API_KEY; do
+          for v in WISP_FORK_KEYSTORE_BASE64 WISP_FORK_KEYSTORE_PASSWORD WISP_FORK_KEY_ALIAS; do
             if [ -z "${!v}" ]; then echo "secret $v is empty" >&2; missing=1; fi
           done
           exit $missing
@@ -71,8 +69,6 @@ jobs:
 
       - name: Unit test gate
         timeout-minutes: 8
-        env:
-          BREEZ_API_KEY: ${{ secrets.BREEZ_API_KEY }}
         run: ./gradlew --no-daemon testDebugUnitTest
 
       - name: Decode keystore
@@ -86,7 +82,6 @@ jobs:
         env:
           WISP_FORK_KEYSTORE_PASSWORD: ${{ secrets.WISP_FORK_KEYSTORE_PASSWORD }}
           WISP_FORK_KEY_ALIAS: ${{ secrets.WISP_FORK_KEY_ALIAS }}
-          BREEZ_API_KEY: ${{ secrets.BREEZ_API_KEY }}
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Resolve release tag

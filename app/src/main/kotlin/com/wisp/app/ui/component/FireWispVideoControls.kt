@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -613,6 +614,34 @@ fun FireWispVideoOverlay(
             }
         }
 
+        // Vertical left-edge volume bar for live streams
+        AnimatedVisibility(
+            visible = isLiveStream && onVolumeChange != null && showControls && streamError == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 8.dp)
+        ) {
+            VerticalEmberVolumeBar(
+                value = effectiveVolume,
+                isMuted = isMuted,
+                volumePercent = volumePercent,
+                onValueChange = {
+                    onVolumeChange?.invoke(it)
+                    interactionNonce++
+                },
+                onToggleMute = {
+                    onToggleMute()
+                    interactionNonce++
+                },
+                onDragStateChange = { dragging ->
+                    isAdjustingVolume = dragging
+                    interactionNonce++
+                }
+            )
+        }
+
         // Bottom ember scrubber, volume bar & transport bar
         AnimatedVisibility(
             visible = showControls && streamError == null,
@@ -630,7 +659,7 @@ fun FireWispVideoOverlay(
                     )
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
-                if (onVolumeChange != null) {
+                if (!isLiveStream && onVolumeChange != null) {
                     val volumeMuteIcon = when {
                         isMuted || effectiveVolume <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
                         effectiveVolume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
@@ -717,24 +746,10 @@ fun FireWispVideoOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    IconButton(
-                        onClick = {
-                            onTogglePlayPause()
-                            interactionNonce++
-                        },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    Spacer(Modifier.width(4.dp))
-
                     if (isLiveStream) {
+                        if (onVolumeChange != null) {
+                            Spacer(Modifier.width(62.dp))
+                        }
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = if (isBehindLive) Color(0xCC9A3412) else Color(0x99000000),
@@ -897,6 +912,137 @@ private fun EmberVolumeSlider(
                 .background(FireEmber)
                 .border(1.5.dp, Color.White, CircleShape)
         ) {}
+    }
+}
+
+@Composable
+private fun VerticalEmberVolumeBar(
+    value: Float,
+    isMuted: Boolean,
+    volumePercent: Int,
+    onValueChange: (Float) -> Unit,
+    onToggleMute: () -> Unit,
+    onDragStateChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val volumeMuteIcon = when {
+        isMuted || value <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
+        value < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+        else -> Icons.AutoMirrored.Filled.VolumeUp
+    }
+    var heightPx by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnDragState by rememberUpdatedState(onDragStateChange)
+    val clamped = value.coerceIn(0f, 1f)
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xBD000000))
+            .padding(horizontal = 6.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = "$volumePercent%",
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false
+        )
+        Spacer(Modifier.height(6.dp))
+        BoxWithConstraints(
+            contentAlignment = Alignment.BottomCenter,
+            modifier = Modifier
+                .width(42.dp)
+                .height(132.dp)
+                .onSizeChanged { heightPx = it.height.toFloat() }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        if (heightPx > 0f) {
+                            latestOnChange((1f - (offset.y / heightPx)).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            latestOnDragState(true)
+                            if (heightPx > 0f) {
+                                latestOnChange((1f - (offset.y / heightPx)).coerceIn(0f, 1f))
+                            }
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            latestOnDragState(false)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            latestOnDragState(false)
+                        },
+                        onVerticalDrag = { change, _ ->
+                            // Consume drag so FullScreenVideoPlayer vertical swipe-dismiss cannot trigger
+                            change.consume()
+                            if (heightPx > 0f) {
+                                latestOnChange((1f - (change.position.y / heightPx)).coerceIn(0f, 1f))
+                            }
+                        }
+                    )
+                }
+        ) {
+            val density = LocalDensity.current
+            val trackWidth = if (isDragging) 8.dp else 6.dp
+            val thumbSize = if (isDragging) 22.dp else 18.dp
+            val thumbRadiusPx = with(density) { (thumbSize / 2).toPx() }
+            val maxHeightPx = with(density) { maxHeight.toPx() }
+            val thumbOffsetY = (((1f - clamped) * maxHeightPx) - thumbRadiusPx)
+                .coerceIn(0f, (maxHeightPx - thumbRadiusPx * 2f).coerceAtLeast(0f))
+
+            Box(
+                modifier = Modifier
+                    .width(trackWidth)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.White.copy(alpha = 0.28f))
+            ) {
+                if (clamped > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .width(trackWidth)
+                            .fillMaxHeight(clamped)
+                            .background(FireEmber)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, thumbOffsetY.roundToInt()) }
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(FireEmber)
+                    .border(1.5.dp, Color.White, CircleShape)
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onToggleMute)
+        ) {
+            Icon(
+                imageVector = volumeMuteIcon,
+                contentDescription = if (isMuted) "Unmute" else "Mute",
+                tint = if (isMuted || value <= 0.01f) Color.White.copy(alpha = 0.7f) else FireEmber,
+                modifier = Modifier.size(33.dp)
+            )
+        }
     }
 }
 

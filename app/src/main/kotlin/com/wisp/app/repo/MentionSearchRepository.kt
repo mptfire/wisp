@@ -127,6 +127,7 @@ class MentionSearchRepository(
                 filters = listOf(filter),
                 timeoutMs = timeout
             ) { ev ->
+                profileRepo.updateFromEvent(ev.event)
                 val profile = ProfileData.fromEvent(ev.event) ?: return@queryRelays
                 if (seenPubkeys.add(profile.pubkey)) {
                     synchronized(relayResults) {

@@ -2,6 +2,7 @@ package com.wisp.app.repo
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.VisibleForTesting
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.wisp.app.nostr.Keys
@@ -31,21 +32,19 @@ data class AccountInfo(
     val picture: String? = null
 )
 
-class KeyRepository(private val context: Context) {
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
+class KeyRepository(context: Context) {
+    private val context: Context = context.applicationContext ?: context
+    private val masterKey: MasterKey
+    private val encPrefs: SharedPreferences
 
-    private val encPrefs: SharedPreferences = EncryptedSharedPreferences.create(
-        context,
-        "wisp_keys",
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+    init {
+        val (mk, ep) = getOrCreateEncryptedPrefs(this.context)
+        masterKey = mk
+        encPrefs = ep
+    }
 
     private var prefs: SharedPreferences =
-        context.getSharedPreferences(prefsName(getPubkeyHex()), Context.MODE_PRIVATE)
+        this.context.getSharedPreferences(prefsName(getPubkeyHex()), Context.MODE_PRIVATE)
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -517,6 +516,58 @@ class KeyRepository(private val context: Context) {
         prefs.edit().putBoolean("onboarding_done", true).apply()
 
     companion object {
+        private val encPrefsLock = Any()
+
+        @Volatile
+        private var cachedAppContext: Context? = null
+
+        @Volatile
+        private var cachedMasterKey: MasterKey? = null
+
+        @Volatile
+        private var cachedEncPrefs: SharedPreferences? = null
+
+        private fun getOrCreateEncryptedPrefs(appCtx: Context): Pair<MasterKey, SharedPreferences> {
+            val existingCtx = cachedAppContext
+            val existingMk = cachedMasterKey
+            val existingEp = cachedEncPrefs
+            if (existingCtx === appCtx && existingMk != null && existingEp != null) {
+                return existingMk to existingEp
+            }
+            return synchronized(encPrefsLock) {
+                val c = cachedAppContext
+                val mk = cachedMasterKey
+                val ep = cachedEncPrefs
+                if (c === appCtx && mk != null && ep != null) {
+                    mk to ep
+                } else {
+                    val createdMk = MasterKey.Builder(appCtx)
+                        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                        .build()
+                    val createdEp = EncryptedSharedPreferences.create(
+                        appCtx,
+                        "wisp_keys",
+                        createdMk,
+                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                    )
+                    cachedAppContext = appCtx
+                    cachedMasterKey = createdMk
+                    cachedEncPrefs = createdEp
+                    createdMk to createdEp
+                }
+            }
+        }
+
+        @VisibleForTesting
+        fun resetCacheForTest() {
+            synchronized(encPrefsLock) {
+                cachedAppContext = null
+                cachedMasterKey = null
+                cachedEncPrefs = null
+            }
+        }
+
         private fun prefsName(pubkeyHex: String?): String =
             if (pubkeyHex != null) "wisp_prefs_$pubkeyHex" else "wisp_prefs"
 

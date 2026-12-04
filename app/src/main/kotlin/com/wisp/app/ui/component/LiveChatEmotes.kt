@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import coil3.compose.AsyncImage
 
 val SAFE_ASCII_EMOTICONS: Map<String, String> = mapOf(
     ":)" to "\uD83D\uDE42",
@@ -120,12 +122,13 @@ fun convertTrailingAsciiEmoticons(text: String): String {
 @Composable
 fun StandardLiveChatEmotePopup(
     onSelect: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    resolvedEmojis: Map<String, String> = emptyMap()
 ) {
     Popup(
         alignment = Alignment.BottomStart,
         onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true)
+        properties = PopupProperties(focusable = false)
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
@@ -141,6 +144,25 @@ fun StandardLiveChatEmotePopup(
                 horizontalArrangement = Arrangement.Start,
                 verticalArrangement = Arrangement.Center
             ) {
+                resolvedEmojis.entries.forEach { (shortcode, url) ->
+                    if (url.startsWith("https://", ignoreCase = true)) {
+                        Box(
+                            modifier = Modifier
+                                .clickable {
+                                    onSelect(":$shortcode:")
+                                    onDismiss()
+                                }
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AsyncImage(
+                                model = url,
+                                contentDescription = ":$shortcode:",
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
                 STANDARD_LIVE_CHAT_EMOTES.forEach { emoji ->
                     Box(
                         modifier = Modifier

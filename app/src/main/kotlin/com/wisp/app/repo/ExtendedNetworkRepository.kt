@@ -2,6 +2,8 @@ package com.wisp.app.repo
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.Filter
@@ -80,7 +82,7 @@ class ExtendedNetworkRepository(
     private val qualifiedVouchCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var discoveryTotal = 0
     @Volatile private var discoveryInProgress = false
-
+    @Volatile private var lastAutoRefreshAttemptMs = 0L
 
     companion object {
         private const val TAG = "ExtendedNetworkRepo"
@@ -91,6 +93,8 @@ class ExtendedNetworkRepository(
         private const val MAX_EXTENDED_RELAYS = 100
         private const val MAX_AUTHORS_PER_RELAY = 300
         private const val STALE_HOURS = 24
+        private const val METERED_STALE_HOURS = 72
+        private const val AUTO_REFRESH_COOLDOWN_MS = 60 * 60_000L
         private const val STALE_DRIFT_THRESHOLD = 0.10
 
         private fun prefsName(pubkeyHex: String?): String =
@@ -145,6 +149,44 @@ class ExtendedNetworkRepository(
         val symmetric = (currentFollows - cachedFollows).size + (cachedFollows - currentFollows).size
         val driftRatio = symmetric.toDouble() / cachedFollows.size.coerceAtLeast(1)
         return driftRatio > STALE_DRIFT_THRESHOLD
+    }
+
+    fun isUnmeteredNetwork(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    /**
+     * Evaluates whether a background WoT refresh should run without blocking startup.
+     * - Respects Data Saver unconditionally (`!isDataSaver`).
+     * - On unmetered/Wi-Fi: refreshes when missing or stale (>= 24h or >10% follow drift).
+     * - On metered/cellular: refreshes only when critically stale (>= 72h).
+     */
+    suspend fun maybeAutoRefreshInBackground(isDataSaver: Boolean, hasFollows: Boolean): Boolean {
+        if (discoveryInProgress || !hasFollows || isDataSaver) return false
+        val nowMs = System.currentTimeMillis()
+        if (lastAutoRefreshAttemptMs > 0L && nowMs - lastAutoRefreshAttemptMs < AUTO_REFRESH_COOLDOWN_MS) {
+            return false
+        }
+        val cache = _cachedNetwork.value
+        val unmetered = isUnmeteredNetwork()
+        val shouldRun = if (cache == null) {
+            unmetered
+        } else {
+            val ageHours = (nowMs / 1000 - cache.computedAtEpoch) / 3600
+            if (unmetered) {
+                ageHours >= STALE_HOURS || isCacheStale(cache)
+            } else {
+                ageHours >= METERED_STALE_HOURS
+            }
+        }
+        if (!shouldRun) return false
+        lastAutoRefreshAttemptMs = nowMs
+        discoverNetwork()
+        return _discoveryState.value is DiscoveryState.Complete
     }
 
     suspend fun discoverNetwork() {
@@ -242,15 +284,14 @@ class ExtendedNetworkRepository(
             }
 
             // Step 2: Parse follow lists, count 2nd-degree appearances, collect relay hints.
-            // Write followedBy pairs to SQLite in batches to avoid OOM.
+            // Keep rows in memory until discovery completes so an aborted run or account
+            // switch never wipes the previously persisted SQLite graph.
             val followCount = firstDegree.size
             _discoveryState.value = DiscoveryState.BuildingGraph(0, followCount)
-            socialGraphDb.clearAll()
             val relayHints = mutableMapOf<String, MutableSet<String>>()
-            var totalDbRows = 0
-            val secondDegreeCount = withContext(Dispatchers.Default) {
+            val (secondDegreeCount, followedByRows) = withContext(Dispatchers.Default) {
                 val counts = mutableMapOf<String, Int>()
-                val batch = mutableListOf<Pair<String, String>>()
+                val rows = ArrayList<Pair<String, String>>(pendingFollowLists.size * 32)
                 var processed = 0
                 for ((_, event) in pendingFollowLists) {
                     val entries = Nip02.parseFollowList(event)
@@ -260,7 +301,7 @@ class ExtendedNetworkRepository(
                         if (!seenInList.add(pk)) continue
                         // Always record followedBy (including for own pubkey)
                         // so the social graph shows followers-in-network on all profiles.
-                        batch.add(pk to event.pubkey)
+                        rows.add(pk to event.pubkey)
 
                         if (pk != myPubkey && pk !in firstDegreeSet) {
                             counts[pk] = (counts[pk] ?: 0) + 1
@@ -271,23 +312,16 @@ class ExtendedNetworkRepository(
                         }
                     }
                     processed++
-                    if (batch.size >= 5000) {
-                        totalDbRows += batch.size
-                        socialGraphDb.insertBatch(batch)
-                        batch.clear()
+                    if (processed % 25 == 0) {
                         _discoveryState.value = DiscoveryState.BuildingGraph(processed, followCount)
                     }
                 }
-                if (batch.isNotEmpty()) {
-                    totalDbRows += batch.size
-                    socialGraphDb.insertBatch(batch)
-                }
-                counts
+                counts to rows
             }
             _discoveryState.value = DiscoveryState.BuildingGraph(followCount, followCount)
 
             _discoveryState.value = DiscoveryState.ComputingNetwork(secondDegreeCount.size)
-            Log.d(TAG, "Social graph: inserted $totalDbRows followedBy rows, ${secondDegreeCount.size} unique 2nd-degree follows")
+            Log.d(TAG, "Social graph: collected ${followedByRows.size} followedBy rows, ${secondDegreeCount.size} unique 2nd-degree follows")
 
             // Step 3: Filter to qualified (threshold) and exclude muted
             val minVouches = safetyPrefs?.wotMinVouches?.value ?: DEFAULT_THRESHOLD
@@ -301,12 +335,33 @@ class ExtendedNetworkRepository(
             Log.d(TAG, "Qualified ${qualified.size} pubkeys (threshold >= $minVouches)")
 
             if (qualified.isEmpty()) {
+                if (this.pubkeyHex != myPubkey) {
+                    Log.w(TAG, "Account changed during discovery ($myPubkey != ${this.pubkeyHex}); discarding results")
+                    return
+                }
                 val stats = NetworkStats(
                     firstDegreeCount = firstDegree.size,
                     totalSecondDegree = secondDegreeCount.size,
                     qualifiedCount = 0,
                     relaysCovered = 0
                 )
+                val emptyCache = ExtendedNetworkCache(
+                    qualifiedPubkeys = emptySet(),
+                    firstDegreePubkeys = firstDegreeSet,
+                    computedAtEpoch = System.currentTimeMillis() / 1000,
+                    stats = stats,
+                    relayUrls = emptyList(),
+                    relayHints = emptyMap()
+                )
+                withContext(Dispatchers.IO) {
+                    if (this@ExtendedNetworkRepository.pubkeyHex == myPubkey) {
+                        socialGraphDb.replaceAllAtomically(followedByRows, emptyCache, emptyMap())
+                    }
+                }
+                if (this.pubkeyHex != myPubkey) return
+                _cachedNetwork.value = emptyCache
+                qualifiedVouchCounts.clear()
+                pendingFollowLists.clear()
                 _discoveryState.value = DiscoveryState.Complete(stats)
                 return
             }
@@ -401,10 +456,27 @@ class ExtendedNetworkRepository(
                 relayHints = qualifiedHints
             )
 
+            // Guard against account switch completing while network queries were in flight.
+            if (this.pubkeyHex != myPubkey) {
+                Log.w(TAG, "Account changed during discovery ($myPubkey != ${this.pubkeyHex}); discarding results")
+                return
+            }
+
+            withContext(Dispatchers.IO) {
+                if (this@ExtendedNetworkRepository.pubkeyHex == myPubkey) {
+                    socialGraphDb.replaceAllAtomically(followedByRows, cache, qualifiedEntries)
+                }
+            }
+            if (this.pubkeyHex != myPubkey) {
+                Log.w(TAG, "Account changed during atomic DB commit; discarding in-memory cache update")
+                return
+            }
+            if (prefs.contains("cache")) {
+                prefs.edit().remove("cache").apply()
+            }
             _cachedNetwork.value = cache
             qualifiedVouchCounts.clear()
             qualifiedVouchCounts.putAll(qualifiedEntries)
-            saveCache(cache, qualifiedEntries)
             pendingFollowLists.clear()
 
             Log.d(TAG, "Discovery complete: ${stats.qualifiedCount} qualified, ${stats.relaysCovered} relays")

@@ -8,7 +8,6 @@ import androidx.security.crypto.MasterKey
 import com.wisp.app.nostr.Keys
 import com.wisp.app.nostr.Nip46
 import com.wisp.app.nostr.toHex
-import com.wisp.app.repo.FiatPreferences
 import com.wisp.app.repo.SigningMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,12 +49,12 @@ class OnboardingAccountIsolationTest {
     }
 
     @Test
-    fun cancellingSecondAccountOnboardingPreservesExistingAccountsBunkerAndSparkPrefs() {
+    fun cancellingSecondAccountOnboardingPreservesExistingAccountsBunker() {
         val app = RuntimeEnvironment.getApplication() as Application
         withMockedEncryptedPrefs(app) {
             val auth1 = AuthViewModel(app)
 
-            // Seed Account A (local) and Account B-bunker (bunker) + Spark seed storage for A
+            // Seed Account A (local) and Account B-bunker (bunker)
             val keysA = Keys.generate()
             val pubA = keysA.pubkey.toHex()
             auth1.keyRepo.saveKeypair(keysA)
@@ -63,16 +62,6 @@ class OnboardingAccountIsolationTest {
             auth1.keyRepo.reloadPrefs(pubA)
             auth1.keyRepo.markOnboardingComplete()
             keysA.wipe()
-
-            // Simulate Spark wallet seed stored in per-account encrypted prefs
-            val sparkPrefsA = EncryptedSharedPreferences.create(
-                app,
-                "wisp_spark_$pubA",
-                MasterKey.Builder(app).build(),
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-            sparkPrefsA.edit().putString("spark_mnemonic", "abandon abandon about").apply()
 
             val clientKeys = Keys.generate()
             val bunkerSession = Nip46.BunkerSession(
@@ -86,11 +75,8 @@ class OnboardingAccountIsolationTest {
             auth1.keyRepo.markOnboardingComplete()
             clientKeys.wipe()
 
-            // Switch active back to Account A and set custom Fiat preference
+            // Switch active back to Account A
             auth1.switchAccount(pubA)
-            val fiatPrefs = FiatPreferences.get(app)
-            fiatPrefs.setFiatMode(false)
-            fiatPrefs.setCurrency("EUR")
 
             // Begin adding a new account C via signUp()
             auth1.previousAccountPubkey = pubA
@@ -101,9 +87,6 @@ class OnboardingAccountIsolationTest {
             assertFalse(pubC == pubA)
             assertFalse(auth1.keyRepo.isKeyBackupConfirmed(pubC))
             assertTrue(auth1.keyRepo.isKeyBackupConfirmed(pubA))
-            // Existing user's Fiat settings must not be clobbered by adding an account
-            assertFalse(fiatPrefs.isFiatMode())
-            assertEquals("EUR", fiatPrefs.getCurrency())
 
             // Cancel / Back on onboarding backup or profile screen
             val restored = auth1.cancelPendingOnboarding()
@@ -118,8 +101,7 @@ class OnboardingAccountIsolationTest {
             assertTrue(bunkerSession.userPubkeyHex in remainingPubkeys)
             assertFalse(pubC in remainingPubkeys)
 
-            // Bunker session & Spark wallet mnemonic remain intact
-            assertEquals("abandon abandon about", sparkPrefsA.getString("spark_mnemonic", null))
+            // Bunker session remains intact
             auth1.switchAccount(bunkerSession.userPubkeyHex)
             assertEquals(bunkerSession, auth1.keyRepo.getBunkerSession())
             assertNotNull(auth1.keyRepo.getAccountList().find { it.pubkeyHex == pubA })

@@ -15,6 +15,7 @@ data class LiveChatMessage(
     val blockHeight: Long? = null,
     val replyToId: String? = null,
     val reactions: Map<String, List<String>> = emptyMap(),
+    val reactionEmojiTags: Map<String, String> = emptyMap(),
     val emojiTags: Map<String, String> = emptyMap(),
     val isZapAnnouncement: Boolean = false,
     val zapAmountSats: Long = 0
@@ -163,16 +164,35 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         }
     }
 
-    fun addReaction(aTagValue: String, messageId: String, reactorPubkey: String, emoji: String) {
+    fun addReaction(
+        aTagValue: String,
+        messageId: String,
+        reactorPubkey: String,
+        emoji: String,
+        emojiUrl: String? = null
+    ) {
         val key = Nip53.normalizeATag(aTagValue) ?: aTagValue
         val msgs = chatMessages[key] ?: return
+        val safeUrl = emojiUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
         synchronized(msgs) {
             val idx = msgs.indexOfFirst { it.id == messageId }
             if (idx < 0) return
             val msg = msgs[idx]
             val current = msg.reactions[emoji] ?: emptyList()
-            if (reactorPubkey in current) return
-            msgs[idx] = msg.copy(reactions = msg.reactions + (emoji to (current + reactorPubkey)))
+            val updatedEmojiTags = if (safeUrl != null && emoji !in msg.reactionEmojiTags) {
+                msg.reactionEmojiTags + (emoji to safeUrl)
+            } else msg.reactionEmojiTags
+            val alreadyReacted = reactorPubkey in current
+            if (alreadyReacted && updatedEmojiTags === msg.reactionEmojiTags) return
+            val nextReactions = if (alreadyReacted) {
+                msg.reactions
+            } else {
+                msg.reactions + (emoji to (current + reactorPubkey))
+            }
+            msgs[idx] = msg.copy(
+                reactions = nextReactions,
+                reactionEmojiTags = updatedEmojiTags
+            )
         }
         if (key == currentStreamKey) {
             emitCurrentChat()

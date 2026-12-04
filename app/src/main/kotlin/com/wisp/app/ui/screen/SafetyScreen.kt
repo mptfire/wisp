@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.wisp.app.R
+import com.wisp.app.repo.DiscoveryState
 import com.wisp.app.repo.ExtendedNetworkCache
 import com.wisp.app.nostr.toNpub
 import com.wisp.app.repo.MuteRepository
@@ -59,8 +60,9 @@ fun SafetyScreen(
     onChanged: () -> Unit = {},
     safetyPrefs: SafetyPreferences? = null,
     cachedNetwork: StateFlow<ExtendedNetworkCache?>? = null,
+    discoveryState: StateFlow<DiscoveryState>? = null,
     isNetworkReady: () -> Boolean = { false },
-    onNavigateToSocialGraph: () -> Unit = {},
+    onRefreshWot: () -> Unit = {},
     onWotToggled: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -105,12 +107,13 @@ fun SafetyScreen(
             }
 
             when (selectedTab) {
-                0 -> if (safetyPrefs != null && cachedNetwork != null) {
+                0 -> if (safetyPrefs != null && cachedNetwork != null && discoveryState != null) {
                     SafetyFiltersTab(
                         safetyPrefs = safetyPrefs,
                         cachedNetwork = cachedNetwork,
+                        discoveryState = discoveryState,
                         isNetworkReady = isNetworkReady,
-                        onNavigateToSocialGraph = onNavigateToSocialGraph,
+                        onRefreshWot = onRefreshWot,
                         onWotToggled = onWotToggled
                     )
                 }

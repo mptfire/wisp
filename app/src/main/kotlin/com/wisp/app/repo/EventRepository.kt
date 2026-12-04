@@ -192,9 +192,6 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     // Author filter: null = show all, non-null = only show events from these pubkeys
     private val _authorFilter = MutableStateFlow<Set<String>?>(null)
 
-    // Kind filter: null = show all, non-null = only show events with these kinds in the feed
-    private var _kindFilter: Set<Int>? = null
-
     private val _newNoteCount = MutableStateFlow(0)
     val newNoteCount: StateFlow<Int> = _newNoteCount
     var countNewNotes = false
@@ -530,8 +527,14 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     private val WOT_EXEMPT_KINDS = intArrayOf(0, 3, 4, 10002, 10050, 1059, 13, 14)
 
-    fun isWotFiltered(pubkey: String, kind: Int): Boolean {
-        if (safetyPrefs?.wotFilterEnabled?.value != true) return false
+    fun isWotFiltered(pubkey: String, kind: Int): Boolean =
+        isWotFilteredWithFlag(safetyPrefs?.wotFilterEnabled?.value == true, pubkey, kind)
+
+    fun isNotificationWotFiltered(pubkey: String, kind: Int): Boolean =
+        isWotFilteredWithFlag(safetyPrefs?.wotFilterNotificationsEnabled?.value == true, pubkey, kind)
+
+    private fun isWotFilteredWithFlag(enabled: Boolean, pubkey: String, kind: Int): Boolean {
+        if (!enabled) return false
         val netRepo = extendedNetworkRepo ?: return false
         // Only a missing cache fails open; a stale cache still filters using its
         // qualified set as a best-effort approximation (isNetworkReady would
@@ -926,13 +929,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     private fun effectiveSortTime(event: NostrEvent): Long =
         feedSortTime.get(event.id) ?: event.created_at
 
-    /** True if [event] belongs in the filtered feed under the current author/kind filter. */
+    /** True if [event] belongs in the filtered feed under the current author filter. */
     private fun passesFilter(event: NostrEvent): Boolean {
         val authorFilter = _authorFilter.value
-        val kindFilter = _kindFilter
-        val authorOk = authorFilter == null || event.pubkey in authorFilter || isRepostedByAny(event.id, authorFilter)
-        val kindOk = kindFilter == null || event.kind in kindFilter
-        return authorOk && kindOk
+        return authorFilter == null || event.pubkey in authorFilter || isRepostedByAny(event.id, authorFilter)
     }
 
     /**
@@ -1820,14 +1820,8 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         rebuildFilteredFeed()
     }
 
-    fun setKindFilter(kinds: Set<Int>?) {
-        _kindFilter = kinds
-        Log.d("GALLERY", "[EventRepo] setKindFilter kinds=$kinds")
-        rebuildFilteredFeed()
-    }
-
     /**
-     * Full rebuild of the filtered feed from the master feedList. Used when the author/kind
+     * Full rebuild of the filtered feed from the master feedList. Used when the author
      * filter changes (rare, user-initiated) or after a bulk feedList repopulation. feedList is
      * already sorted, so the rebuilt filteredFeed is a correctly-ordered subsequence.
      */
@@ -1843,7 +1837,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             }
             ArrayList(filteredFeed)
         }
-        Log.d("GALLERY", "[EventRepo] rebuildFilteredFeed: filtered=${rebuilt.size} kindFilter=${_kindFilter} authorFilter=${_authorFilter.value?.size}")
+        Log.d("GALLERY", "[EventRepo] rebuildFilteredFeed: filtered=${rebuilt.size} authorFilter=${_authorFilter.value?.size}")
         _feed.value = rebuilt
     }
 

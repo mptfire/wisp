@@ -2,6 +2,7 @@ package com.wisp.app.viewmodel
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import com.wisp.app.nostr.Bip39
 import com.wisp.app.nostr.Keys
 import com.wisp.app.nostr.Nip19
 import com.wisp.app.nostr.Nip06
@@ -11,10 +12,8 @@ import com.wisp.app.nostr.Nip49
 import com.wisp.app.nostr.hexToByteArray
 import com.wisp.app.nostr.toHex
 import com.wisp.app.repo.AccountInfo
-import com.wisp.app.repo.FiatPreferences
 import com.wisp.app.repo.KeyRepository
 import com.wisp.app.repo.SigningMode
-import com.wisp.app.repo.SparkRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -67,7 +66,6 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
 
     fun signUp(): Boolean {
         return try {
-            val existingCount = keyRepo.getAccountList().size
             val keypair = Keys.generate()
             val pubkeyHex = keypair.pubkey.toHex()
             val npub = Nip19.npubEncode(keypair.pubkey)
@@ -81,13 +79,6 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
             _npub.value = npub
             _signingMode.value = SigningMode.LOCAL
             _error.value = null
-            // Brand-new first accounts default to Fiat Mode (USD). Adding a secondary
-            // account or returning-user logins do not overwrite existing preferences.
-            if (!isAddingAccount && existingCount == 0) {
-                val fiatPrefs = FiatPreferences.get(getApplication())
-                fiatPrefs.setFiatMode(true)
-                fiatPrefs.setCurrency("USD")
-            }
             true
         } catch (e: Exception) {
             _error.value = "Failed to generate keys: ${e.message}"
@@ -112,7 +103,7 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
             lowered.startsWith("npub1") -> loginWithNpub(lowered)
             lowered.startsWith("nprofile1") -> loginWithNprofile(lowered)
             lowered.startsWith("ncryptsec1") -> loginWithNcryptsec(lowered)
-            SparkRepository.normalizeMnemonic(stripped).split(Regex("\\s+")).size >= 12 -> loginWithMnemonic(stripped)
+            Bip39.normalizeMnemonic(stripped).split(Regex("\\s+")).size >= 12 -> loginWithMnemonic(stripped)
             lowered.length == 64 && lowered.all { it in '0'..'9' || it in 'a'..'f' } -> loginWithPubkeyHex(lowered)
             else -> {
                 _error.value = "Invalid key format — enter an nsec, npub, bunker://, recovery phrase, or ncryptsec backup"

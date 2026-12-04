@@ -37,7 +37,6 @@ import com.wisp.app.repo.MuteRepository
 import com.wisp.app.repo.Nip05Repository
 import com.wisp.app.repo.NotificationRepository
 import com.wisp.app.repo.NwcRepository
-import com.wisp.app.repo.SparkRepository
 import com.wisp.app.repo.WalletModeRepository
 import com.wisp.app.repo.PinRepository
 import com.wisp.app.repo.ProfileRepository
@@ -53,6 +52,7 @@ import com.wisp.app.nostr.NostrSigner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -96,7 +96,6 @@ class StartupCoordinator(
     private val relayInfoRepo: RelayInfoRepository,
     private val nip05Repo: Nip05Repository,
     private val nwcRepo: NwcRepository,
-    private val sparkRepo: SparkRepository,
     private val walletModeRepo: WalletModeRepository,
     private val dmRepo: DmRepository,
     private val liveStreamRepo: LiveStreamRepository?,
@@ -121,6 +120,7 @@ class StartupCoordinator(
     private var startupJob: Job? = null
     private var healthSnapshotJob: Job? = null
     private var notifSeedJob: Job? = null
+    private var feedSeedStage2Job: Job? = null
     private var localRelayJob: Job? = null
 
     var relaysInitialized = false
@@ -138,6 +138,7 @@ class StartupCoordinator(
         startupJob?.cancel()
         healthSnapshotJob?.cancel()
         notifSeedJob?.cancel()
+        feedSeedStage2Job?.cancel()
         localRelayJob?.cancel()
         feedSub.reset()
 
@@ -197,7 +198,6 @@ class StartupCoordinator(
         deletedEventsRepo.reload(newPubkey)
         interestRepo.reload(newPubkey)
         nwcRepo.reload(newPubkey)
-        sparkRepo.reload(newPubkey)
         walletModeRepo.reload(newPubkey)
         relayScoreBoard.reload(newPubkey)
         healthTracker.reload(newPubkey)
@@ -261,19 +261,36 @@ class StartupCoordinator(
 
     private suspend fun seedFeedFromObjectBox(follows: List<String>) {
         feedSub.applyAuthorFilterForFeedType(feedSub.feedType.value)
-        eventPersistence?.let { persistence ->
-            val seedAuthors = (follows.toSet() + listOfNotNull(getUserPubkey()))
-                .ifEmpty { null }
-            val cached = withContext(processingContext) {
-                persistence.seedCache(limit = 2000, authors = seedAuthors)
+        val persistence = eventPersistence ?: return
+        val expectedPubkey = getUserPubkey()
+        val seedAuthors = (follows.toSet() + listOfNotNull(expectedPubkey))
+            .ifEmpty { null }
+        val stage1 = withContext(processingContext) {
+            persistence.seedCacheStage1(limit = 100, authors = seedAuthors, selfPubkey = expectedPubkey)
+        }
+        if (getUserPubkey() != expectedPubkey) return
+        if (stage1.events.isNotEmpty()) {
+            withContext(processingContext) {
+                if (getUserPubkey() != expectedPubkey) return@withContext
+                eventRepo.seedFromObjectBox(stage1.events)
+                eventRepo.rebuildFeedFromCache()
             }
-            if (cached.isNotEmpty()) {
-                withContext(processingContext) {
-                    eventRepo.seedFromObjectBox(cached)
-                    eventRepo.rebuildFeedFromCache()
-                }
-                Log.d("StartupCoord", "Seeded ${cached.size} events from ObjectBox into feed cache")
-            }
+            Log.d("StartupCoord", "Stage 1 seeded ${stage1.events.size} events from ObjectBox")
+        }
+        val cursor = stage1.oldestCreatedAt ?: return
+        feedSeedStage2Job?.cancel()
+        feedSeedStage2Job = scope.launch(processingContext) {
+            val stage2 = persistence.seedCacheStage2(
+                maxCreatedAt = cursor,
+                excludeIds = stage1.displayEventIds,
+                limit = 1900,
+                authors = seedAuthors
+            )
+            ensureActive()
+            if (getUserPubkey() != expectedPubkey || stage2.isEmpty()) return@launch
+            eventRepo.seedFromObjectBox(stage2)
+            eventRepo.rebuildFeedFromCache()
+            Log.d("StartupCoord", "Stage 2 seeded ${stage2.size} additional events from ObjectBox")
         }
     }
 
@@ -976,7 +993,7 @@ class StartupCoordinator(
 
     /**
      * Integrate an already-computed extended network into the relay pool and feed.
-     * Called after SocialGraphScreen finishes discovery.
+     * Called after background or manual WoT discovery completes.
      */
     fun integrateExtendedNetwork() {
         scope.launch {

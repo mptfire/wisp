@@ -20,7 +20,6 @@ import com.wisp.app.nostr.Nip30
 import com.wisp.app.nostr.Nip18
 import com.wisp.app.nostr.Nip19
 import com.wisp.app.nostr.Nip22
-import com.wisp.app.nostr.Nip37
 import com.wisp.app.nostr.Nip68
 import com.wisp.app.nostr.Nip71
 import com.wisp.app.nostr.Nip69
@@ -220,7 +219,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         _uploadedMediaMeta[url]?.mimeType?.startsWith("image/") == true
 
     companion object {
-        val SCHEDULER_RELAYS: List<String> = emptyList()
         const val MAX_GALLERY_IMAGES = 21
     }
 
@@ -250,23 +248,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
 
     private val _zapPollConsensus = MutableStateFlow<Int?>(null)
     val zapPollConsensus: StateFlow<Int?> = _zapPollConsensus
-
-    private val _scheduleEnabled = MutableStateFlow(false)
-    val scheduleEnabled: StateFlow<Boolean> = _scheduleEnabled
-
-    private val _scheduleTimestamp = MutableStateFlow<Long?>(null)
-    val scheduleTimestamp: StateFlow<Long?> = _scheduleTimestamp
-
-    fun toggleSchedule() {
-        editDuringPublication()
-        _scheduleEnabled.value = !_scheduleEnabled.value
-        if (!_scheduleEnabled.value) _scheduleTimestamp.value = null
-    }
-
-    fun setScheduleTimestamp(epochSeconds: Long) {
-        editDuringPublication()
-        _scheduleTimestamp.value = epochSeconds
-    }
 
     fun togglePoll() {
         editDuringPublication()
@@ -332,9 +313,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
     private var dmRepo: DmRepository? = null
     private var relayListRepo: RelayListRepository? = null
     private var initialized = false
-
-    var currentDraftId: String? = null
-        private set
 
     fun init(
         profileRepo: ProfileRepository,
@@ -690,18 +668,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
             return
         }
 
-        if (_scheduleEnabled.value) {
-            val ts = _scheduleTimestamp.value
-            if (ts == null) {
-                _error.value = getApplication<Application>().getString(R.string.error_schedule_date_required)
-                return
-            }
-            if (ts <= System.currentTimeMillis() / 1000) {
-                _error.value = getApplication<Application>().getString(R.string.error_schedule_future)
-                return
-            }
-        }
-
         val interfacePrefs = InterfacePreferences(getApplication())
         val isReply = replyTo != null
         val useTimer = interfacePrefs.isPostUndoTimerEnabled() && (!isReply || interfacePrefs.isPostUndoTimerForReplies())
@@ -959,9 +925,7 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
             tags.add(listOf("client", "Wisp"))
         }
 
-        if (eventKind in setOf(1, Nip22.KIND_COMMENT, 20, 21, 22, 1068, 6969) &&
-            !(_scheduleEnabled.value && _scheduleTimestamp.value != null)
-        ) {
+        if (eventKind in setOf(1, Nip22.KIND_COMMENT, 20, 21, 22, 1068, 6969)) {
             val stamped = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
                 tags,
                 enabled = interfacePrefs.isBlockHeightTagEnabled()
@@ -970,45 +934,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                 tags.clear()
                 tags.addAll(stamped)
             }
-        }
-
-        // Scheduled post — sign with future created_at and send to scheduler relays
-        if (_scheduleEnabled.value && _scheduleTimestamp.value != null) {
-            val scheduledAt = _scheduleTimestamp.value!!
-            val event = signer.signEvent(kind = eventKind, content = finalContent, tags = tags, createdAt = scheduledAt)
-            val msg = ClientMessage.event(event)
-            var sentCount = 0
-            for (url in SCHEDULER_RELAYS) {
-                // Pre-approve auth so the relay auto-signs without prompting
-                relayPool.autoApproveRelayAuth(url)
-                // Connect without sending anything — relay will issue AUTH challenge on open
-                relayPool.connectEphemeralRelay(url)
-                // Wait for auth to complete before sending the EVENT (up to 5s)
-                withTimeoutOrNull(5_000) {
-                    relayPool.authCompleted.first { it == url }
-                }
-                if (relayPool.sendToRelayOrEphemeral(url, msg, skipBadCheck = true)) sentCount++
-            }
-            if (sentCount == 0) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                _error.value = getApplication<Application>().getString(R.string.error_scheduler_relay)
-                _publishing.value = false
-                return 0
-            }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            deleteDraftOnPublish(relayPool, signer)
-            _content.value = TextFieldValue()
-            _mentions.value = emptyList()
-            savedStateHandle.remove<String>("draft_content")
-            savedStateHandle.remove<Array<String>>("draft_mentions")
-            _uploadedUrls.value = emptyList()
-            _uploadedMediaMeta.clear()
-            _altTexts.value = emptyMap()
-            _error.value = null
-            _publishing.value = false
-            _scheduleEnabled.value = false
-            _scheduleTimestamp.value = null
-            return sentCount
         }
 
         // Pubkeys whose inbox relays should also receive this note: the reply target plus
@@ -1043,7 +968,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                 return 0
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            deleteDraftOnPublish(relayPool, signer)
             _content.value = TextFieldValue()
             _mentions.value = emptyList()
             savedStateHandle.remove<String>("draft_content")
@@ -1071,7 +995,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                 eventRepo?.addReplyCount(rootId, event.id)
             }
         }
-        deleteDraftOnPublish(relayPool, signer)
         _content.value = TextFieldValue()
         savedStateHandle.remove<String>("draft_content")
         _uploadedUrls.value = emptyList()
@@ -1128,7 +1051,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         }
 
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        deleteDraftOnPublish(relayPool, signer)
         _content.value = TextFieldValue()
         _mentions.value = emptyList()
         savedStateHandle.remove<String>("draft_content")
@@ -1276,101 +1198,8 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         return sampleSize
     }
 
-    fun loadDraft(draft: Nip37.Draft) {
-        cancelPublish()
-        currentDraftId = draft.dTag
-        val text = draft.content
-        _content.value = TextFieldValue(text, TextRange(text.length))
-        savedStateHandle["draft_content"] = text
-        // Re-apply descriptions saved with the draft (imeta inner tags keyed
-        // by URL). Entries for URLs the user re-attaches resurface on the
-        // chips; undescribed uploads are unaffected.
-        _altTexts.value = com.wisp.app.ui.component.parseImetaTags(draft.tags)
-            .mapNotNull { (url, meta) -> meta.alt?.let { url to it } }
-            .toMap()
-    }
-
-    fun saveDraft(
-        relayPool: RelayPool,
-        replyTo: NostrEvent?,
-        signer: NostrSigner?
-    ) {
-        // Materialize @mentions into nostr:nprofile URIs so the draft is restorable as a standalone text.
-        val (materialized, _) = materializeMentions(_content.value.text, _mentions.value)
-        val text = materialized.trim()
-        if (text.isBlank() || signer == null) return
-
-        val draftId = currentDraftId ?: Nip37.newDraftId()
-        currentDraftId = draftId
-
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            try {
-                val innerTags = mutableListOf<List<String>>()
-                if (replyTo != null) {
-                    if (replyTo.kind == Nip22.KIND_COMMENT) {
-                        innerTags.addAll(Nip22.buildCommentTags(replyTo))
-                    } else {
-                        innerTags.addAll(Nip10.buildReplyTags(replyTo))
-                    }
-                }
-                val innerKind = if (replyTo?.kind == Nip22.KIND_COMMENT) Nip22.KIND_COMMENT else 1
-                // Alt text rides in the draft as imeta inner tags keyed by URL
-                // so a restored draft can re-apply the descriptions. Only
-                // described images get a tag.
-                for ((draftAltUrl, draftAlt) in _altTexts.value) {
-                    val normalizedAlt = com.wisp.app.ui.component.normalizeAltBreaks(draftAlt)
-                    if (normalizedAlt.isNotEmpty()) {
-                        innerTags.add(listOf("imeta", "url $draftAltUrl", "alt $normalizedAlt"))
-                    }
-                }
-                val innerJson = Nip37.serializeDraftContent(
-                    pubkeyHex = signer.pubkeyHex,
-                    innerKind = innerKind,
-                    content = text,
-                    tags = innerTags
-                )
-                val encrypted = signer.nip44Encrypt(innerJson, signer.pubkeyHex)
-                val wrapperTags = Nip37.buildDraftTags(draftId, innerKind)
-                val event = signer.signEvent(
-                    kind = Nip37.KIND_DRAFT,
-                    content = encrypted,
-                    tags = wrapperTags
-                )
-                relayPool.sendToWriteRelays(ClientMessage.event(event))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Save draft", e))
-            }
-        }
-    }
-
-    fun deleteDraftOnPublish(relayPool: RelayPool, signer: NostrSigner?) {
-        val dTag = currentDraftId ?: return
-        if (signer == null) return
-        currentDraftId = null
-
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            try {
-                // Blank content goes unencrypted because NIP-44 requires 1..65535 plaintext bytes.
-                val tags = Nip37.buildDraftTags(dTag, 1)
-                val event = signer.signEvent(
-                    kind = Nip37.KIND_DRAFT,
-                    content = "",
-                    tags = tags
-                )
-                relayPool.sendToWriteRelays(ClientMessage.event(event))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Clear draft", e))
-            }
-        }
-    }
-
     fun clear() {
         cancelPublish()
-        currentDraftId = null
         _content.value = TextFieldValue()
         _mentions.value = emptyList()
         savedStateHandle.remove<String>("draft_content")
@@ -1395,8 +1224,6 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         _zapPollMinSats.value = null
         _zapPollMaxSats.value = null
         _zapPollConsensus.value = null
-        _scheduleEnabled.value = false
-        _scheduleTimestamp.value = null
         clearMentionState()
     }
 }

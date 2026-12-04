@@ -174,7 +174,7 @@ class NotificationRepository(
      * its qualified set as a best-effort approximation.
      */
     private fun isWotFiltered(event: NostrEvent): Boolean {
-        if (safetyPrefs?.wotFilterEnabled?.value != true) return false
+        if (safetyPrefs?.wotFilterNotificationsEnabled?.value != true) return false
         val netRepo = extendedNetworkRepo ?: return false
         if (!netRepo.hasCachedNetwork()) return false
         val pubkeyToCheck = if (event.kind == 9735) {
@@ -190,7 +190,7 @@ class NotificationRepository(
      * is toggled back off — the list repopulates from persistence on next launch.
      */
     fun refilterWot() {
-        if (safetyPrefs?.wotFilterEnabled?.value != true) return
+        if (safetyPrefs?.wotFilterNotificationsEnabled?.value != true) return
         val netRepo = extendedNetworkRepo ?: return
         if (!netRepo.hasCachedNetwork()) return
         fun allowed(pubkey: String) = netRepo.isInQualifiedNetwork(pubkey)

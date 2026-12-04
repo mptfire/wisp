@@ -75,9 +75,6 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.wisp.app.R
 import com.wisp.app.nostr.ProfileData
-import com.wisp.app.repo.ExchangeRateRepository
-import com.wisp.app.repo.FiatCurrency
-import com.wisp.app.repo.FiatPreferences
 import com.wisp.app.repo.ZapPreferences
 import com.wisp.app.repo.ZapPreset
 import com.wisp.app.ui.theme.WispThemeColors
@@ -151,9 +148,6 @@ fun ZapDialog(
     val scope = rememberCoroutineScope()
     val accent = WispThemeColors.zapColor
 
-    val fiatPrefs = remember { FiatPreferences.get(context) }
-    val fiatMode by fiatPrefs.fiatMode.collectAsState()
-    val fiatCurrency by fiatPrefs.currency.collectAsState()
     val interfacePrefs = remember { com.wisp.app.repo.InterfacePreferences(context) }
     val zapPrefsRepo = remember { ZapPreferences(context) }
     var presets by remember { mutableStateOf(zapPrefsRepo.getPresets().sortedBy { it.amountSats }) }
@@ -201,12 +195,7 @@ fun ZapDialog(
     // so the first keystroke replaces it entirely.
     LaunchedEffect(Unit) {
         if (initialSatsHint == null) {
-            val seedSats = if (fiatMode) {
-                val major = interfacePrefs.getQuickZapAmountFiat()
-                (major * 100.0).toLong().coerceAtLeast(0L)
-            } else {
-                interfacePrefs.getQuickZapAmountSats()
-            }
+            val seedSats = interfacePrefs.getQuickZapAmountSats()
             if (seedSats > 0) {
                 isCustom = true
                 seedCustomAmount(seedSats.toString()) { customAmountTfv = it }
@@ -218,12 +207,7 @@ fun ZapDialog(
     }
 
     val effectiveAmount: Long = if (isCustom) {
-        if (fiatMode) {
-            val cents = customAmount.toLongOrNull() ?: 0L
-            if (cents > 0) ExchangeRateRepository.fiatToSats(cents.toDouble() / 100.0, fiatCurrency) ?: 0L else 0L
-        } else {
-            customAmount.toLongOrNull() ?: 0L
-        }
+        customAmount.toLongOrNull() ?: 0L
     } else {
         selectedPreset?.amountSats ?: 0L
     }
@@ -324,20 +308,15 @@ fun ZapDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val heroText = if (fiatMode && effectiveAmount > 0) {
-                    AmountFormatter.formatShort(effectiveAmount, context)
-                } else {
-                    "%,d".format(effectiveAmount)
-                }
                 Text(
-                    heroText,
+                    "%,d".format(effectiveAmount),
                     color = accent,
                     fontSize = 56.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    if (fiatMode) ExchangeRateRepository.currencyFor(fiatCurrency).code else "sats",
+                    "sats",
                     color = accent.copy(alpha = 0.75f),
                     style = MaterialTheme.typography.titleSmall
                 )
@@ -410,7 +389,7 @@ fun ZapDialog(
                     if (filtered.isNotEmpty()) isCustom = true
                 },
                 label = {
-                    Text(if (fiatMode) "Custom (cents)" else "Custom (sats)")
+                    Text("Custom (sats)")
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -530,7 +509,7 @@ fun ZapDialog(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        if (fiatMode) "Instant payments" else "Instant zaps",
+                        "Instant zaps",
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f),
                         color = MaterialTheme.colorScheme.onSurface
@@ -593,16 +572,13 @@ fun ZapDialog(
                     )
                 ) {
                     Icon(
-                        painter = painterResource(
-                            if (fiatMode) R.drawable.ic_coin_stack else R.drawable.ic_bolt
-                        ),
+                        painter = painterResource(R.drawable.ic_bolt),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (fiatMode) "Zap ${AmountFormatter.formatShort(effectiveAmount, context)}"
-                        else "Zap ${"%,d".format(effectiveAmount)} sats",
+                        "Zap ${"%,d".format(effectiveAmount)} sats",
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp
                     )

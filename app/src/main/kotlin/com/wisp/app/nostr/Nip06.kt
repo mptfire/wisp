@@ -1,6 +1,5 @@
 package com.wisp.app.nostr
 
-import com.wisp.app.repo.SparkRepository
 import fr.acinq.secp256k1.Secp256k1
 import java.math.BigInteger
 import java.text.Normalizer
@@ -13,7 +12,7 @@ import javax.crypto.spec.SecretKeySpec
  *
  * seed = PBKDF2-HMAC-SHA512(NFKD(mnemonic), salt="mnemonic", 2048, 64)
  * BIP-32 master from "Bitcoin seed", then CKDpriv down the path.
- * Mnemonic itself is validated fail-closed via SparkRepository (#690).
+ * Mnemonic itself is validated fail-closed via Bip39 (#690).
  ******************************************************************/
 object Nip06 {
     private val CURVE_ORDER = BigInteger("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
@@ -21,8 +20,8 @@ object Nip06 {
 
     /** Returns the 32-byte Nostr private key, or null when the phrase is invalid. */
     fun privkeyOrNull(mnemonic: String): ByteArray? {
-        val normalized = SparkRepository.normalizeMnemonic(mnemonic)
-        if (SparkRepository.validateMnemonic(normalized) != null) return null
+        val normalized = Bip39.normalizeMnemonic(mnemonic)
+        if (Bip39.validateMnemonic(normalized) != null) return null
         val seed = mnemonicSeed(normalized)
         return try {
             privkeyFromSeed(seed)

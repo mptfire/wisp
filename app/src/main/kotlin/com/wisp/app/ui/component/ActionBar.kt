@@ -23,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.CurrencyBitcoin
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.ModeComment
 import androidx.compose.material.icons.outlined.Repeat
@@ -51,10 +50,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.app.R
-import com.wisp.app.repo.FiatPreferences
 import com.wisp.app.ui.theme.WispThemeColors
 import com.wisp.app.ui.util.AmountFormatter
-import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.graphics.drawscope.translate
@@ -93,8 +90,6 @@ fun ActionBar(
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val useZapBoltIcon = com.wisp.app.ui.util.useBoltIcon()
-    val fiatMode = com.wisp.app.ui.util.isFiatMode()
     var showEmojiPicker by remember { mutableStateOf(false) }
     var showRepostMenu by remember { mutableStateOf(false) }
 
@@ -251,26 +246,12 @@ fun ActionBar(
                 }
                 if (isZapInProgress) {
                     LightningAnimation(modifier = Modifier.size(width = 14.dp, height = 22.dp))
-                } else if (fiatMode) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_coin_stack),
-                        contentDescription = stringResource(R.string.cd_zaps),
-                        tint = zapTint,
-                        modifier = Modifier.size(22.dp)
-                    )
-                } else if (useZapBoltIcon) {
+                } else {
                     Icon(
                         painter = painterResource(R.drawable.ic_bolt),
                         contentDescription = stringResource(R.string.cd_zaps),
                         tint = zapTint,
                         modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Icon(
-                        Icons.Outlined.CurrencyBitcoin,
-                        contentDescription = stringResource(R.string.cd_zaps),
-                        tint = zapTint,
-                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -288,9 +269,6 @@ fun ActionBar(
         }
         if (!isZapInProgress && zapSats > 0) {
             val context = LocalContext.current
-            val fiatPrefs = remember { FiatPreferences.get(context) }
-            fiatPrefs.fiatMode.collectAsState().value
-            fiatPrefs.currency.collectAsState().value
             Text(
                 text = AmountFormatter.formatShort(zapSats, context),
                 style = MaterialTheme.typography.labelSmall,

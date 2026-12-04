@@ -44,6 +44,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.navigation
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import android.app.Activity
@@ -71,14 +72,12 @@ import com.wisp.app.ui.component.ZapDialog
 import com.wisp.app.ui.component.pendingEmojiReactCallback
 import com.wisp.app.ui.component.AuthApprovalDialog
 import com.wisp.app.ui.screen.BlossomServersScreen
-import com.wisp.app.ui.screen.AuthScreen
 import com.wisp.app.ui.screen.OnboardingBackupKeyScreen
 import com.wisp.app.ui.screen.SplashScreen
 import com.wisp.app.ui.screen.ComposeScreen
 import com.wisp.app.ui.screen.ContactPickerScreen
 import com.wisp.app.ui.screen.DmConversationScreen
 import com.wisp.app.ui.screen.DmListScreen
-import com.wisp.app.ui.screen.DraftsScreen
 import com.wisp.app.ui.screen.FeedScreen
 import com.wisp.app.ui.screen.ProfileEditScreen
 import com.wisp.app.ui.screen.RelayScreen
@@ -86,11 +85,8 @@ import com.wisp.app.ui.screen.ThreadScreen
 import com.wisp.app.ui.screen.NotificationsScreen
 import com.wisp.app.ui.screen.SafetyScreen
 import com.wisp.app.ui.screen.UserProfileScreen
-import com.wisp.app.ui.screen.ConsoleScreen
-import com.wisp.app.ui.screen.RelayHealthScreen
 import com.wisp.app.ui.screen.CustomEmojiScreen
 import com.wisp.app.ui.screen.SearchScreen
-import com.wisp.app.ui.screen.SocialGraphScreen
 import com.wisp.app.ui.screen.BookmarkSetScreen
 import com.wisp.app.ui.screen.ArticleScreen
 import com.wisp.app.ui.screen.BookmarksScreen
@@ -98,8 +94,6 @@ import com.wisp.app.ui.screen.HashtagFeedScreen
 import com.wisp.app.ui.screen.KeysScreen
 import com.wisp.app.ui.screen.ListScreen
 import com.wisp.app.ui.screen.LiveStreamScreen
-import com.wisp.app.ui.screen.ExistingUserOnboardingScreen
-import com.wisp.app.ui.screen.WatchOnlyOnboardingScreen
 import com.wisp.app.ui.screen.LoadingScreen
 import com.wisp.app.ui.screen.ListsHubScreen
 import com.wisp.app.ui.screen.InterfaceScreen
@@ -135,14 +129,10 @@ import com.wisp.app.viewmodel.UserProfileViewModel
 import com.wisp.app.nostr.Nip88
 import com.wisp.app.viewmodel.NotificationFilter
 import com.wisp.app.viewmodel.NotificationsViewModel
-import com.wisp.app.viewmodel.ConsoleViewModel
-import com.wisp.app.viewmodel.RelayHealthViewModel
-import com.wisp.app.viewmodel.DraftsViewModel
 import com.wisp.app.viewmodel.SearchViewModel
 import com.wisp.app.viewmodel.HashtagFeedViewModel
 import com.wisp.app.viewmodel.OnboardingViewModel
 import com.wisp.app.viewmodel.PowStatus
-import com.wisp.app.viewmodel.SplashViewModel
 import com.wisp.app.viewmodel.LiveStreamViewModel
 import com.wisp.app.viewmodel.WalletViewModel
 import kotlinx.coroutines.delay
@@ -152,7 +142,6 @@ import com.wisp.app.ui.util.LocalCanSign
 
 object Routes {
     const val SPLASH = "splash"
-    const val AUTH = "auth"
     const val FEED = "feed"
     const val COMPOSE = "compose"
     const val RELAYS = "relays"
@@ -170,13 +159,13 @@ object Routes {
     const val WALLET = "wallet"
     const val SAFETY = "safety"
     const val SEARCH = "search"
-    const val CONSOLE = "console"
     const val KEYS = "keys"
     const val LIST_DETAIL = "list/{pubkey}/{dTag}"
     const val LISTS_HUB = "lists"
     const val BOOKMARKS = "bookmarks"
     const val BOOKMARK_SET_DETAIL = "bookmark_set/{pubkey}/{dTag}"
     const val LOADING = "loading"
+    const val ONBOARDING_GRAPH = "onboarding"
     const val ONBOARDING_BACKUP_KEY = "onboarding/backup-key"
     const val ONBOARDING_PROFILE = "onboarding/profile"
     const val ONBOARDING_SUGGESTIONS = "onboarding/suggestions"
@@ -186,13 +175,8 @@ object Routes {
     const val CUSTOM_EMOJIS = "custom_emojis"
     const val HASHTAG_FEED = "hashtag/{tag}"
     const val HASHTAG_SET_FEED = "hashtag_set/{name}/{tags}"
-    const val EXISTING_USER_ONBOARDING = "onboarding/existing"
-    const val WATCH_ONLY_ONBOARDING = "onboarding/watch-only"
-    const val DRAFTS = "drafts"
-    const val SOCIAL_GRAPH = "social_graph"
     const val POW_SETTINGS = "pow_settings"
     const val INTERFACE_SETTINGS = "interface_settings"
-    const val RELAY_HEALTH = "relay_health"
     const val ARTICLE = "article/{kind}/{author}/{dTag}"
     const val LIVE_STREAMS = "live_streams"
     const val LIVE_STREAM = "live_stream/{hostPubkey}/{dTag}?relayHint={relayHint}"
@@ -223,7 +207,6 @@ fun WispNavHost(
     onPendingShareConsumed: () -> Unit = {},
     isDarkTheme: Boolean = true,
     onToggleTheme: () -> Unit = {},
-    accentColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFFFF9800),
     isLargeText: Boolean = false,
     onInterfaceChanged: () -> Unit = {}
 ) {
@@ -231,11 +214,8 @@ fun WispNavHost(
     val authViewModel: AuthViewModel = viewModel()
     val feedViewModel: FeedViewModel = viewModel()
     val composeViewModel: ComposeViewModel = viewModel()
-    val relayViewModel: RelayViewModel = viewModel()
-    val profileViewModel: ProfileViewModel = viewModel()
     val dmListViewModel: DmListViewModel = viewModel()
     val groupListViewModel: com.wisp.app.viewmodel.GroupListViewModel = viewModel()
-    val blossomServersViewModel: BlossomServersViewModel = viewModel()
     val appContext = LocalContext.current.applicationContext
     val walletViewModel: WalletViewModel = viewModel(
         factory = object : androidx.lifecycle.ViewModelProvider.Factory {
@@ -243,7 +223,6 @@ fun WispNavHost(
             override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
                 return WalletViewModel(
                     feedViewModel.nwcRepo,
-                    feedViewModel.sparkRepo,
                     feedViewModel.walletModeRepo,
                     feedViewModel.eventRepo,
                     feedViewModel.relayPool,
@@ -255,10 +234,6 @@ fun WispNavHost(
     )
     val notificationsViewModel: NotificationsViewModel = viewModel()
     val searchViewModel: SearchViewModel = viewModel()
-    val onboardingViewModel: OnboardingViewModel = viewModel()
-    val topicOnboardingViewModel: com.wisp.app.viewmodel.TopicOnboardingViewModel = viewModel()
-
-    relayViewModel.relayPool = feedViewModel.relayPool
 
     // Unified signer — handles both LOCAL (nsec) and REMOTE (NIP-55 Amber) modes.
     // Reactive: recomposes on login, logout, and account switch.
@@ -267,6 +242,7 @@ fun WispNavHost(
     val npub by authViewModel.npub.collectAsState()
     val accountSwitching by feedViewModel.accountSwitching.collectAsState()
     var logoutInProgress by remember { mutableStateOf(false) }
+    var pendingPostLoginReload by remember { mutableStateOf(false) }
     val activeSigner = remember(signingMode, npub) {
         when (signingMode) {
             SigningMode.REMOTE -> {
@@ -347,9 +323,7 @@ fun WispNavHost(
             },
             swapKey = { authViewModel.switchAccount(pubkeyHex) }
         ) {
-            relayViewModel.reload()
             searchViewModel.reload()
-            blossomServersViewModel.reload()
             composeViewModel.reloadBlossomRepo()
             walletViewModel.refreshState()
         }
@@ -404,13 +378,15 @@ fun WispNavHost(
             // there; fully onboarded users (flag predates this feature) go on.
             !authViewModel.keyRepo.isOnboardingComplete() && !authViewModel.keyRepo.isKeyBackupConfirmed() ->
                 Routes.ONBOARDING_BACKUP_KEY
-            !authViewModel.keyRepo.isOnboardingComplete() -> Routes.ONBOARDING_PROFILE
-            else -> Routes.LOADING
+            !authViewModel.keyRepo.isOnboardingComplete() -> Routes.ONBOARDING_GRAPH
+            else -> Routes.FEED
         }
     }
 
-    // Initialize relays when logged in and onboarding is complete
-    if (authViewModel.isLoggedIn && startDestination == Routes.LOADING) {
+    // Warm start (Option B): jump straight to FEED from cached persistence while
+    // relays connect and refresh in the background without blocking on LOADING.
+    if (authViewModel.isLoggedIn && startDestination == Routes.FEED) {
+        remember { feedViewModel.markLoadingComplete() }
         LaunchedEffect(Unit) {
             feedViewModel.initRelays()
         }
@@ -490,19 +466,23 @@ fun WispNavHost(
         )
     }
 
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route
+
+    val nonAppRoutes = setOf(Routes.SPLASH, Routes.LOADING, Routes.ONBOARDING_GRAPH, Routes.ONBOARDING_PROFILE, Routes.ONBOARDING_SUGGESTIONS, Routes.ONBOARDING_TOPICS, Routes.ONBOARDING_FIRST_POST, Routes.ONBOARDING_BACKUP_KEY)
+
     // Resolve deep link URI to a navigation route
     val deepLinkRoute = remember(deepLinkUri) {
         val uri = deepLinkUri ?: return@remember null
         Nip19.decodeNostrUri(uri)?.toRoute()
     }
 
-    // Handle deep links when app is already past loading (onNewIntent)
-    LaunchedEffect(deepLinkUri) {
+    // Handle deep links when app is already past loading/onboarding
+    LaunchedEffect(deepLinkUri, currentRoute) {
         val route = deepLinkRoute ?: return@LaunchedEffect
         if (!authViewModel.isLoggedIn) return@LaunchedEffect
-        val currentDest = navController.currentDestination?.route
-        // Only navigate directly if we're past the loading/auth screens
-        if (currentDest != null && currentDest !in setOf(Routes.LOADING, Routes.AUTH, Routes.SPLASH, Routes.ONBOARDING_PROFILE, Routes.ONBOARDING_BACKUP_KEY)) {
+        val currentDest = currentRoute
+        if (currentDest != null && currentDest !in nonAppRoutes) {
             onDeepLinkConsumed()
             navController.navigate(route)
         }
@@ -527,18 +507,15 @@ fun WispNavHost(
         }
     }
 
-    // Handle Android Share sheet intents when app is already past loading (onNewIntent)
-    LaunchedEffect(pendingShare) {
+    // Handle Android Share sheet intents when app is already past loading/onboarding
+    LaunchedEffect(pendingShare, currentRoute) {
         val share = pendingShare ?: return@LaunchedEffect
         if (!authViewModel.isLoggedIn) return@LaunchedEffect
-        val currentDest = navController.currentDestination?.route
-        if (currentDest != null && currentDest !in setOf(Routes.LOADING, Routes.AUTH, Routes.SPLASH, Routes.ONBOARDING_PROFILE, Routes.ONBOARDING_BACKUP_KEY)) {
+        val currentDest = currentRoute
+        if (currentDest != null && currentDest !in nonAppRoutes) {
             consumePendingShare(share)
         }
     }
-
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
 
     LaunchedEffect(navBackStackEntry) {
         val matchedTab = HomeTabNavigation.tabForRoute(currentRoute)
@@ -555,17 +532,9 @@ fun WispNavHost(
         }
     }
 
-    val nonAppRoutes = setOf(Routes.SPLASH, Routes.AUTH, Routes.LOADING, Routes.ONBOARDING_PROFILE, Routes.ONBOARDING_SUGGESTIONS, Routes.ONBOARDING_TOPICS, Routes.ONBOARDING_FIRST_POST, Routes.EXISTING_USER_ONBOARDING, Routes.WATCH_ONLY_ONBOARDING, Routes.ONBOARDING_BACKUP_KEY)
     val hideBottomBarRoutes = nonAppRoutes + Routes.DM_CONVERSATION + Routes.DM_CONVERSATION_GROUP + Routes.CONTACT_PICKER + Routes.GROUP_ROOM + Routes.GROUP_DETAIL + Routes.LIVE_STREAM
-    val socialGraphDiscoveryState by feedViewModel.extendedNetworkRepo.discoveryState.collectAsState()
-    val socialGraphComputing = currentRoute == Routes.SOCIAL_GRAPH && (
-        socialGraphDiscoveryState is com.wisp.app.repo.DiscoveryState.FetchingFollowLists ||
-        socialGraphDiscoveryState is com.wisp.app.repo.DiscoveryState.BuildingGraph ||
-        socialGraphDiscoveryState is com.wisp.app.repo.DiscoveryState.ComputingNetwork ||
-        socialGraphDiscoveryState is com.wisp.app.repo.DiscoveryState.Filtering ||
-        socialGraphDiscoveryState is com.wisp.app.repo.DiscoveryState.FetchingRelayLists)
-    val showBottomBar by remember(currentRoute, socialGraphComputing) {
-        derivedStateOf { currentRoute != null && currentRoute !in hideBottomBarRoutes && !socialGraphComputing }
+    val showBottomBar by remember(currentRoute) {
+        derivedStateOf { currentRoute != null && currentRoute !in hideBottomBarRoutes }
     }
 
     // After process death, Navigation restores the last screen but the ViewModel
@@ -861,9 +830,7 @@ fun WispNavHost(
         popExitTransition = { fadeOut(tween(100)) }
     ) {
         composable(Routes.SPLASH) {
-            val splashViewModel: SplashViewModel = viewModel()
             SplashScreen(
-                viewModel = splashViewModel,
                 authViewModel = authViewModel,
                 onAccountCreated = {
                     navController.navigate(Routes.ONBOARDING_BACKUP_KEY) {
@@ -874,19 +841,9 @@ fun WispNavHost(
                     activeTab = BottomTab.HOME
                     savedHomeThreadRoute = null
                     authViewModel.isAddingAccount = false
-                    feedViewModel.reloadForNewAccount()
-                    relayViewModel.reload()
-                    searchViewModel.reload()
-                    blossomServersViewModel.reload()
-                    composeViewModel.reloadBlossomRepo()
-                    feedViewModel.initRelays()
-                    walletViewModel.refreshState()
                     authViewModel.keyRepo.markOnboardingComplete()
-                    val target = if (authViewModel.keyRepo.isReadOnly())
-                        Routes.LOADING
-                    else
-                        Routes.EXISTING_USER_ONBOARDING
-                    navController.navigate(target) {
+                    pendingPostLoginReload = true
+                    navController.navigate(Routes.LOADING) {
                         popUpTo(Routes.SPLASH) { inclusive = true }
                     }
                 },
@@ -903,58 +860,6 @@ fun WispNavHost(
             )
         }
 
-        composable(Routes.AUTH) {
-            AuthScreen(
-                viewModel = authViewModel,
-                showSignUp = false,
-                onAuthenticated = { isNewAccount ->
-                    val wasAddingAccount = authViewModel.isAddingAccount
-                    authViewModel.isAddingAccount = false
-
-                    if (isNewAccount) {
-                        // New key generation always goes through the backup step first
-                        navController.navigate(Routes.ONBOARDING_BACKUP_KEY)
-                    } else if (wasAddingAccount && authViewModel.keyRepo.isOnboardingComplete()) {
-                        // Adding an existing account that already completed onboarding — skip straight to loading
-                        feedViewModel.reloadForNewAccount()
-                        relayViewModel.reload()
-                        searchViewModel.reload()
-                        blossomServersViewModel.reload()
-                        composeViewModel.reloadBlossomRepo()
-                        feedViewModel.initRelays()
-                        walletViewModel.refreshState()
-                        navController.navigate(Routes.LOADING) {
-                            popUpTo(Routes.AUTH) { inclusive = true }
-                        }
-                    } else if (authViewModel.keyRepo.isReadOnly()) {
-                        feedViewModel.reloadForNewAccount()
-                        relayViewModel.reload()
-                        searchViewModel.reload()
-                        feedViewModel.initRelays()
-                        authViewModel.keyRepo.markOnboardingComplete()
-                        navController.navigate(Routes.WATCH_ONLY_ONBOARDING) {
-                            popUpTo(Routes.AUTH) { inclusive = true }
-                        }
-                    } else {
-                        feedViewModel.reloadForNewAccount()
-                        relayViewModel.reload()
-                        searchViewModel.reload()
-                        blossomServersViewModel.reload()
-                        composeViewModel.reloadBlossomRepo()
-                        // Start relay connections immediately so TCP/TLS handshakes
-                        // run in parallel with the onboarding welcome animation
-                        feedViewModel.initRelays()
-                        walletViewModel.refreshState()
-                        authViewModel.keyRepo.markOnboardingComplete()
-                        navController.navigate(Routes.EXISTING_USER_ONBOARDING) {
-                            popUpTo(Routes.AUTH) { inclusive = true }
-                        }
-                    }
-                },
-                onToggleTor = { feedViewModel.setTorEnabled(it) }
-            )
-        }
-
         composable(Routes.LOADING) {
             // Ensure relays are initialized whenever the loading screen is shown —
             // covers both initial cold start and account switches (where initRelays()
@@ -963,6 +868,13 @@ fun WispNavHost(
             // onSwitchAccount, so startup runs against the new account's state.
             LaunchedEffect(Unit) {
                 feedViewModel.awaitAccountSwitch()
+                if (pendingPostLoginReload) {
+                    pendingPostLoginReload = false
+                    feedViewModel.reloadForNewAccount()
+                    searchViewModel.reload()
+                    composeViewModel.reloadBlossomRepo()
+                    walletViewModel.refreshState()
+                }
                 feedViewModel.initRelays()
             }
             LoadingScreen(
@@ -996,33 +908,11 @@ fun WispNavHost(
             OnboardingBackupKeyScreen(
                 authViewModel = authViewModel,
                 onContinue = {
-                    navController.navigate(Routes.ONBOARDING_PROFILE) {
+                    navController.navigate(Routes.ONBOARDING_GRAPH) {
                         popUpTo(Routes.ONBOARDING_BACKUP_KEY) { inclusive = true }
                     }
                 },
                 onCancel = onCancelOnboarding
-            )
-        }
-
-        composable(Routes.EXISTING_USER_ONBOARDING) {
-            ExistingUserOnboardingScreen(
-                feedViewModel = feedViewModel,
-                onReady = {
-                    navController.navigate(Routes.FEED) {
-                        popUpTo(Routes.EXISTING_USER_ONBOARDING) { inclusive = true }
-                    }
-                }
-            )
-        }
-
-        composable(Routes.WATCH_ONLY_ONBOARDING) {
-            WatchOnlyOnboardingScreen(
-                feedViewModel = feedViewModel,
-                onReady = {
-                    navController.navigate(Routes.FEED) {
-                        popUpTo(Routes.WATCH_ONLY_ONBOARDING) { inclusive = true }
-                    }
-                }
             )
         }
 
@@ -1089,7 +979,6 @@ fun WispNavHost(
                 onSwitchAccount = onSwitchAccount,
                 onAddAccount = onAddAccount,
                 onMoveAccount = { pubkeyHex, offset -> authViewModel.moveAccount(pubkeyHex, offset) },
-                hasEmbeddedWallet = walletViewModel.walletMode.collectAsState().value == com.wisp.app.repo.WalletMode.SPARK,
                 // Mini-wallet widget state (wisp-ios #474). The balance is
                 // null whenever it's unknown so the stripe shows "…" rather
                 // than a bogus "0".
@@ -1097,48 +986,44 @@ fun WispNavHost(
                 walletBalanceMsats = (walletViewModel.walletState.collectAsState().value as? com.wisp.app.viewmodel.WalletState.Connected)?.balanceMsats,
                 onWalletRefresh = { walletViewModel.refreshState() },
                 onLogout = {
-                    var hasRemaining = false
-                    logoutInProgress = true
-                    val started = feedViewModel.beginAccountSwitch(
-                        beforeKeySwap = {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                com.wisp.app.relay.VideoCache.clear(context)
+                    if (!feedViewModel.accountSwitching.value) {
+                        val loggedOutPubkey = authViewModel.keyRepo.getPubkeyHex()
+                        val hasRemaining = authViewModel.logOut()
+                        groupListInitKey++
+                        activeTab = BottomTab.HOME
+                        savedHomeThreadRoute = null
+                        logoutInProgress = false
+                        feedViewModel.beginInstantLogout(
+                            loggedOutPubkey = loggedOutPubkey,
+                            clearConnectionAndCaches = {
+                                groupListViewModel.reset()
+                                walletViewModel.suspendForAccountSwitch()
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.wisp.app.relay.VideoCache.clear(context)
+                                    walletViewModel.nwcRepo.clearConnection()
+                                    walletViewModel.walletModeRepo.setMode(com.wisp.app.repo.WalletMode.NONE)
+                                }
+                            },
+                            hasRemaining = hasRemaining
+                        ) {
+                            if (hasRemaining) {
+                                searchViewModel.reload()
+                                composeViewModel.reloadBlossomRepo()
+                                walletViewModel.refreshState()
                             }
-                            groupListViewModel.reset()
-                            walletViewModel.suspendForAccountSwitch()
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                walletViewModel.nwcRepo.clearConnection()
-                                walletViewModel.sparkRepo.clearMnemonic()
-                                walletViewModel.walletModeRepo.setMode(com.wisp.app.repo.WalletMode.NONE)
-                            }
-                        },
-                        swapKey = { hasRemaining = authViewModel.logOut() },
-                        clearPersisted = true
-                    ) {
-                    logoutInProgress = false
-                    groupListInitKey++
-                    activeTab = BottomTab.HOME
-                    savedHomeThreadRoute = null
-                    if (hasRemaining) {
-                        relayViewModel.reload()
-                        searchViewModel.reload()
-                        blossomServersViewModel.reload()
-                        composeViewModel.reloadBlossomRepo()
-                        walletViewModel.refreshState()
-                        // initRelays() triggered by LOADING composable LaunchedEffect
-                        navController.navigate(Routes.LOADING) {
-                            popUpTo(0) { inclusive = true }
                         }
-                    } else {
-                        // Full logout — reset UI preferences and refresh in-memory theme state
-                        com.wisp.app.repo.InterfacePreferences(context).reset()
-                        onInterfaceChanged()
-                        navController.navigate(Routes.SPLASH) {
-                            popUpTo(0) { inclusive = true }
+                        if (hasRemaining) {
+                            navController.navigate(Routes.LOADING) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        } else {
+                            com.wisp.app.repo.InterfacePreferences(context).reset()
+                            onInterfaceChanged()
+                            navController.navigate(Routes.SPLASH) {
+                                popUpTo(0) { inclusive = true }
+                            }
                         }
                     }
-                    }
-                    if (!started) logoutInProgress = false
                 },
                 onMediaServers = {
                     navController.navigate(Routes.BLOSSOM_SERVERS)
@@ -1148,9 +1033,6 @@ fun WispNavHost(
                 },
                 onLists = {
                     navController.navigate(Routes.LISTS_HUB)
-                },
-                onDrafts = {
-                    navController.navigate(Routes.DRAFTS)
                 },
                 onSafety = {
                     navController.navigate(Routes.SAFETY)
@@ -1162,17 +1044,8 @@ fun WispNavHost(
                         restoreState = true
                     }
                 },
-                onSocialGraph = {
-                    navController.navigate(Routes.SOCIAL_GRAPH)
-                },
                 onCustomEmojis = {
                     navController.navigate(Routes.CUSTOM_EMOJIS)
-                },
-                onConsole = {
-                    navController.navigate(Routes.CONSOLE)
-                },
-                onRelayHealth = {
-                    navController.navigate(Routes.RELAY_HEALTH)
                 },
                 onKeys = {
                     navController.navigate(Routes.KEYS)
@@ -1223,14 +1096,6 @@ fun WispNavHost(
             LaunchedEffect(Unit) {
                 composeViewModel.initPowState(feedViewModel.powPrefs.isNotePowEnabled())
             }
-            // Auto-save draft when leaving compose screen (back button, navigation, etc.)
-            DisposableEffect(Unit) {
-                onDispose {
-                    if (composeViewModel.content.value.text.isNotBlank()) {
-                        composeViewModel.saveDraft(feedViewModel.relayPool, replyTarget, activeSigner)
-                    }
-                }
-            }
             ComposeScreen(
                 viewModel = composeViewModel,
                 relayPool = feedViewModel.relayPool,
@@ -1238,10 +1103,6 @@ fun WispNavHost(
                 quoteTo = quoteTarget,
                 onBack = {
                     if (navController.currentBackStackEntry == composeEntry) navController.popBackStack()
-                },
-                onSaveDraft = {
-                    composeViewModel.saveDraft(feedViewModel.relayPool, replyTarget, activeSigner)
-                    navController.popBackStack()
                 },
                 outboxRouter = feedViewModel.outboxRouter,
                 eventRepo = feedViewModel.eventRepo,
@@ -1255,66 +1116,12 @@ fun WispNavHost(
             )
         }
 
-        composable(Routes.DRAFTS) {
-            val draftsViewModel: DraftsViewModel = viewModel()
-            LaunchedEffect(draftsViewModel) {
-                draftsViewModel.actionError.collect { msg ->
-                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
-            LaunchedEffect(Unit) {
-                draftsViewModel.loadDrafts(feedViewModel.relayPool, activeSigner, feedViewModel.deletedEventsRepo)
-                draftsViewModel.loadScheduledPosts(feedViewModel.relayPool, activeSigner)
-            }
-            val profileVersion by feedViewModel.eventRepo.profileVersion.collectAsState()
-            val userPubkey = feedViewModel.getUserPubkey()
-            val userProfile = remember(userPubkey, profileVersion) {
-                userPubkey?.let { feedViewModel.eventRepo.getProfileData(it) }
-            }
-            DraftsScreen(
-                viewModel = draftsViewModel,
-                onBack = { navController.popBackStack() },
-                onDraftClick = { draft ->
-                    // Extract reply target from draft tags if present
-                    // Prefer "reply" marker, fall back to "root"
-                    val replyTag = draft.tags
-                        .firstOrNull { it.size >= 4 && it[0] == "e" && it[3] == "reply" }
-                        ?: draft.tags.firstOrNull { it.size >= 4 && it[0] == "e" && it[3] == "root" }
-                    if (replyTag != null) {
-                        val eventId = replyTag[1]
-                        val cached = feedViewModel.eventRepo.getEvent(eventId)
-                        replyTarget = cached ?: run {
-                            // Build a stub event from draft tags so reply context works
-                            val peerPubkey = draft.tags
-                                .firstOrNull { it.size >= 2 && it[0] == "p" }?.get(1) ?: ""
-                            NostrEvent(
-                                id = eventId,
-                                pubkey = peerPubkey,
-                                created_at = 0L,
-                                kind = 1,
-                                tags = draft.tags.filter { it.firstOrNull() == "e" },
-                                content = "",
-                                sig = ""
-                            )
-                        }
-                    } else {
-                        replyTarget = null
-                    }
-                    quoteTarget = null
-                    composeViewModel.loadDraft(draft)
-                    navController.navigate(Routes.COMPOSE)
-                },
-                onDeleteDraft = { dTag ->
-                    draftsViewModel.deleteDraft(dTag, feedViewModel.relayPool, activeSigner, feedViewModel.deletedEventsRepo)
-                },
-                onDeleteScheduled = { eventId ->
-                    draftsViewModel.deleteScheduledPost(eventId, feedViewModel.relayPool, activeSigner)
-                },
-                userProfile = userProfile
-            )
-        }
-
         composable(Routes.RELAYS) {
+            val relayViewModel: RelayViewModel = viewModel()
+            LaunchedEffect(npub) {
+                relayViewModel.relayPool = feedViewModel.relayPool
+                relayViewModel.reload()
+            }
             RelayScreen(
                 viewModel = relayViewModel,
                 relayPool = feedViewModel.relayPool,
@@ -1327,7 +1134,11 @@ fun WispNavHost(
         }
 
         composable(Routes.BLOSSOM_SERVERS) {
-            LaunchedEffect(Unit) { blossomServersViewModel.refreshServers() }
+            val blossomServersViewModel: BlossomServersViewModel = viewModel()
+            LaunchedEffect(npub) {
+                blossomServersViewModel.reload()
+                blossomServersViewModel.refreshServers()
+            }
             BlossomServersScreen(
                 viewModel = blossomServersViewModel,
                 relayPool = feedViewModel.relayPool,
@@ -1344,6 +1155,10 @@ fun WispNavHost(
         }
 
         composable(Routes.PROFILE_EDIT) {
+            val profileViewModel: ProfileViewModel = viewModel()
+            LaunchedEffect(npub) {
+                profileViewModel.loadCurrentProfile(feedViewModel.eventRepo, feedViewModel.relayPool)
+            }
             ProfileEditScreen(
                 viewModel = profileViewModel,
                 relayPool = feedViewModel.relayPool,
@@ -1412,7 +1227,6 @@ fun WispNavHost(
                 onToggleFollow = { pubkey -> feedViewModel.toggleFollow(pubkey) },
                 isOwnProfile = isOwnProfile,
                 onEditProfile = {
-                    profileViewModel.loadCurrentProfile(feedViewModel.eventRepo, feedViewModel.relayPool)
                     navController.navigate(Routes.PROFILE_EDIT)
                 },
                 isBlocked = pubkey in isBlockedState,
@@ -3059,8 +2873,9 @@ fun WispNavHost(
                 onChanged = { feedViewModel.updateMutedWords() },
                 safetyPrefs = feedViewModel.safetyPrefs,
                 cachedNetwork = feedViewModel.extendedNetworkRepo.cachedNetwork,
+                discoveryState = feedViewModel.extendedNetworkRepo.discoveryState,
                 isNetworkReady = { feedViewModel.extendedNetworkRepo.isNetworkReady() },
-                onNavigateToSocialGraph = { navController.navigate(Routes.SOCIAL_GRAPH) },
+                onRefreshWot = { feedViewModel.refreshWotNetwork() },
                 onWotToggled = { feedViewModel.eventRepo.refilterFeedForWot() }
             )
         }
@@ -3118,49 +2933,6 @@ fun WispNavHost(
                             onResult("")
                         }
                     }
-                }
-            )
-        }
-
-        composable(Routes.CONSOLE) {
-            val consoleViewModel: ConsoleViewModel = viewModel()
-            consoleViewModel.init(feedViewModel.relayPool)
-            ConsoleScreen(
-                viewModel = consoleViewModel,
-                onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable(Routes.RELAY_HEALTH) {
-            val relayHealthViewModel: RelayHealthViewModel = viewModel()
-            relayHealthViewModel.init(
-                feedViewModel.relayPool,
-                feedViewModel.healthTracker,
-                feedViewModel.relayInfoRepo,
-                feedViewModel.eventRepo,
-                feedViewModel.relayScoreBoard
-            )
-            RelayHealthScreen(
-                viewModel = relayHealthViewModel,
-                onBack = { navController.popBackStack() },
-                onRelayDetail = { url ->
-                    navController.navigate("relay_detail/${java.net.URLEncoder.encode(url, "UTF-8")}")
-                }
-            )
-        }
-
-        composable(Routes.SOCIAL_GRAPH) {
-            SocialGraphScreen(
-                extendedNetworkRepo = feedViewModel.extendedNetworkRepo,
-                profileRepo = feedViewModel.profileRepo,
-                socialGraphDb = feedViewModel.socialGraphDb,
-                userPubkey = feedViewModel.getUserPubkey(),
-                onBack = { navController.popBackStack() },
-                onNavigateToProfile = { pubkey ->
-                    navController.navigate("profile/$pubkey")
-                },
-                onNetworkDiscovered = {
-                    feedViewModel.integrateExtendedNetwork()
                 }
             )
         }
@@ -3367,143 +3139,141 @@ fun WispNavHost(
             )
         }
 
-        composable(Routes.ONBOARDING_PROFILE) {
-            val scope = rememberCoroutineScope()
-            BackHandler(onBack = onCancelOnboarding)
-            LaunchedEffect(Unit) {
-                onboardingViewModel.startDiscovery(feedViewModel.sparkRepo, feedViewModel.walletModeRepo)
-            }
-            OnboardingScreen(
-                viewModel = onboardingViewModel,
-                onContinue = {
-                    scope.launch {
-                        if (onboardingViewModel.finishProfile(
-                                feedViewModel.relayPool,
-                                sparkRepo = feedViewModel.sparkRepo,
-                                walletModeRepo = feedViewModel.walletModeRepo,
-                                signer = activeSigner
-                            )) {
-                            navController.navigate(Routes.ONBOARDING_SUGGESTIONS) {
-                                popUpTo(Routes.ONBOARDING_PROFILE) { inclusive = true }
+        navigation(
+            startDestination = Routes.ONBOARDING_PROFILE,
+            route = Routes.ONBOARDING_GRAPH
+        ) {
+            composable(Routes.ONBOARDING_PROFILE) { entry ->
+                val onboardingEntry = remember(entry) { navController.getBackStackEntry(Routes.ONBOARDING_GRAPH) }
+                val onboardingViewModel: OnboardingViewModel = viewModel(onboardingEntry)
+                val scope = rememberCoroutineScope()
+                BackHandler(onBack = onCancelOnboarding)
+                LaunchedEffect(Unit) {
+                    onboardingViewModel.startDiscovery()
+                }
+                OnboardingScreen(
+                    viewModel = onboardingViewModel,
+                    onContinue = {
+                        scope.launch {
+                            if (onboardingViewModel.finishProfile(
+                                    feedViewModel.relayPool,
+                                    signer = activeSigner
+                                )) {
+                                navController.navigate(Routes.ONBOARDING_SUGGESTIONS) {
+                                    popUpTo(Routes.ONBOARDING_PROFILE) { inclusive = true }
+                                }
                             }
                         }
-                    }
-                },
-                onBack = onCancelOnboarding,
-                signer = activeSigner
-            )
-        }
-
-        composable(Routes.ONBOARDING_SUGGESTIONS) {
-            LaunchedEffect(Unit) {
-                onboardingViewModel.loadSuggestions(feedViewModel.relayPool)
+                    },
+                    onBack = onCancelOnboarding,
+                    signer = activeSigner
+                )
             }
-            val activeNow by onboardingViewModel.activeNow.collectAsState()
-            val creators by onboardingViewModel.creators.collectAsState()
-            val news by onboardingViewModel.news.collectAsState()
-            val selectedPubkeys by onboardingViewModel.selectedPubkeys.collectAsState()
-            val scope = rememberCoroutineScope()
 
-            OnboardingSuggestionsScreen(
-                activeNow = activeNow,
-                creators = creators,
-                news = news,
-                selectedPubkeys = selectedPubkeys,
-                onToggleFollowAll = { section -> onboardingViewModel.toggleFollowAll(section) },
-                onTogglePubkey = { pubkey -> onboardingViewModel.togglePubkey(pubkey) },
-                totalSelected = selectedPubkeys.size,
-                onContinue = {
-                    scope.launch {
-                        feedViewModel.setFeedType(FeedType.FOLLOWS)
-                        feedViewModel.reloadForNewAccount()
-                        relayViewModel.reload()
-                        searchViewModel.reload()
-                        blossomServersViewModel.reload()
-                        composeViewModel.reloadBlossomRepo()
-                        walletViewModel.refreshState()
-                        // finishOnboarding must run after reloadForNewAccount so contactRepo
-                        // is already switched to the new pubkey-specific prefs file.
-                        // Otherwise the follow list is saved to the null-keyed prefs and
-                        // wiped when reloadForNewAccount reloads to the correct prefs.
-                        onboardingViewModel.finishOnboarding(
-                            relayPool = feedViewModel.relayPool,
-                            contactRepo = feedViewModel.contactRepo,
-                            selectedPubkeys = selectedPubkeys,
-                            signer = activeSigner
-                        )
-                        navController.navigate(Routes.ONBOARDING_TOPICS)
-                    }
-                },
-                onSkip = {
-                    scope.launch {
-                        feedViewModel.setFeedType(FeedType.EXTENDED_FOLLOWS)
-                        feedViewModel.reloadForNewAccount()
-                        relayViewModel.reload()
-                        searchViewModel.reload()
-                        blossomServersViewModel.reload()
-                        composeViewModel.reloadBlossomRepo()
-                        walletViewModel.refreshState()
-                        // Publish a kind 3 that at least follows the user themselves so
-                        // their own posts land in their feed — finishOnboarding also
-                        // marks onboarding complete.
-                        onboardingViewModel.finishOnboarding(
-                            relayPool = feedViewModel.relayPool,
-                            contactRepo = feedViewModel.contactRepo,
-                            selectedPubkeys = emptySet(),
-                            signer = activeSigner
-                        )
-                        navController.navigate(Routes.ONBOARDING_TOPICS)
-                    }
+            composable(Routes.ONBOARDING_SUGGESTIONS) { entry ->
+                val onboardingEntry = remember(entry) { navController.getBackStackEntry(Routes.ONBOARDING_GRAPH) }
+                val onboardingViewModel: OnboardingViewModel = viewModel(onboardingEntry)
+                LaunchedEffect(Unit) {
+                    onboardingViewModel.loadSuggestions(feedViewModel.relayPool)
                 }
-            )
-        }
+                val activeNow by onboardingViewModel.activeNow.collectAsState()
+                val creators by onboardingViewModel.creators.collectAsState()
+                val news by onboardingViewModel.news.collectAsState()
+                val selectedPubkeys by onboardingViewModel.selectedPubkeys.collectAsState()
+                val scope = rememberCoroutineScope()
 
-        composable(Routes.ONBOARDING_TOPICS) {
-            LaunchedEffect(Unit) {
-                topicOnboardingViewModel.load(feedViewModel.relayPool)
+                OnboardingSuggestionsScreen(
+                    activeNow = activeNow,
+                    creators = creators,
+                    news = news,
+                    selectedPubkeys = selectedPubkeys,
+                    onToggleFollowAll = { section -> onboardingViewModel.toggleFollowAll(section) },
+                    onTogglePubkey = { pubkey -> onboardingViewModel.togglePubkey(pubkey) },
+                    totalSelected = selectedPubkeys.size,
+                    onContinue = {
+                        scope.launch {
+                            feedViewModel.awaitAccountSwitch()
+                            feedViewModel.setFeedType(FeedType.FOLLOWS)
+                            feedViewModel.reloadForNewAccount()
+                            searchViewModel.reload()
+                            composeViewModel.reloadBlossomRepo()
+                            walletViewModel.refreshState()
+                            onboardingViewModel.finishOnboarding(
+                                relayPool = feedViewModel.relayPool,
+                                contactRepo = feedViewModel.contactRepo,
+                                selectedPubkeys = selectedPubkeys,
+                                signer = activeSigner
+                            )
+                            navController.navigate(Routes.ONBOARDING_TOPICS)
+                        }
+                    },
+                    onSkip = {
+                        scope.launch {
+                            feedViewModel.awaitAccountSwitch()
+                            feedViewModel.setFeedType(FeedType.EXTENDED_FOLLOWS)
+                            feedViewModel.reloadForNewAccount()
+                            searchViewModel.reload()
+                            composeViewModel.reloadBlossomRepo()
+                            walletViewModel.refreshState()
+                            onboardingViewModel.finishOnboarding(
+                                relayPool = feedViewModel.relayPool,
+                                contactRepo = feedViewModel.contactRepo,
+                                selectedPubkeys = emptySet(),
+                                signer = activeSigner
+                            )
+                            navController.navigate(Routes.ONBOARDING_TOPICS)
+                        }
+                    }
+                )
             }
-            OnboardingTopicsScreen(
-                viewModel = topicOnboardingViewModel,
-                onContinue = {
-                    val selected = topicOnboardingViewModel.selectedTopics.value
-                    if (selected.isNotEmpty()) {
-                        // Publish a single kind 30015 with all selected tags. Per-tag
-                        // followHashtag calls race on the same d-tag, so use the bulk
-                        // API to produce one atomic event with a nice title.
-                        feedViewModel.followHashtags(selected, dTag = "interests", setTitle = "Interests")
-                    }
-                    navController.navigate(Routes.ONBOARDING_FIRST_POST)
-                },
-                onSkip = {
-                    navController.navigate(Routes.ONBOARDING_FIRST_POST)
-                }
-            )
-        }
 
-        composable(Routes.ONBOARDING_FIRST_POST) { firstPostEntry ->
-            LaunchedEffect(Unit) {
-                // Kick off the feed subscription while the user composes their intro.
-                feedViewModel.initRelays()
-            }
-            OnboardingFirstPostScreen(
-                viewModel = composeViewModel,
-                relayPool = feedViewModel.relayPool,
-                outboxRouter = feedViewModel.outboxRouter,
-                signer = activeSigner,
-                onPosted = {
-                    if (navController.currentBackStackEntry != firstPostEntry) return@OnboardingFirstPostScreen
-                    topicOnboardingViewModel.reset()
-                    navController.navigate(Routes.FEED) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                },
-                onSkip = {
-                    topicOnboardingViewModel.reset()
-                    navController.navigate(Routes.FEED) {
-                        popUpTo(0) { inclusive = true }
-                    }
+            composable(Routes.ONBOARDING_TOPICS) { entry ->
+                val onboardingEntry = remember(entry) { navController.getBackStackEntry(Routes.ONBOARDING_GRAPH) }
+                val topicOnboardingViewModel: com.wisp.app.viewmodel.TopicOnboardingViewModel = viewModel(onboardingEntry)
+                LaunchedEffect(Unit) {
+                    topicOnboardingViewModel.load(feedViewModel.relayPool)
                 }
-            )
+                OnboardingTopicsScreen(
+                    viewModel = topicOnboardingViewModel,
+                    onContinue = {
+                        val selected = topicOnboardingViewModel.selectedTopics.value
+                        if (selected.isNotEmpty()) {
+                            feedViewModel.followHashtags(selected, dTag = "interests", setTitle = "Interests")
+                        }
+                        navController.navigate(Routes.ONBOARDING_FIRST_POST)
+                    },
+                    onSkip = {
+                        navController.navigate(Routes.ONBOARDING_FIRST_POST)
+                    }
+                )
+            }
+
+            composable(Routes.ONBOARDING_FIRST_POST) { firstPostEntry ->
+                val onboardingEntry = remember(firstPostEntry) { navController.getBackStackEntry(Routes.ONBOARDING_GRAPH) }
+                val topicOnboardingViewModel: com.wisp.app.viewmodel.TopicOnboardingViewModel = viewModel(onboardingEntry)
+                LaunchedEffect(Unit) {
+                    feedViewModel.initRelays()
+                }
+                OnboardingFirstPostScreen(
+                    viewModel = composeViewModel,
+                    relayPool = feedViewModel.relayPool,
+                    outboxRouter = feedViewModel.outboxRouter,
+                    signer = activeSigner,
+                    onPosted = {
+                        if (navController.currentBackStackEntry != firstPostEntry) return@OnboardingFirstPostScreen
+                        topicOnboardingViewModel.reset()
+                        navController.navigate(Routes.FEED) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    },
+                    onSkip = {
+                        topicOnboardingViewModel.reset()
+                        navController.navigate(Routes.FEED) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
+                )
+            }
         }
 
         composable(Routes.NOTIFICATIONS) {
@@ -3958,7 +3728,7 @@ fun WispNavHost(
             }
         )
     }
-    if (accountSwitching && currentRoute != Routes.LOADING) {
+    if (accountSwitching && currentRoute != Routes.LOADING && currentRoute != Routes.SPLASH) {
         Box(
             modifier = Modifier
                 .fillMaxSize()

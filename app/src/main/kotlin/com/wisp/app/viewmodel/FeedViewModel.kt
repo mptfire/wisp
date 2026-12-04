@@ -44,7 +44,6 @@ import com.wisp.app.repo.NotificationRepository
 import com.wisp.app.repo.PinRepository
 import com.wisp.app.repo.ProfileRepository
 import com.wisp.app.repo.NwcRepository
-import com.wisp.app.repo.SparkRepository
 import com.wisp.app.repo.WalletMode
 import com.wisp.app.repo.WalletModeRepository
 import com.wisp.app.repo.WalletProvider
@@ -140,9 +139,8 @@ sealed class InitLoadingState {
     data object Done : InitLoadingState()
 }
 
-class FeedViewModel @JvmOverloads constructor(
-    app: Application,
-    private val liveMetricsClient: okhttp3.OkHttpClient = HttpClientFactory.createRelayClient()
+class FeedViewModel(
+    app: Application
 ) : AndroidViewModel(app) {
     private val accountScope = AccountSessionScope(viewModelScope)
     private val _accountSwitching = MutableStateFlow(false)
@@ -306,8 +304,12 @@ class FeedViewModel @JvmOverloads constructor(
         // already accepted while the graph/model were loading or before user toggled them.
         viewModelScope.launch(Dispatchers.Default) {
             safetyPrefs.wotFilterEnabled.collect {
-                notifRepo.refilterWot()
                 eventRepo.refilterSafety()
+            }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            safetyPrefs.wotFilterNotificationsEnabled.collect {
+                notifRepo.refilterWot()
             }
         }
         viewModelScope.launch(Dispatchers.Default) {
@@ -357,14 +359,10 @@ class FeedViewModel @JvmOverloads constructor(
     }
 
     val nwcRepo = NwcRepository(app, relayPool, pubkeyHex)
-    val sparkRepo = SparkRepository(app, pubkeyHex)
     val walletModeRepo = WalletModeRepository(app, pubkeyHex)
 
     val activeWalletProvider: WalletProvider
-        get() = when (walletModeRepo.getMode()) {
-            WalletMode.SPARK -> sparkRepo
-            else -> nwcRepo
-        }
+        get() = nwcRepo
 
     val zapSender = ZapSender(keyRepo, { activeWalletProvider }, relayPool, relayListRepo, HttpClientFactory.createRelayClient(), interfacePrefs)
     val powManager = PowManager(powPrefs::getNoteDifficulty, { eventRepo.notePublisher })
@@ -416,7 +414,7 @@ class FeedViewModel @JvmOverloads constructor(
         listRepo, bookmarkRepo, bookmarkSetRepo, relaySetRepo, pinRepo, blossomRepo, deletedEventsRepo, interestRepo, customEmojiRepo,
         relayListRepo, relayScoreBoard, relayHintStore, healthTracker, keyRepo,
         extendedNetworkRepo, metadataFetcher, profileRepo, relayInfoRepo, nip05Repo,
-        nwcRepo, sparkRepo, walletModeRepo, dmRepo, liveStreamRepo, zapPrefs, lifecycleManager, eventRouter, feedSub,
+        nwcRepo, walletModeRepo, dmRepo, liveStreamRepo, zapPrefs, lifecycleManager, eventRouter, feedSub,
         accountScope, processingDispatcher,
         getUserPubkey = { getUserPubkey() },
         registerAuthSigner = { registerAuthSigner() },
@@ -515,7 +513,6 @@ class FeedViewModel @JvmOverloads constructor(
     val trendingMode: StateFlow<TrendingMode> = feedSub.trendingMode
     val trendingUsers: StateFlow<List<com.wisp.app.nostr.ProfileData>> = feedSub.trendingUsers
     val trendingUsersLoading: StateFlow<Boolean> = feedSub.trendingUsersLoading
-    val feedContentFilter: StateFlow<FeedContentFilter> = feedSub.feedContentFilter
     val selectedList: StateFlow<com.wisp.app.nostr.FollowSet?> = listRepo.selectedList
     val zapInProgress: StateFlow<Set<String>> = socialActions.zapInProgress
     val zapSuccess: SharedFlow<String> = socialActions.zapSuccess
@@ -536,7 +533,18 @@ class FeedViewModel @JvmOverloads constructor(
 
     // -- Startup delegates --
     fun initRelays() {
-        if (!_accountSwitching.value) startup.initRelays()
+        if (!_accountSwitching.value) {
+            startup.initRelays()
+            accountScope.launch(Dispatchers.Default) {
+                kotlinx.coroutines.delay(8_000L)
+                if (contactRepo.followList.value.isEmpty()) {
+                    kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                        contactRepo.followList.first { it.isNotEmpty() }
+                    }
+                }
+                maybeAutoRefreshWot()
+            }
+        }
     }
 
     fun setTorEnabled(enabled: Boolean) = startup.setTorEnabled(enabled)
@@ -611,14 +619,87 @@ class FeedViewModel @JvmOverloads constructor(
         return true
     }
 
+    /**
+     * Performs instant logout cleanup: callers clear/swap the active account synchronously
+     * on Main first and navigate away immediately, while heavy teardown (closing relays,
+     * flushing writes, clearing VideoCache and repos) completes off-main in [pendingSwitchJob].
+     */
+    fun beginInstantLogout(
+        loggedOutPubkey: String?,
+        clearConnectionAndCaches: suspend () -> Unit,
+        hasRemaining: Boolean,
+        afterBackgroundTeardown: () -> Unit = {}
+    ): Boolean {
+        if (_accountSwitching.value) return false
+        _accountSwitching.value = true
+        _accountGeneration.value++
+        clearSigner()
+        pendingSwitchJob = viewModelScope.launch {
+            coroutineScope {
+                launch { lifecycleManager.stopAndJoin() }
+                launch { accountScope.stop() }
+            }
+            stopPublications()
+            kotlinx.coroutines.withContext(Dispatchers.IO) { flushPersistedWrites() }
+            clearConnectionAndCaches()
+            kotlinx.coroutines.withContext(Dispatchers.IO) { resetForAccountSwitch(clearPersisted = true) }
+            val currentPubkey = getUserPubkey()
+            if (hasRemaining && currentPubkey != null && currentPubkey != loggedOutPubkey) {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { reloadForNewAccount(resumePublications = true) }
+            } else if (!hasRemaining && currentPubkey == null) {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { reloadForNewAccount(resumePublications = false) }
+            }
+            _accountSwitching.value = false
+            afterBackgroundTeardown()
+        }
+        return true
+    }
+
     suspend fun awaitAccountSwitch() { pendingSwitchJob?.join() }
     /** Called after relay reconnect to re-subscribe notified group channels. */
     var onGroupReconnect: (() -> Unit)? = null
     fun onAppPause() = startup.onAppPause()
-    fun onAppResume(pausedMs: Long) = startup.onAppResume(pausedMs)
+    fun onAppResume(pausedMs: Long) {
+        startup.onAppResume(pausedMs)
+        if (pausedMs > 5 * 60_000L) {
+            accountScope.launch(Dispatchers.Default) {
+                kotlinx.coroutines.delay(3_000L)
+                maybeAutoRefreshWot()
+            }
+        }
+    }
     fun refreshRelays() = startup.refreshRelays()
     fun refreshDmsAndNotifications() = startup.refreshDmsAndNotifications()
     fun integrateExtendedNetwork() = startup.integrateExtendedNetwork()
+
+    private suspend fun maybeAutoRefreshWot() {
+        if (_accountSwitching.value) return
+        val follows = contactRepo.getFollowList()
+        if (follows.isEmpty()) return
+        val refreshed = extendedNetworkRepo.maybeAutoRefreshInBackground(
+            isDataSaver = interfacePrefs.isMobileDataSaving(),
+            hasFollows = follows.isNotEmpty()
+        )
+        if (refreshed && !_accountSwitching.value) {
+            startup.integrateExtendedNetwork()
+            eventRepo.refilterSafety()
+            notifRepo.refilterWot()
+        }
+    }
+
+    fun refreshWotNetwork() {
+        accountScope.launch(Dispatchers.Default) {
+            extendedNetworkRepo.discoverNetwork()
+            if (extendedNetworkRepo.discoveryState.value is com.wisp.app.repo.DiscoveryState.Complete && !_accountSwitching.value) {
+                startup.integrateExtendedNetwork()
+                eventRepo.refilterSafety()
+                notifRepo.refilterWot()
+                if (feedSub.feedType.value == FeedType.EXTENDED_FOLLOWS) {
+                    feedSub.setFeedType(FeedType.EXTENDED_FOLLOWS)
+                }
+            }
+        }
+    }
     fun refreshNotifRepliesEtag() = startup.refreshNotifRepliesEtag()
 
     // -- Feed subscription delegates --
@@ -633,7 +714,6 @@ class FeedViewModel @JvmOverloads constructor(
     fun setTrendingMetric(metric: TrendingMetric) = feedSub.setTrendingMetric(metric)
     fun setTrendingTimeframe(timeframe: TrendingTimeframe) = feedSub.setTrendingTimeframe(timeframe)
     fun setTrendingMode(mode: TrendingMode) = feedSub.setTrendingMode(mode)
-    fun setFeedContentFilter(filter: FeedContentFilter) = feedSub.setFeedContentFilter(filter)
     fun pauseEngagement() = feedSub.pauseEngagement()
     fun resumeEngagement() = feedSub.resumeEngagement()
 
@@ -977,7 +1057,6 @@ class FeedViewModel @JvmOverloads constructor(
         stopPublications()
         super.onCleared()
         nwcRepo.disconnect()
-        sparkRepo.disconnect()
         relayPool.disconnectAll()
         notifRepo.shutdown()
         eventRepo.shutdown()

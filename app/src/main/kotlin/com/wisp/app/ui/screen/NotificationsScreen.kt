@@ -36,7 +36,7 @@ import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.CurrencyBitcoin
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -51,6 +51,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.wisp.app.ui.component.EmojiReactionPopup
 import com.wisp.app.ui.component.EmojiShortcodePopup
+import com.wisp.app.ui.component.BlockHeightClock
 import com.wisp.app.ui.component.detectEmojiAutocomplete
 import com.wisp.app.ui.component.insertEmojiShortcode
 import com.wisp.app.ui.component.LightningAnimation
@@ -202,6 +203,10 @@ fun NotificationsScreen(
     val eventRepo = viewModel.eventRepository
     val listState = rememberLazyListState()
     var showFilterSheet by remember { mutableStateOf(false) }
+    val blockHeight by com.wisp.app.repo.BlockClockRepository.blockHeightFlow.collectAsState()
+    LaunchedEffect(Unit) {
+        com.wisp.app.repo.BlockClockRepository.refreshIfStale()
+    }
 
     // Row expansion lives on the view model, which resolves each row against
     // the current feed style — expanded-by-default, or the one-at-a-time
@@ -365,16 +370,26 @@ fun NotificationsScreen(
         ) {
         if (notifications.isEmpty()) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
+                modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (blockHeight != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BlockHeightClock(height = blockHeight)
+                    }
+                }
                 Spacer(Modifier.height(64.dp))
                 Text(
                     stringResource(R.string.error_no_notifications),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 32.dp)
                 )
             }
         } else {
@@ -395,9 +410,22 @@ fun NotificationsScreen(
                         }
                     )
                 }
+                item(key = "block_clock_header", contentType = "block_clock") {
+                    if (blockHeight != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BlockHeightClock(height = blockHeight)
+                        }
+                    }
+                }
                 itemsIndexed(items = notifications, key = { _, it -> it.id }, contentType = { _, _ -> "notification" }) { index, item ->
                     val isExpanded = viewModel.isRowExpanded(item, feedStyle, collapsedIds, expandedId)
-                    val itemIndex = index + 1 // +1 for summary header
+                    val itemIndex = index + 2 // +1 for summary header, +1 for block clock header
                     val coroutineScope = rememberCoroutineScope()
                     ZenNotificationRow(
                         item = item,
@@ -482,7 +510,7 @@ fun NotificationsScreen(
 private fun NotificationFilter.icon(): androidx.compose.ui.graphics.vector.ImageVector = when (this) {
     NotificationFilter.REPLIES -> Icons.Outlined.ChatBubbleOutline
     NotificationFilter.REACTIONS -> Icons.Outlined.FavoriteBorder
-    NotificationFilter.ZAPS -> Icons.Outlined.CurrencyBitcoin
+    NotificationFilter.ZAPS -> Icons.Outlined.Bolt
     NotificationFilter.REPOSTS -> Icons.Outlined.Repeat
     NotificationFilter.MENTIONS -> Icons.Outlined.AlternateEmail
     NotificationFilter.VOTES -> Icons.Outlined.BarChart
@@ -527,25 +555,12 @@ private fun NotificationFilterSheet(
                     val iconTint = if (enabled) MaterialTheme.colorScheme.primary
                                    else MaterialTheme.colorScheme.outline
                     if (filter == NotificationFilter.ZAPS) {
-                        val useBolt = com.wisp.app.ui.util.useBoltIcon()
-                        val fiatMode = com.wisp.app.ui.util.isFiatMode()
-                        if (fiatMode) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_coin_stack),
-                                contentDescription = null,
-                                tint = iconTint,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        } else if (useBolt) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_bolt),
-                                contentDescription = null,
-                                tint = iconTint,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        } else {
-                            Icon(filter.icon(), contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
-                        }
+                        Icon(
+                            painter = painterResource(R.drawable.ic_bolt),
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
                     } else {
                         Icon(filter.icon(), contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
                     }
@@ -1263,14 +1278,6 @@ private fun DmExpansion(
                 ) {
                     if (isDmZapInProgress) {
                         LightningAnimation(modifier = Modifier.size(18.dp))
-                    } else if (com.wisp.app.ui.util.isFiatMode()) {
-                        Icon(
-                            painter = androidx.compose.ui.res.painterResource(com.wisp.app.R.drawable.ic_coin_stack),
-                            contentDescription = "Zap",
-                            tint = if (dmZapSats > 0) WispThemeColors.zapColor
-                                   else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
-                        )
                     } else {
                         Icon(
                             painter = androidx.compose.ui.res.painterResource(com.wisp.app.R.drawable.ic_bolt),
@@ -2070,12 +2077,9 @@ private fun MentionCandidateRow(
 private fun NotificationTypeIcon(item: FlatNotificationItem, showSats: Boolean = false) {
     val iconSize = 28.dp
     if (item.type == NotificationType.ZAP || item.type == NotificationType.DM_ZAP || item.type == NotificationType.PROFILE_ZAP) {
-        val fiatMode = com.wisp.app.ui.util.isFiatMode()
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
-                painter = androidx.compose.ui.res.painterResource(
-                    if (fiatMode) com.wisp.app.R.drawable.ic_coin_stack else com.wisp.app.R.drawable.ic_bolt
-                ),
+                painter = androidx.compose.ui.res.painterResource(com.wisp.app.R.drawable.ic_bolt),
                 contentDescription = stringResource(R.string.cd_send_zap),
                 modifier = Modifier.size(iconSize - 4.dp),
                 tint = WispThemeColors.zapColor
@@ -2244,21 +2248,11 @@ private fun DailySummaryBar(
                 active = isFiltered && NotificationFilter.REACTIONS in enabledTypes,
                 onClick = { onFilterSelect(NotificationFilter.REACTIONS) })
             run {
-                val useZapBolt = com.wisp.app.ui.util.useBoltIcon()
-                val fiatMode = com.wisp.app.ui.util.isFiatMode()
                 val zapActive = isFiltered && NotificationFilter.ZAPS in enabledTypes
                 val zapCtx = LocalContext.current
                 val zapLabel = com.wisp.app.ui.util.AmountFormatter.formatShort(summary.zapSats, zapCtx)
-                if (fiatMode) {
-                    SummaryStatPainter(painterResource(R.drawable.ic_coin_stack), zapLabel,
-                        active = zapActive, onClick = { onFilterSelect(NotificationFilter.ZAPS) })
-                } else if (useZapBolt) {
-                    SummaryStatPainter(painterResource(R.drawable.ic_bolt), zapLabel,
-                        active = zapActive, onClick = { onFilterSelect(NotificationFilter.ZAPS) })
-                } else {
-                    SummaryStat(Icons.Outlined.CurrencyBitcoin, zapLabel,
-                        active = zapActive, onClick = { onFilterSelect(NotificationFilter.ZAPS) })
-                }
+                SummaryStatPainter(painterResource(R.drawable.ic_bolt), zapLabel,
+                    active = zapActive, onClick = { onFilterSelect(NotificationFilter.ZAPS) })
             }
             SummaryStat(Icons.Outlined.Repeat, summary.repostCount.toString(),
                 active = isFiltered && NotificationFilter.REPOSTS in enabledTypes,

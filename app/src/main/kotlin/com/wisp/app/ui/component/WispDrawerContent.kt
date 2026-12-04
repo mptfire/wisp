@@ -26,35 +26,31 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
-import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.DataSaverOn
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.ui.res.painterResource
 import com.wisp.app.R
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,8 +85,6 @@ import com.wisp.app.nostr.ProfileData
 import com.wisp.app.nostr.toNpub
 import com.wisp.app.relay.TorManager
 import com.wisp.app.repo.AccountInfo
-import com.wisp.app.repo.FiatPreferences
-import com.wisp.app.repo.WalletBalanceDisplayMode
 import com.wisp.app.ui.util.AmountFormatter
 import com.wisp.app.ui.util.LocalCanSign
 
@@ -106,6 +100,7 @@ fun WispDrawerContent(
     onAddAccount: () -> Unit = {},
     onMoveAccount: (pubkeyHex: String, offset: Int) -> Unit = { _, _ -> },
     onProfile: () -> Unit,
+    onHome: () -> Unit = {},
     onFeed: () -> Unit,
     onLiveStreams: () -> Unit = {},
     liveStreamCount: Int = 0,
@@ -113,23 +108,16 @@ fun WispDrawerContent(
     onMessages: () -> Unit,
     onWallet: () -> Unit,
     onLists: () -> Unit = {},
-    onDrafts: () -> Unit = {},
     onMediaServers: () -> Unit,
     onKeys: () -> Unit = {},
-    onSocialGraph: () -> Unit = {},
     onSafety: () -> Unit = {},
     onPowSettings: () -> Unit = {},
     onCustomEmojis: () -> Unit = {},
-    onConsole: () -> Unit = {},
-    onRelayHealth: () -> Unit = {},
     onRelaySettings: () -> Unit,
     onInterfaceSettings: () -> Unit = {},
     onLogout: () -> Unit,
     torState: TorManager.State = TorManager.State.Off,
     onToggleTor: () -> Unit = {},
-    mobileDataSaving: Boolean = false,
-    onToggleMobileDataSaving: () -> Unit = {},
-    hasEmbeddedWallet: Boolean = false,
     userStatus: String? = null,
     onUpdateStatus: ((String) -> Unit)? = null,
     onScanResult: (String) -> Unit = {},
@@ -366,6 +354,13 @@ fun WispDrawerContent(
         )
         NavigationDrawerItem(
             icon = { Icon(Icons.Outlined.Home, contentDescription = null) },
+            label = { Text(stringResource(R.string.nav_home)) },
+            selected = false,
+            onClick = onHome,
+            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
+        )
+        NavigationDrawerItem(
+            icon = { Icon(Icons.Outlined.DynamicFeed, contentDescription = null) },
             label = { Text(stringResource(R.string.drawer_feeds)) },
             selected = false,
             onClick = onFeed,
@@ -400,33 +395,6 @@ fun WispDrawerContent(
             onClick = onSearch,
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
-        NavigationDrawerItem(
-            icon = {
-                Icon(
-                    imageVector = Icons.Outlined.DataSaverOn,
-                    contentDescription = "Mobile Data Saving Mode",
-                    tint = if (mobileDataSaving) {
-                        androidx.compose.ui.graphics.Color(0xFF4CAF50)
-                    } else {
-                        androidx.compose.material3.LocalContentColor.current
-                    }
-                )
-            },
-            label = { Text("Mobile Data Saving") },
-            badge = {
-                if (mobileDataSaving) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .clip(androidx.compose.foundation.shape.CircleShape)
-                            .background(androidx.compose.ui.graphics.Color(0xFF4CAF50))
-                    )
-                }
-            },
-            selected = mobileDataSaving,
-            onClick = onToggleMobileDataSaving,
-            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
-        )
         if (canSign) {
             NavigationDrawerItem(
                 icon = { Icon(Icons.Outlined.Email, contentDescription = null) },
@@ -441,13 +409,6 @@ fun WispDrawerContent(
             label = { Text(stringResource(R.string.drawer_lists)) },
             selected = false,
             onClick = onLists,
-            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
-        )
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-            label = { Text(stringResource(R.string.drawer_drafts)) },
-            selected = false,
-            onClick = onDrafts,
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
         NavigationDrawerItem(
@@ -495,7 +456,6 @@ fun WispDrawerContent(
         if (!isWatchOnly) {
             Spacer(modifier = Modifier.height(4.dp))
             DrawerMiniWalletRow(
-                pubkey = pubkey,
                 walletConfigured = walletConfigured,
                 balanceMsats = walletBalanceMsats,
                 onOpenWallet = onWallet
@@ -568,31 +528,10 @@ fun WispDrawerContent(
                     modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
                 )
                 NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Hub, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_social_graph)) },
-                    selected = false,
-                    onClick = onSocialGraph,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
                     icon = { Icon(Icons.Outlined.EmojiEmotions, contentDescription = null) },
                     label = { Text(stringResource(R.string.drawer_custom_emojis)) },
                     selected = false,
                     onClick = onCustomEmojis,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.FavoriteBorder, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_relay_health)) },
-                    selected = false,
-                    onClick = onRelayHealth,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.BugReport, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_console)) },
-                    selected = false,
-                    onClick = onConsole,
                     modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
                 )
             }
@@ -642,23 +581,6 @@ fun WispDrawerContent(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
-                        if (canSign && hasEmbeddedWallet) {
-                            Spacer(Modifier.height(14.dp))
-                            Row(verticalAlignment = Alignment.Top) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_wallet_outlined),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    "Back up your wallet recovery phrase. Without it, your funds cannot be recovered.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
                     }
                 },
                 confirmButton = {
@@ -701,7 +623,7 @@ fun WispDrawerContent(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "wisp v$versionName",
+                text = "Fire Wisp v$versionName",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
             )
@@ -714,78 +636,23 @@ fun WispDrawerContent(
 
 /**
  * Compact live-balance stripe replacing the Wallet row in the drawer menu.
- * Shows the active wallet's balance (compacted to "1.2M"-style once the
- * grouped number gets long), a hide/show toggle that shares the wallet
- * dashboard's per-pubkey hidden state, and a "Set up wallet" call-to-action
+ * Shows the active wallet's balance in sats, or a "Set up wallet" call-to-action
  * when no wallet is configured. Tapping the stripe opens the wallet tab.
- * Port of wisp-ios #474 (SidebarMiniWalletView).
  */
 @Composable
 private fun DrawerMiniWalletRow(
-    pubkey: String?,
     walletConfigured: Boolean,
     balanceMsats: Long?,
     onOpenWallet: () -> Unit
 ) {
-    val context = LocalContext.current
-    val prefs = remember(pubkey) {
-        context.getSharedPreferences("wisp_settings", android.content.Context.MODE_PRIVATE)
-    }
-    // Same key the wallet dashboard's balance display uses, so hiding here
-    // hides there and vice versa.
-    var displayMode by remember(pubkey) {
-        mutableStateOf(WalletBalanceDisplayMode.read(prefs, pubkey))
-    }
-    val fiatPrefs = remember { FiatPreferences.get(context) }
-    val fiatMode by fiatPrefs.fiatMode.collectAsState()
-    val fiatCurrency by fiatPrefs.currency.collectAsState()
-
-    // Hiding captures the current mode under the restore key; unhiding puts
-    // it back (SATS when nothing was captured), so a FIAT dashboard isn't
-    // reset by the drawer toggle.
-    fun toggleHidden() {
-        if (displayMode == WalletBalanceDisplayMode.HIDDEN) {
-            val saved = pubkey?.let { prefs.getString(WalletBalanceDisplayMode.restoreStorageKey(it), null) }
-            val next = WalletBalanceDisplayMode.values()
-                .firstOrNull { it.name.equals(saved, ignoreCase = true) }
-                ?.takeIf { it != WalletBalanceDisplayMode.HIDDEN }
-                ?: WalletBalanceDisplayMode.SATS
-            displayMode = next
-            WalletBalanceDisplayMode.write(prefs, pubkey, next)
-        } else {
-            pubkey?.let {
-                prefs.edit()
-                    .putString(WalletBalanceDisplayMode.restoreStorageKey(it), displayMode.name.lowercase())
-                    .apply()
-            }
-            displayMode = WalletBalanceDisplayMode.HIDDEN
-            WalletBalanceDisplayMode.write(prefs, pubkey, WalletBalanceDisplayMode.HIDDEN)
-        }
-    }
-
     val balanceText = when {
         !walletConfigured -> stringResource(R.string.drawer_set_up_wallet)
-        displayMode == WalletBalanceDisplayMode.HIDDEN -> "* * * * *"
-        balanceMsats == null ->
-            // Never render an unknown balance as "0" — see the matching
-            // comment in WalletScreen's balance card.
-            "\u2026"
+        balanceMsats == null -> "\u2026"
         else -> {
             val sats = balanceMsats / 1000
-            // Fiat renders when the wallet dashboard's display mode is FIAT
-            // or the app-wide fiat mode is on (same precedence as the
-            // dashboard's balance card), falling back to the sats display
-            // when no exchange rate is cached.
-            val fiat = if (fiatMode || displayMode == WalletBalanceDisplayMode.FIAT) {
-                AmountFormatter.formatFiat(sats, fiatCurrency)
-            } else null
-            if (fiat != null) {
-                fiat
-            } else {
-                val number = if (sats >= 1_000_000) AmountFormatter.formatSatsShort(sats)
-                else AmountFormatter.formatSatsOnly(sats)
-                stringResource(R.string.amount_sats_format, number)
-            }
+            val number = if (sats >= 1_000_000) AmountFormatter.formatSatsShort(sats)
+            else AmountFormatter.formatSatsOnly(sats)
+            stringResource(R.string.amount_sats_format, number)
         }
     }
 
@@ -795,10 +662,6 @@ private fun DrawerMiniWalletRow(
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
             .clickable(onClick = onOpenWallet)
-            // Same leading inset NavigationDrawerItem content gets (12dp row
-            // padding + 16dp internal start padding) so the icon and label
-            // line up with the rest of the menu; the edge-to-edge background
-            // stripe is what sets the widget apart.
             .padding(start = 28.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
     ) {
         Icon(
@@ -827,28 +690,7 @@ private fun DrawerMiniWalletRow(
             )
         }
         Spacer(Modifier.weight(1f))
-        if (walletConfigured) {
-            // The eye's own clickable consumes the tap so it doesn't fall
-            // through to the stripe's open-wallet action.
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable { toggleHidden() }
-            ) {
-                Icon(
-                    imageVector = if (displayMode == WalletBalanceDisplayMode.HIDDEN) Icons.Outlined.Visibility
-                    else Icons.Outlined.VisibilityOff,
-                    contentDescription = stringResource(
-                        if (displayMode == WalletBalanceDisplayMode.HIDDEN) R.string.cd_show_balance
-                        else R.string.cd_hide_balance
-                    ),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        } else {
+        if (!walletConfigured) {
             Icon(
                 Icons.Outlined.KeyboardArrowRight,
                 contentDescription = null,

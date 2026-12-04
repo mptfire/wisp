@@ -145,11 +145,10 @@ class SafeHttpPreviewSsrfTest {
     }
 
     @Test
-    fun linkPreviewsDefaultOffInBothFeedAndDms() {
+    fun linkPreviewsDefaultOnInFeedAndOffInDms() {
         val app = RuntimeEnvironment.getApplication() as Application
         val prefs = InterfacePreferences(app)
-        assertFalse(prefs.isLinkPreviewsEnabled())
+        assertTrue(prefs.isLinkPreviewsEnabled())
         assertFalse(prefs.isDmLinkPreviewsEnabled())
-        assertTrue(true)
     }
 }

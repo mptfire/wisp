@@ -88,7 +88,6 @@ import com.wisp.app.nostr.hexToByteArray
 import com.wisp.app.R
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.outlined.CurrencyBitcoin
 import com.wisp.app.nostr.Nip30
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.CircularProgressIndicator
@@ -104,6 +103,7 @@ import com.wisp.app.repo.TranslationStatus
 import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.translate.LocalTranslationRepository
 import com.wisp.app.translate.LocalTranslationSettings
+import com.wisp.app.translate.OfflineLanguageDetector
 import com.wisp.app.ui.theme.WispThemeColors
 import com.wisp.app.ui.util.LocalCanSign
 import java.text.SimpleDateFormat
@@ -1082,6 +1082,62 @@ fun PostCard(
             }
         }
 
+        // Inline quick Translate / Show Translation row above ActionBar (works in read-only mode too)
+        if (TranslationRepository.IS_AVAILABLE &&
+            translationSettings.enabled &&
+            event.content.isNotBlank() &&
+            translationRepo != null
+        ) {
+            val installedModels by translationRepo.installedModels.collectAsState()
+            val installedPairIds = remember(installedModels) {
+                installedModels.map { it.pair.pair }.toSet()
+            }
+            val targetLang = remember(translationSettings.targetLanguage, translationRepo) {
+                translationRepo.resolvedTargetLanguage()
+            }
+            val detectedLang = remember(event.id, event.content) {
+                OfflineLanguageDetector.detect(event.content)
+            }
+            val hasInstalledPair = remember(detectedLang, targetLang, installedPairIds) {
+                detectedLang != null &&
+                    detectedLang != targetLang &&
+                    translationRepo.manifest.resolvePlan(detectedLang, targetLang)
+                        ?.entries?.all { it.pair in installedPairIds } == true
+            }
+            val showQuickTranslate = translationState.status == TranslationStatus.IDLE && hasInstalledPair
+            val showHiddenTranslationToggle = translationState.status == TranslationStatus.DONE &&
+                !showTranslation &&
+                translationState.translatedText.isNotBlank()
+            if (showQuickTranslate || showHiddenTranslationToggle) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 2.dp)
+                ) {
+                    Text(
+                        text = if (showHiddenTranslationToggle) {
+                            stringResource(R.string.translate_show_translation)
+                        } else {
+                            stringResource(R.string.translate_translate)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            showTranslation = true
+                            if (showQuickTranslate) {
+                                translationRepo.translate(
+                                    event.id,
+                                    event.content,
+                                    allowDownloadPrompt = false
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
         val canSign = LocalCanSign.current
         if (canSign) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1523,30 +1579,12 @@ internal fun TopZapperBanner(
             Spacer(Modifier.width(5.dp))
 
             // Zap icon
-            val useZapBolt = com.wisp.app.ui.util.useBoltIcon()
-            val fiatMode = com.wisp.app.ui.util.isFiatMode()
-            if (fiatMode) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_coin_stack),
-                    contentDescription = null,
-                    tint = orange,
-                    modifier = Modifier.size(16.dp)
-                )
-            } else if (useZapBolt) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_bolt),
-                    contentDescription = null,
-                    tint = orange,
-                    modifier = Modifier.size(13.dp)
-                )
-            } else {
-                Icon(
-                    Icons.Outlined.CurrencyBitcoin,
-                    contentDescription = null,
-                    tint = orange,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
+            Icon(
+                painter = painterResource(R.drawable.ic_bolt),
+                contentDescription = null,
+                tint = orange,
+                modifier = Modifier.size(13.dp)
+            )
 
             // Amount
             Text(

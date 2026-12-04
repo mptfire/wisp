@@ -16,6 +16,7 @@ class ContactRepository(private val context: Context, pubkeyHex: String? = null)
     private val json = Json { ignoreUnknownKeys = true }
 
     private val _followList = MutableStateFlow<List<Nip02.FollowEntry>>(emptyList())
+    @get:JvmName("getFollowListFlow")
     val followList: StateFlow<List<Nip02.FollowEntry>> = _followList
 
     private var followSet = HashSet<String>()

@@ -8,6 +8,12 @@ import io.objectbox.query.QueryBuilder.StringOrder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 
+data class Stage1SeedResult(
+    val events: List<NostrEvent>,
+    val oldestCreatedAt: Long?,
+    val displayEventIds: Set<String>
+)
+
 class EventPersistence(
     var currentUserPubkey: String?
 ) : AutoCloseable {
@@ -47,6 +53,82 @@ class EventPersistence(
     override fun close() = writer.close()
 
     suspend fun shutdown() = writer.shutdown()
+
+    /**
+     * Stage 1 cold/warm seed: loads the newest [limit] display events plus only
+     * those events' authors (and [selfPubkey] if provided) so first paint is fast.
+     */
+    fun seedCacheStage1(
+        limit: Int = 100,
+        authors: Set<String>? = null,
+        selfPubkey: String? = null
+    ): Stage1SeedResult {
+        if (limit <= 0 || authors?.isEmpty() == true) {
+            return Stage1SeedResult(emptyList(), null, emptySet())
+        }
+        return try {
+            val displayKinds = EventEntity_.kind.oneOf(DISPLAY_KINDS)
+            val cond = if (authors == null) displayKinds else displayKinds.and(
+                EventEntity_.pubkey.oneOf(authors.toTypedArray(), StringOrder.CASE_SENSITIVE)
+            )
+            val entities = box.query(cond)
+                .order(EventEntity_.createdAt, io.objectbox.query.QueryBuilder.DESCENDING)
+                .build()
+                .use { it.find(0, limit.toLong()) }
+            val profileAuthors = entities.mapTo(linkedSetOf()) { it.pubkey }
+            if (!selfPubkey.isNullOrBlank()) profileAuthors.add(selfPubkey)
+            val profiles = if (profileAuthors.isEmpty()) emptyList() else box.query(
+                EventEntity_.kind.equal(0).and(
+                    EventEntity_.pubkey.oneOf(profileAuthors.toTypedArray(), StringOrder.CASE_SENSITIVE)
+                )
+            ).order(EventEntity_.createdAt, io.objectbox.query.QueryBuilder.DESCENDING)
+                .build().use { it.find(0, profileAuthors.size.toLong().coerceAtLeast(1L)) }
+            val oldestCreatedAt = entities.minOfOrNull { it.createdAt }
+            val ids = entities.mapTo(HashSet(entities.size)) { it.eventId }
+            val events = (entities + profiles).mapNotNull { it.toNostrEvent() }
+            Stage1SeedResult(events = events, oldestCreatedAt = oldestCreatedAt, displayEventIds = ids)
+        } catch (e: Exception) {
+            Log.w("EventPersistence", "seedCacheStage1 failed: ${e.message}")
+            Stage1SeedResult(emptyList(), null, emptySet())
+        }
+    }
+
+    /**
+     * Stage 2 background backfill: loads older display events using the [maxCreatedAt]
+     * cursor from Stage 1 (excluding already-seeded [excludeIds]) along with remaining profiles.
+     */
+    fun seedCacheStage2(
+        maxCreatedAt: Long,
+        excludeIds: Set<String>,
+        limit: Int = 1900,
+        authors: Set<String>? = null
+    ): List<NostrEvent> {
+        if (limit <= 0 || authors?.isEmpty() == true) return emptyList()
+        return try {
+            val displayKinds = EventEntity_.kind.oneOf(DISPLAY_KINDS)
+                .and(EventEntity_.createdAt.lessOrEqual(maxCreatedAt))
+            val cond = if (authors == null) displayKinds else displayKinds.and(
+                EventEntity_.pubkey.oneOf(authors.toTypedArray(), StringOrder.CASE_SENSITIVE)
+            )
+            val rawEntities = box.query(cond)
+                .order(EventEntity_.createdAt, io.objectbox.query.QueryBuilder.DESCENDING)
+                .build()
+                .use { it.find(0, (limit + excludeIds.size).toLong()) }
+            val entities = rawEntities.filterNot { it.eventId in excludeIds }.take(limit)
+            val profileAuthors = entities.mapTo(linkedSetOf()) { it.pubkey }
+            authors?.let { profileAuthors.addAll(it) }
+            val profiles = if (profileAuthors.isEmpty()) emptyList() else box.query(
+                EventEntity_.kind.equal(0).and(
+                    EventEntity_.pubkey.oneOf(profileAuthors.toTypedArray(), StringOrder.CASE_SENSITIVE)
+                )
+            ).order(EventEntity_.createdAt, io.objectbox.query.QueryBuilder.DESCENDING)
+                .build().use { it.find(0, 2000) }
+            (entities + profiles).mapNotNull { it.toNostrEvent() }
+        } catch (e: Exception) {
+            Log.w("EventPersistence", "seedCacheStage2 failed: ${e.message}")
+            emptyList()
+        }
+    }
 
     /**
      * Newest events for feed seeding on startup / account switch. When [authors] is

@@ -49,6 +49,7 @@ object TorManager {
     @Volatile private var socksPort: Int? = null
     @Volatile private var runtime: TorRuntime? = null
 
+    @Synchronized
     fun init() {
         if (runtime != null) return
 
@@ -124,6 +125,7 @@ object TorManager {
      * Returns the SOCKS port, or null on timeout/error (caller stays fail-closed).
      */
     suspend fun start(timeoutMs: Long = 120_000): Int? {
+        init()
         val rt = runtime ?: return null
         _state.value = State.Starting(0)
         return try {

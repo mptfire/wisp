@@ -7,6 +7,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,10 +49,25 @@ object BlockClockRepository {
 
     @Volatile private var prefs: InterfacePreferences? = null
     @Volatile private var cachedHeight: Long? = null
+    private val _blockHeightFlow = MutableStateFlow<Long?>(null)
+    val blockHeightFlow: StateFlow<Long?> = _blockHeightFlow.asStateFlow()
     @Volatile private var cachedHash: String? = null
     @Volatile private var cachedAtMs: Long = 0L
     @Volatile private var lastFailureAtMs: Long = 0L
     @Volatile private var customFetcher: (suspend () -> String?)? = null
+
+    fun refreshIfStale() {
+        if (!isEnabled()) return
+        val now = System.currentTimeMillis()
+        val current = cachedHeight
+        if (current != null && _blockHeightFlow.value == null) {
+            _blockHeightFlow.value = current
+        }
+        if (current != null && now - cachedAtMs < FRESH_TTL_MS) return
+        if (lastFailureAtMs > 0L && now - lastFailureAtMs < FAILURE_COOLDOWN_MS) return
+        if (TorPreferences.isEnabled() && TorManager.state.value !is TorManager.State.On) return
+        triggerBackgroundRefresh()
+    }
 
     fun init(context: Context) {
         prefs = InterfacePreferences(context.applicationContext)
@@ -59,6 +77,7 @@ object BlockClockRepository {
 
     fun setEnabled(enabled: Boolean) {
         prefs?.setBlockHeightTagEnabled(enabled)
+        _blockHeightFlow.value = if (enabled) cachedHeight else null
     }
 
     fun parseBlockHeight(raw: String?): Long? {
@@ -191,12 +210,14 @@ object BlockClockRepository {
                 val nextTip = when {
                     innerCurrent == null || parsed.height > innerCurrent -> {
                         cachedHeight = parsed.height
+                        _blockHeightFlow.value = parsed.height
                         cachedHash = parsed.hash
                         cachedAtMs = System.currentTimeMillis()
                         parsed
                     }
                     parsed.height == innerCurrent -> {
                         val mergedHash = parsed.hash ?: innerHash
+                        _blockHeightFlow.value = innerCurrent
                         cachedHash = mergedHash
                         cachedAtMs = System.currentTimeMillis()
                         BlockTip(innerCurrent, mergedHash)
@@ -257,6 +278,7 @@ object BlockClockRepository {
 
     internal fun seedStaleForTest(height: Long, ageMs: Long, hash: String? = null) {
         cachedHeight = height
+        _blockHeightFlow.value = height
         cachedHash = hash
         cachedAtMs = System.currentTimeMillis() - ageMs
         lastFailureAtMs = 0L
@@ -264,6 +286,7 @@ object BlockClockRepository {
 
     internal fun resetForTest(fetcher: (suspend () -> String?)? = null) {
         cachedHeight = null
+        _blockHeightFlow.value = null
         cachedHash = null
         cachedAtMs = 0L
         lastFailureAtMs = 0L

@@ -18,7 +18,6 @@ import com.wisp.app.repo.BlockClockRepository
 import com.wisp.app.repo.BlossomRepository
 import com.wisp.app.repo.BlossomUriResolver
 import com.wisp.app.repo.DiagnosticLogger
-import com.wisp.app.repo.ExchangeRateRepository
 import com.wisp.app.repo.KeyRepository
 import com.wisp.app.repo.TorPreferences
 import com.wisp.app.repo.ZapSender
@@ -39,8 +38,8 @@ class WispApp : Application(), SingletonImageLoader.Factory {
         CrashHandler.install(this)
         DiagnosticLogger.init(this)
         TorPreferences.init(this)
-        TorManager.init()
         if (TorPreferences.isEnabled()) {
+            TorManager.init()
             // Fail-closed BEFORE any repo init can touch the network: every client
             // built from here on routes to a dead SOCKS port until Tor bootstraps.
             HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Pending)
@@ -51,13 +50,12 @@ class WispApp : Application(), SingletonImageLoader.Factory {
             }
         }
         WispObjectBox.init(this)
-        ZapSender.init(this)
+        MainScope().launch(Dispatchers.IO) {
+            ZapSender.init(applicationContext)
+        }
         BlockClockRepository.init(applicationContext)
         BlockClockRepository.prewarmDeferred(MainScope())
         com.wisp.app.ui.component.PipController.initMuteFromPrefs(applicationContext)
-        MainScope().launch(Dispatchers.IO) {
-            ExchangeRateRepository.init(applicationContext)
-        }
     }
 
     override fun newImageLoader(context: android.content.Context): ImageLoader {
