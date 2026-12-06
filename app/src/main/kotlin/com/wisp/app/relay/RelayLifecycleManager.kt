@@ -60,6 +60,7 @@ class RelayLifecycleManager(
             ConnectivityFlow.observe(context).collect { status ->
                 when (status) {
                     is ConnectivityStatus.Active -> {
+                        Relay.isNetworkAvailable = true
                         if (initialEmission) {
                             // Record initial network state without triggering reconnect —
                             // initRelays() already handles initial relay connections.
@@ -87,6 +88,7 @@ class RelayLifecycleManager(
                     }
                     is ConnectivityStatus.Off -> {
                         Log.d(TAG, "Network lost")
+                        Relay.isNetworkAvailable = false
                         lastNetworkId = null
                         initialEmission = false
                     }

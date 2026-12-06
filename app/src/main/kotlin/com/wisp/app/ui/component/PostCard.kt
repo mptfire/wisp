@@ -166,6 +166,7 @@ fun PostCard(
     nip05Repo: Nip05Repository? = null,
     onAddToList: () -> Unit = {},
     isInList: Boolean = false,
+    showBookmark: Boolean = false,
     onPin: () -> Unit = {},
     isPinned: Boolean = false,
     onDelete: () -> Unit = {},
@@ -1171,6 +1172,7 @@ fun PostCard(
                     // `zapEnabled` short-circuit in ActionBar).
                     zapEnabled = zapEnabled && !isOwnEvent,
                     onZapDisabledTap = onZapDisabledTap,
+                    showBookmark = showBookmark,
                     modifier = Modifier.weight(1f)
                 )
                 Icon(

@@ -11,9 +11,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -87,204 +89,213 @@ fun ActionBar(
     isPrivate: Boolean = false,
     zapEnabled: Boolean = true,
     onZapDisabledTap: () -> Unit = {},
+    showBookmark: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var showEmojiPicker by remember { mutableStateOf(false) }
     var showRepostMenu by remember { mutableStateOf(false) }
 
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onReply) {
-            Icon(
-                Icons.Outlined.ModeComment,
-                contentDescription = stringResource(R.string.cd_reply),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-        // Hide the count when zero — matches iOS minimalistic action bar
-        // where empty metrics drop entirely instead of showing "0".
-        if (replyCount > 0) {
-            Text(
-                text = replyCount.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-        }
-        // React + Zap are available on private replies as gift-wrapped/DIP-03 actions.
-        // Repost / Quote stay hidden on private replies because those events would
-        // publicly attach an e-tag pointing at the encrypted rumor id.
-        Spacer(Modifier.width(8.dp))
-        Box {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = androidx.compose.material3.ripple(bounded = false, radius = 24.dp),
-                        onClick = { showEmojiPicker = true },
-                        onLongClick = { onReact("") }
-                    )
-            ) {
-                val displayEmoji = userReactionEmojis.firstOrNull()
-                val displayEmojiUrl = displayEmoji?.let { reactionEmojiUrls[it] ?: resolvedEmojis[it.removeSurrounding(":")] }
-                if (displayEmoji != null && displayEmojiUrl != null) {
-                    AsyncImage(
-                        model = displayEmojiUrl,
-                        contentDescription = displayEmoji,
-                        modifier = Modifier.size(20.dp)
-                    )
-                } else if (displayEmoji != null) {
-                    Text(
-                        text = displayEmoji,
-                        fontSize = 20.sp
-                    )
-                } else {
-                    Icon(
-                        Icons.Outlined.FavoriteBorder,
-                        contentDescription = stringResource(R.string.cd_react),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-            if (showEmojiPicker) {
-                EmojiReactionPopup(
-                    onSelect = onReact,
-                    onDismiss = { showEmojiPicker = false },
-                    selectedEmojis = userReactionEmojis,
-                    resolvedEmojis = resolvedEmojis,
-                    unicodeEmojis = unicodeEmojis,
-                    onOpenEmojiLibrary = onOpenEmojiLibrary,
-                    onRemoveEmoji = emojiRemoveCallback
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        // 1. Comment
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onReply) {
+                Icon(
+                    Icons.Outlined.ModeComment,
+                    contentDescription = stringResource(R.string.cd_reply),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-        }
-        if (likeCount > 0) {
-            Text(
-                text = likeCount.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (userReactionEmojis.isNotEmpty()) WispThemeColors.zapColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-        }
-        if (!isPrivate) {
-            Spacer(Modifier.width(8.dp))
-            Box {
-                IconButton(onClick = { showRepostMenu = true }) {
-                    Icon(
-                        Icons.Outlined.Repeat,
-                        contentDescription = stringResource(R.string.cd_repost),
-                        tint = if (hasUserReposted) WispThemeColors.repostColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                if (showRepostMenu) {
-                    RepostPopup(
-                        hasUserReposted = hasUserReposted,
-                        onRepost = {
-                            onRepost()
-                            showRepostMenu = false
-                        },
-                        onQuote = {
-                            onQuote()
-                            showRepostMenu = false
-                        },
-                        onDismiss = { showRepostMenu = false }
-                    )
-                }
-            }
-            if (repostCount > 0) {
+            if (replyCount > 0) {
                 Text(
-                    text = repostCount.toString(),
+                    text = replyCount.toString(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (hasUserReposted) WispThemeColors.repostColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
             }
         }
-        Spacer(Modifier.width(8.dp))
-        Box {
-            val zapClickable = !isZapInProgress
-            // combinedClickable lets the zap glyph distinguish tap
-            // (open composer) from long-press (fire instant zap when
-            // enabled). Pin a fired-flag so the tap handler doesn't
-            // also fire when the long-press completes — Compose, like
-            // SwiftUI, fires both onClick AND onLongClick on release.
-            val longPressFired = remember { androidx.compose.runtime.mutableStateOf(false) }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = androidx.compose.material3.ripple(bounded = false, radius = 24.dp),
-                        enabled = zapClickable,
-                        onClick = {
-                            if (longPressFired.value) {
-                                longPressFired.value = false
-                            } else if (zapEnabled) {
-                                onZap()
-                            } else {
-                                onZapDisabledTap()
-                            }
-                        },
-                        onLongClick = if (zapEnabled && onZapLongPress != null) {
-                            {
-                                longPressFired.value = true
-                                onZapLongPress()
-                            }
-                        } else null
-                    )
-            ) {
-                val zapTint = when {
-                    !zapEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                    hasUserZapped -> WispThemeColors.zapColor
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+
+        // 2. Repost (hidden on private replies)
+        if (!isPrivate) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    IconButton(onClick = { showRepostMenu = true }) {
+                        Icon(
+                            Icons.Outlined.Repeat,
+                            contentDescription = stringResource(R.string.cd_repost),
+                            tint = if (hasUserReposted) WispThemeColors.repostColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    if (showRepostMenu) {
+                        RepostPopup(
+                            hasUserReposted = hasUserReposted,
+                            onRepost = {
+                                onRepost()
+                                showRepostMenu = false
+                            },
+                            onQuote = {
+                                onQuote()
+                                showRepostMenu = false
+                            },
+                            onDismiss = { showRepostMenu = false }
+                        )
+                    }
                 }
-                if (isZapInProgress) {
-                    LightningAnimation(modifier = Modifier.size(width = 14.dp, height = 22.dp))
-                } else {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_bolt),
-                        contentDescription = stringResource(R.string.cd_zaps),
-                        tint = zapTint,
-                        modifier = Modifier.size(18.dp)
+                if (repostCount > 0) {
+                    Text(
+                        text = repostCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasUserReposted) WispThemeColors.repostColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
             }
-            // Lightning burst — zero layout footprint, draws above the icon
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .wrapContentSize(unbounded = true, align = Alignment.Center)
-            ) {
-                ZapBurstEffect(
-                    isActive = isZapAnimating,
-                    modifier = Modifier.size(160.dp)
+        }
+
+        // 3. Heart / React
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = androidx.compose.material3.ripple(bounded = false, radius = 24.dp),
+                            onClick = { showEmojiPicker = true },
+                            onLongClick = { onReact("") }
+                        )
+                ) {
+                    val displayEmoji = userReactionEmojis.firstOrNull()
+                    val displayEmojiUrl = displayEmoji?.let { reactionEmojiUrls[it] ?: resolvedEmojis[it.removeSurrounding(":")] }
+                    if (displayEmoji != null && displayEmojiUrl != null) {
+                        AsyncImage(
+                            model = displayEmojiUrl,
+                            contentDescription = displayEmoji,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    } else if (displayEmoji != null) {
+                        Text(
+                            text = displayEmoji,
+                            fontSize = 20.sp
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.FavoriteBorder,
+                            contentDescription = stringResource(R.string.cd_react),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                if (showEmojiPicker) {
+                    EmojiReactionPopup(
+                        onSelect = onReact,
+                        onDismiss = { showEmojiPicker = false },
+                        selectedEmojis = userReactionEmojis,
+                        resolvedEmojis = resolvedEmojis,
+                        unicodeEmojis = unicodeEmojis,
+                        onOpenEmojiLibrary = onOpenEmojiLibrary,
+                        onRemoveEmoji = emojiRemoveCallback
+                    )
+                }
+            }
+            if (likeCount > 0) {
+                Text(
+                    text = likeCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (userReactionEmojis.isNotEmpty()) WispThemeColors.zapColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
                 )
             }
         }
-        if (!isZapInProgress && zapSats > 0) {
-            val context = LocalContext.current
-            Text(
-                text = AmountFormatter.formatShort(zapSats, context),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (hasUserZapped) WispThemeColors.zapColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+
+        // 4. Zap
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                val zapClickable = !isZapInProgress
+                val longPressFired = remember { androidx.compose.runtime.mutableStateOf(false) }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = androidx.compose.material3.ripple(bounded = false, radius = 24.dp),
+                            enabled = zapClickable,
+                            onClick = {
+                                if (longPressFired.value) {
+                                    longPressFired.value = false
+                                } else if (zapEnabled) {
+                                    onZap()
+                                } else {
+                                    onZapDisabledTap()
+                                }
+                            },
+                            onLongClick = if (zapEnabled && onZapLongPress != null) {
+                                {
+                                    longPressFired.value = true
+                                    onZapLongPress()
+                                }
+                            } else null
+                        )
+                ) {
+                    val zapTint = when {
+                        !zapEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        hasUserZapped -> WispThemeColors.zapColor
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    if (isZapInProgress) {
+                        LightningAnimation(modifier = Modifier.size(width = 14.dp, height = 22.dp))
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_bolt),
+                            contentDescription = stringResource(R.string.cd_zaps),
+                            tint = zapTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .wrapContentSize(unbounded = true, align = Alignment.Center)
+                ) {
+                    ZapBurstEffect(
+                        isActive = isZapAnimating,
+                        modifier = Modifier.size(160.dp)
+                    )
+                }
+            }
+            if (!isZapInProgress && zapSats > 0) {
+                val ctx = LocalContext.current
+                Text(
+                    text = AmountFormatter.formatShort(zapSats, ctx),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hasUserZapped) WispThemeColors.zapColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Spacer(Modifier.width(8.dp))
-        IconButton(onClick = onAddToList) {
-            Icon(
-                if (isInList) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                contentDescription = stringResource(R.string.cd_add_to_list),
-                tint = if (isInList) WispThemeColors.bookmarkColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
+
+        // 5. Bookmark (note detail view only)
+        if (showBookmark) {
+            IconButton(onClick = onAddToList) {
+                Icon(
+                    if (isInList) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = stringResource(R.string.cd_add_to_list),
+                    tint = if (isInList) WispThemeColors.bookmarkColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }

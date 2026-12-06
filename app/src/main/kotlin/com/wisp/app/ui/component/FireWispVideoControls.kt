@@ -614,9 +614,9 @@ fun FireWispVideoOverlay(
             }
         }
 
-        // Vertical left-edge volume bar for live streams
+        // Vertical left-edge volume bar for live and VOD streams
         AnimatedVisibility(
-            visible = isLiveStream && onVolumeChange != null && showControls && streamError == null,
+            visible = onVolumeChange != null && showControls && streamError == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -659,58 +659,6 @@ fun FireWispVideoOverlay(
                     )
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
-                if (!isLiveStream && onVolumeChange != null) {
-                    val volumeMuteIcon = when {
-                        isMuted || effectiveVolume <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
-                        effectiveVolume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
-                        else -> Icons.AutoMirrored.Filled.VolumeUp
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xBD000000))
-                            .padding(horizontal = 10.dp, vertical = 2.dp)
-                    ) {
-                        Icon(
-                            imageVector = volumeMuteIcon,
-                            contentDescription = if (isMuted) "Unmute" else "Mute",
-                            tint = if (isMuted || volume <= 0.01f) Color.White.copy(alpha = 0.7f) else FireEmber,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clickable {
-                                    onToggleMute()
-                                    interactionNonce++
-                                }
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        EmberVolumeSlider(
-                            value = effectiveVolume,
-                            onValueChange = {
-                                onVolumeChange(it)
-                                interactionNonce++
-                            },
-                            onDragStateChange = { dragging ->
-                                isAdjustingVolume = dragging
-                                interactionNonce++
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "$volumePercent%",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.widthIn(min = 38.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                }
-
                 if (!isLiveStream && durationMs > 0L) {
                     val progressFraction = (displayPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                     val bufferedFraction = (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -778,6 +726,9 @@ fun FireWispVideoOverlay(
                             }
                         }
                     } else if (durationMs > 0L) {
+                        if (onVolumeChange != null) {
+                            Spacer(Modifier.width(62.dp))
+                        }
                         Text(
                             text = "${formatVideoClock(displayPosMs)} / ${formatVideoClock(durationMs)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),

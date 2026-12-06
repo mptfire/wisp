@@ -1,6 +1,7 @@
 package com.wisp.app.ui.component
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
@@ -10,10 +11,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.painterResource
@@ -47,7 +50,7 @@ enum class BottomTab(
     val unselectedIconRes: Int? = null
 ) {
     HOME(Routes.FEED, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
-    WALLET(Routes.WALLET, R.string.nav_wallet, null, null, R.drawable.ic_wallet, R.drawable.ic_wallet_outlined),
+    PROFILE(Routes.USER_PROFILE, R.string.drawer_my_profile, Icons.Filled.Person, Icons.Outlined.Person),
     SEARCH(Routes.SEARCH, R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search),
     MESSAGES(Routes.DM_LIST, R.string.nav_messages, Icons.Filled.Forum, Icons.Outlined.Forum),
     NOTIFICATIONS(Routes.NOTIFICATIONS, R.string.nav_notifications, Icons.Filled.Notifications, Icons.Outlined.Notifications)
@@ -59,6 +62,7 @@ fun WispBottomBar(
     hasUnreadHome: Boolean,
     hasUnreadMessages: Boolean,
     hasUnreadNotifications: Boolean,
+    userAvatarUrl: String? = null,
     isZapAnimating: Boolean = false,
     isReplyAnimating: Boolean = false,
     notifSoundEnabled: Boolean = true,
@@ -67,7 +71,7 @@ fun WispBottomBar(
     onTabSelected: (BottomTab) -> Unit
 ) {
     val visibleTabs = if (isReadOnly)
-        BottomTab.entries.filter { it != BottomTab.WALLET && it != BottomTab.MESSAGES }
+        BottomTab.entries.filter { it != BottomTab.MESSAGES }
     else
         BottomTab.entries
 
@@ -77,27 +81,17 @@ fun WispBottomBar(
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
         )
         NavigationBar(
-            // Match the body color (background) instead of Material's
-            // default surface tone — iOS uses one near-black across body
-            // + chrome and reserves the lighter "surface" for elevated
-            // controls (pills, cards).
             containerColor = MaterialTheme.colorScheme.background,
-            // Compact the chrome: reserve the gesture inset via
-            // `windowInsetsPadding` (resolved at layout time, so no
-            // first-frame snap) and clamp the content area to 56dp
-            // (was Material's default 80dp). Pass `WindowInsets(0)` to
-            // disable NavigationBar's internal inset handling so we
-            // don't double-pad.
             modifier = Modifier
                 .windowInsetsPadding(NavigationBarDefaults.windowInsets)
-                .height(56.dp),
+                .height(64.dp),
             windowInsets = WindowInsets(0)
         ) {
         visibleTabs.forEach { tab ->
             val selected = if (selectedTab != null) tab == selectedTab else currentRoute == tab.route
             val hasUnread = when (tab) {
                 BottomTab.HOME -> hasUnreadHome
-                BottomTab.WALLET -> false
+                BottomTab.PROFILE -> false
                 BottomTab.SEARCH -> false
                 BottomTab.MESSAGES -> hasUnreadMessages
                 BottomTab.NOTIFICATIONS -> hasUnreadNotifications
@@ -109,38 +103,52 @@ fun WispBottomBar(
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    // Drop the active-pill indicator — the orange tint on
-                    // the selected icon is enough signal (matches iOS).
                     indicatorColor = Color.Transparent
                 ),
                 icon = {
                     Box(
-                        modifier = Modifier.requiredSize(24.dp),
+                        modifier = Modifier.requiredSize(30.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         val zapTint = if (selected) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant
-                        if (tab == BottomTab.NOTIFICATIONS && isZapAnimating) {
+                        if (tab == BottomTab.PROFILE) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .then(
+                                        if (selected) Modifier.border(
+                                            2.dp,
+                                            MaterialTheme.colorScheme.primary,
+                                            CircleShape
+                                        ) else Modifier
+                                    )
+                            ) {
+                                ProfilePicture(url = userAvatarUrl, size = 26)
+                            }
+                        } else if (tab == BottomTab.NOTIFICATIONS && isZapAnimating) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_bolt),
                                 contentDescription = stringResource(tab.labelResId),
-                                tint = zapTint
+                                tint = zapTint,
+                                modifier = Modifier.size(28.dp)
                             )
                         } else if (tab.selectedIconRes != null && tab.unselectedIconRes != null) {
-                            // Drawable-backed tabs (wallet) — solid when selected,
-                            // outlined when not.
                             val iconRes = if (selected) tab.selectedIconRes else tab.unselectedIconRes
                             Icon(
                                 painter = painterResource(iconRes),
                                 contentDescription = stringResource(tab.labelResId),
-                                tint = zapTint
+                                tint = zapTint,
+                                modifier = Modifier.size(28.dp)
                             )
                         } else {
                             val icon = if (selected) tab.selectedIcon!! else tab.unselectedIcon!!
                             Icon(
                                 imageVector = icon,
                                 contentDescription = stringResource(tab.labelResId),
-                                tint = zapTint
+                                tint = zapTint,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                         if (hasUnread) {

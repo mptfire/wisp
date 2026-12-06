@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -238,6 +239,8 @@ fun ThreadScreen(
     }
 
     val focalEvent = (flatThread.firstOrNull() as? ThreadItem.Post)?.event
+    val broadSweepBusy by viewModel.broadSweepBusy.collectAsState()
+    val broadSweepDone by viewModel.broadSweepDone.collectAsState()
     val sortMode by viewModel.sortMode.collectAsState()
     val hasCachedWot = remember(eventRepo.extendedNetworkRepo) {
         eventRepo.extendedNetworkRepo?.hasCachedNetwork() == true
@@ -293,6 +296,42 @@ fun ThreadScreen(
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        } else if (!isLoading && flatThread.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (broadSweepDone) {
+                            "Still not found across public relays"
+                        } else {
+                            "Note not found on your current relays"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = { viewModel.searchAcrossMoreRelays() },
+                        enabled = !broadSweepBusy
+                    ) {
+                        if (broadSweepBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Searching relays...")
+                        } else {
+                            Text("Search across more relays")
+                        }
+                    }
+                }
             }
         } else {
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -402,6 +441,7 @@ fun ThreadScreen(
                                         isOwnEvent = event.pubkey == userPubkey,
                                         onAddToList = { onAddToList(event.id) },
                                         isInList = event.id in listedIds,
+                                        showBookmark = event.id == viewModel.openedEventId,
                                         onPin = { onTogglePin(event.id) },
                                         isPinned = event.id in pinnedIds,
                                         onDelete = { onDeleteEvent(event.id, event.kind) },
@@ -451,6 +491,7 @@ fun ThreadScreen(
                                         onZapDisabledTap = onZapDisabledTap,
                                         onAddToList = { onAddToList(event.id) },
                                         isInList = event.id in listedIds,
+                                        showBookmark = event.id == viewModel.openedEventId,
                                         onPin = { onTogglePin(event.id) },
                                         isPinned = event.id in pinnedIds,
                                         onDelete = { onDeleteEvent(event.id, event.kind) },

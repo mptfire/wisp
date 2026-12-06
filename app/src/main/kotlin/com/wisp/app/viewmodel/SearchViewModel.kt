@@ -59,6 +59,7 @@ enum class RelayOption {
 
 class SearchViewModel(app: Application) : AndroidViewModel(app) {
     private val keyRepo = KeyRepository(app)
+    private val settingsPrefs = app.getSharedPreferences("wisp_settings", android.content.Context.MODE_PRIVATE)
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query
@@ -84,6 +85,22 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _searchStatus = MutableStateFlow<SearchStatus>(SearchStatus.Idle)
     val searchStatus: StateFlow<SearchStatus> = _searchStatus
+
+    // Enhanced search filters & history
+    private val _dateRange = MutableStateFlow(SearchDateRange.ANY)
+    val dateRange: StateFlow<SearchDateRange> = _dateRange
+
+    private val _mediaFilter = MutableStateFlow(SearchMediaFilter.ALL)
+    val mediaFilter: StateFlow<SearchMediaFilter> = _mediaFilter
+
+    private val _replyFilter = MutableStateFlow(SearchReplyFilter.ALL)
+    val replyFilter: StateFlow<SearchReplyFilter> = _replyFilter
+
+    private val _sortMode = MutableStateFlow(SearchSortMode.RECENT)
+    val sortMode: StateFlow<SearchSortMode> = _sortMode
+
+    private val _searchHistory = MutableStateFlow(SearchHistoryHelper.load(settingsPrefs))
+    val searchHistory: StateFlow<List<String>> = _searchHistory
 
     // Author filter (for note search)
     private val _authorFilter = MutableStateFlow<ProfileData?>(null)
@@ -156,6 +173,48 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleUseWotSearch() {
         _useWotSearch.value = !_useWotSearch.value
         rerunIfActive()
+    }
+
+    fun setDateRange(range: SearchDateRange) {
+        _dateRange.value = range
+    }
+
+    fun setMediaFilter(media: SearchMediaFilter) {
+        _mediaFilter.value = media
+    }
+
+    fun setReplyFilter(reply: SearchReplyFilter) {
+        _replyFilter.value = reply
+    }
+
+    fun setSortMode(mode: SearchSortMode) {
+        _sortMode.value = mode
+    }
+
+    fun resetNoteFilters() {
+        _dateRange.value = SearchDateRange.ANY
+        _mediaFilter.value = SearchMediaFilter.ALL
+        _replyFilter.value = SearchReplyFilter.ALL
+        _sortMode.value = SearchSortMode.RECENT
+    }
+
+    fun recordSearchHistory(query: String) {
+        val next = SearchHistoryHelper.add(_searchHistory.value, query)
+        if (next != _searchHistory.value) {
+            _searchHistory.value = next
+            SearchHistoryHelper.save(settingsPrefs, next)
+        }
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        val next = SearchHistoryHelper.remove(_searchHistory.value, query)
+        _searchHistory.value = next
+        SearchHistoryHelper.save(settingsPrefs, next)
+    }
+
+    fun clearSearchHistory() {
+        _searchHistory.value = emptyList()
+        SearchHistoryHelper.save(settingsPrefs, emptyList())
     }
 
     fun retrySearch() {
@@ -632,6 +691,9 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             _isSearching.value = false
+            if (trimmed.length >= 2 || trimmed.startsWith("#")) {
+                recordSearchHistory(rawTrimmed)
+            }
 
             val queried = results.sumOf { it.queriedCount }
             val completed = results.sumOf { it.eoseCount }

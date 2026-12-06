@@ -51,7 +51,8 @@ object Blossom {
 
     enum class AuthAction(val tagValue: String) {
         UPLOAD("upload"),
-        MEDIA("media")
+        MEDIA("media"),
+        LIST("list")
     }
 
     fun createUploadAuth(
@@ -66,17 +67,20 @@ object Blossom {
         sha256Hex: String
     ): String = createAuthHeader(privkey, pubkey, sha256Hex, AuthAction.MEDIA)
 
+    fun createListAuth(privkey: ByteArray, pubkey: ByteArray): String =
+        createAuthHeader(privkey, pubkey, sha256Hex = null, action = AuthAction.LIST)
+
     private fun createAuthHeader(
         privkey: ByteArray,
         pubkey: ByteArray,
-        sha256Hex: String,
+        sha256Hex: String?,
         action: AuthAction
     ): String {
         val event = NostrEvent.create(
             privkey = privkey,
             pubkey = pubkey,
             kind = KIND_AUTH,
-            content = "Upload",
+            content = if (action == AuthAction.LIST) "List blobs" else "Upload",
             tags = authTags(sha256Hex, action)
         )
         return encodeAuthHeader(event)
@@ -92,26 +96,31 @@ object Blossom {
         sha256Hex: String
     ): String = createAuthHeader(signer, sha256Hex, AuthAction.MEDIA)
 
+    suspend fun createListAuth(signer: NostrSigner): String =
+        createAuthHeader(signer, sha256Hex = null, action = AuthAction.LIST)
+
     private suspend fun createAuthHeader(
         signer: NostrSigner,
-        sha256Hex: String,
+        sha256Hex: String?,
         action: AuthAction
     ): String {
         val event = signer.signEvent(
             kind = KIND_AUTH,
-            content = "Upload",
+            content = if (action == AuthAction.LIST) "List blobs" else "Upload",
             tags = authTags(sha256Hex, action)
         )
         return encodeAuthHeader(event)
     }
 
-    internal fun authTags(sha256Hex: String, action: AuthAction): List<List<String>> {
+    internal fun authTags(sha256Hex: String?, action: AuthAction): List<List<String>> {
         val expiration = (System.currentTimeMillis() / 1000 + 300).toString()
-        return listOf(
-            listOf("t", action.tagValue),
-            listOf("x", sha256Hex),
-            listOf("expiration", expiration)
-        )
+        return buildList {
+            add(listOf("t", action.tagValue))
+            if (!sha256Hex.isNullOrBlank()) {
+                add(listOf("x", sha256Hex))
+            }
+            add(listOf("expiration", expiration))
+        }
     }
 
     private fun encodeAuthHeader(event: NostrEvent): String {

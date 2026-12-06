@@ -29,8 +29,13 @@ class WispPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        VideoMediaSession.session?.let { removeSession(it) }
-        AudioMediaSession.session?.let { removeSession(it) }
+        val activeSessions = sessions
+        VideoMediaSession.session?.let { s ->
+            if (s in activeSessions) runCatching { removeSession(s) }
+        }
+        AudioMediaSession.session?.let { s ->
+            if (s in activeSessions) runCatching { removeSession(s) }
+        }
         super.onDestroy()
     }
 }

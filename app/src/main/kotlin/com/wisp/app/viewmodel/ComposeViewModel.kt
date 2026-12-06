@@ -30,6 +30,7 @@ import com.wisp.app.nostr.toHex
 import com.wisp.app.nostr.toNpub
 import com.wisp.app.relay.OutboxRouter
 import com.wisp.app.relay.RelayPool
+import com.wisp.app.repo.BlossomBlobItem
 import com.wisp.app.repo.BlossomRepository
 import com.wisp.app.repo.ContactRepository
 import com.wisp.app.repo.DmRepository
@@ -111,6 +112,15 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
 
     private val _uploadedUrls = MutableStateFlow<List<String>>(emptyList())
     val uploadedUrls: StateFlow<List<String>> = _uploadedUrls
+
+    private val _blossomGalleryBlobs = MutableStateFlow<List<BlossomBlobItem>>(emptyList())
+    val blossomGalleryBlobs: StateFlow<List<BlossomBlobItem>> = _blossomGalleryBlobs
+
+    private val _blossomGalleryLoading = MutableStateFlow(false)
+    val blossomGalleryLoading: StateFlow<Boolean> = _blossomGalleryLoading
+
+    private val _blossomGalleryError = MutableStateFlow<String?>(null)
+    val blossomGalleryError: StateFlow<String?> = _blossomGalleryError
 
     private val _pendingSharedMedia = MutableStateFlow<List<PendingSharedMedia>>(emptyList())
     val pendingSharedMedia: StateFlow<List<PendingSharedMedia>> = _pendingSharedMedia
@@ -415,6 +425,45 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                 }
             }
             _uploadProgress.value = null
+        }
+    }
+
+    fun loadBlossomGallery(serverUrl: String, signer: NostrSigner? = null) {
+        val pk = keyRepo.getPubkeyHex() ?: run {
+            _blossomGalleryError.value = "Sign in to load your Blossom server blobs"
+            return
+        }
+        viewModelScope.launch {
+            _blossomGalleryLoading.value = true
+            _blossomGalleryError.value = null
+            try {
+                _blossomGalleryBlobs.value = blossomRepo.listBlobs(serverUrl, pk, signer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _blossomGalleryBlobs.value = emptyList()
+                _blossomGalleryError.value = e.message ?: "Failed to load Blossom blobs"
+            } finally {
+                _blossomGalleryLoading.value = false
+            }
+        }
+    }
+
+    fun insertBlossomBlob(blob: BlossomBlobItem) {
+        editDuringPublication()
+        if (blob.url !in _uploadedUrls.value) {
+            _uploadedUrls.value = _uploadedUrls.value + blob.url
+        }
+        val mime = blob.mimeType ?: "application/octet-stream"
+        _uploadedMediaMeta[blob.url] = UploadedMediaMeta(mimeType = mime)
+        if (_galleryMode.value && mime.startsWith("video/")) {
+            _galleryHasVideo.value = true
+        }
+        if (!_galleryMode.value) {
+            val current = _content.value.text
+            val newText = if (current.isBlank()) blob.url else "$current\n${blob.url}"
+            _content.value = TextFieldValue(newText, TextRange(newText.length))
+            savedStateHandle["draft_content"] = newText
         }
     }
 

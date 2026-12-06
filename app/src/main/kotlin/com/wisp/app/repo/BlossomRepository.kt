@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
@@ -22,6 +23,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+
+data class BlossomBlobItem(
+    val url: String,
+    val sha256: String,
+    val mimeType: String? = null,
+    val size: Long = 0L,
+    val uploaded: Long = 0L
+)
 
 class BlossomRepository(
     private val context: Context,
@@ -205,6 +214,47 @@ class BlossomRepository(
             }
         }
         throw lastException ?: Exception("Upload failed: no servers configured")
+    }
+
+    /**
+     * Lists uploaded blobs for [pubkeyHex] on a configured Blossom server via BUD-02 `GET /list/<pubkey>`.
+     */
+    suspend fun listBlobs(
+        serverUrl: String,
+        pubkeyHex: String,
+        signer: NostrSigner? = null
+    ): List<BlossomBlobItem> = withContext(Dispatchers.IO) {
+        val normalizedServer = if (serverUrl.trimEnd('/').equals("https://nostr.build", ignoreCase = true)) {
+            "https://blossom.band"
+        } else {
+            serverUrl.trimEnd('/')
+        }
+        val parsedBase = normalizedServer.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("Invalid Blossom server URL")
+        if (!parsedBase.isHttps) {
+            throw IllegalArgumentException("Blossom server must use HTTPS")
+        }
+        val listUrl = "$normalizedServer/list/${pubkeyHex.lowercase()}"
+        val authHeader = runCatching {
+            if (signer != null) {
+                Blossom.createListAuth(signer)
+            } else {
+                keyRepo.getKeypair()?.let { kp -> Blossom.createListAuth(kp.privkey, kp.pubkey) }
+            }
+        }.getOrNull()
+
+        val reqBuilder = Request.Builder().url(listUrl).get()
+        if (!authHeader.isNullOrBlank()) {
+            reqBuilder.header("Authorization", authHeader)
+        }
+        httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw Exception("List blobs failed: HTTP ${response.code}")
+            }
+            val body = SafeHttp.readUtf8Capped(response.body, SafeHttp.DEFAULT_MAX_JSON_BYTES)
+                ?: return@withContext emptyList()
+            parseListBlobsJson(body, normalizedServer)
+        }
     }
 
     private fun sha256HexFile(file: File): String {
@@ -429,6 +479,37 @@ class BlossomRepository(
             if (pubkeyHex != null) "wisp_prefs_$pubkeyHex" else "wisp_prefs"
 
         private val serversJson = Json { ignoreUnknownKeys = true }
+        private val hex64Regex = Regex("^[0-9a-f]{64}$", RegexOption.IGNORE_CASE)
+
+        internal fun parseListBlobsJson(rawJson: String, serverBaseUrl: String): List<BlossomBlobItem> {
+            val arr = runCatching {
+                serversJson.parseToJsonElement(rawJson) as? kotlinx.serialization.json.JsonArray
+            }.getOrNull() ?: return emptyList()
+            val cleanBase = serverBaseUrl.trimEnd('/')
+            return arr.mapNotNull { elem ->
+                val obj = elem as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                val sha = (obj["sha256"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                    ?.lowercase().orEmpty()
+                val rawUrl = (obj["url"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                val resolvedUrl = when {
+                    !rawUrl.isNullOrBlank() -> rawUrl
+                    hex64Regex.matches(sha) -> "$cleanBase/$sha"
+                    else -> return@mapNotNull null
+                }
+                val httpUrl = resolvedUrl.toHttpUrlOrNull() ?: return@mapNotNull null
+                if (!httpUrl.isHttps) return@mapNotNull null
+                val mime = (obj["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                val size = (obj["size"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                val uploaded = (obj["uploaded"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                BlossomBlobItem(
+                    url = resolvedUrl,
+                    sha256 = sha,
+                    mimeType = mime,
+                    size = size,
+                    uploaded = uploaded
+                )
+            }.sortedByDescending { it.uploaded }
+        }
 
         /**
          * The account's configured Blossom servers straight from its prefs

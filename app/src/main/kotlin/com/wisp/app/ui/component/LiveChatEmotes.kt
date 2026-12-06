@@ -70,7 +70,8 @@ val STANDARD_LIVE_CHAT_EMOTES: List<String> = listOf(
 
 private fun isProtectedToken(token: String): Boolean {
     val lower = token.lowercase()
-    return lower.startsWith("http://") ||
+    return lower.contains('`') ||
+        lower.startsWith("http://") ||
         lower.startsWith("https://") ||
         lower.startsWith("ws://") ||
         lower.startsWith("wss://") ||

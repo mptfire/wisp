@@ -114,6 +114,7 @@ fun WispDrawerContent(
     onPowSettings: () -> Unit = {},
     onCustomEmojis: () -> Unit = {},
     onRelaySettings: () -> Unit,
+    connectedRelayCount: Int = 0,
     onInterfaceSettings: () -> Unit = {},
     onLogout: () -> Unit,
     torState: TorManager.State = TorManager.State.Off,
@@ -495,6 +496,15 @@ fun WispDrawerContent(
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                     label = { Text(stringResource(R.string.drawer_relays)) },
+                    badge = {
+                        if (connectedRelayCount > 0) {
+                            Text(
+                                text = connectedRelayCount.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = com.wisp.app.ui.theme.WispThemeColors.repostColor
+                            )
+                        }
+                    },
                     selected = false,
                     onClick = onRelaySettings,
                     modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)

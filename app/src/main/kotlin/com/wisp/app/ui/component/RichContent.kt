@@ -2025,12 +2025,13 @@ private fun LiveStreamCard(
                 else Modifier
             )
     ) {
-        LiveStreamCardContent(event, streamUrl, image, title, summary, status, profile, author, onProfileClick)
+        LiveStreamCardContent(dTag, event, streamUrl, image, title, summary, status, profile, author, onProfileClick)
     }
 }
 
 @Composable
 private fun LiveStreamCardContent(
+    dTag: String,
     event: NostrEvent?,
     streamUrl: String?,
     image: String?,
@@ -2061,11 +2062,13 @@ private fun LiveStreamCardContent(
         } else {
             Column {
                 if (streamUrl != null) {
-                    InlineVideoPlayer(
-                        url = streamUrl,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                    InlineVideoPlayerWithFullscreen(
+                        meta = MediaMeta(url = streamUrl),
+                        isLiveStream = status == "live",
+                        liveHostPubkey = author,
+                        liveDTag = dTag,
+                        streamTitle = title,
+                        clipShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
                     )
                 } else if (image != null) {
                     val meta = remember(event.id) { parseImetaTags(event.tags)[image] ?: MediaMeta(url = image) }
@@ -2666,6 +2669,7 @@ internal fun InlineVideoPlayerWithFullscreen(
     liveHostPubkey: String? = null,
     liveDTag: String? = null,
     streamTitle: String? = null,
+    clipShape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp),
     onFullScreen: ((positionMs: Long) -> Unit)? = null
 ) {
     val url = meta.url
@@ -2837,6 +2841,33 @@ internal fun InlineVideoPlayerWithFullscreen(
         }
     }
 
+    // Live-stall watchdog: recover silently if live playback stays frozen >= 18s (bounded to 2 recoveries).
+    LaunchedEffect(exoPlayer, isLiveStream, isPlaying, userPaused) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        if (!isLiveStream || !isPlaying || userPaused) return@LaunchedEffect
+        var lastPosMs = player.currentPosition
+        var stalledForMs = 0L
+        var stallRecoveries = 0
+        while (stallRecoveries < 2) {
+            delay(6_000L)
+            if (userPaused || exoPlayer !== player) break
+            val curPosMs = player.currentPosition
+            if (curPosMs != lastPosMs) {
+                lastPosMs = curPosMs
+                stalledForMs = 0L
+            } else if (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY) {
+                stalledForMs += 6_000L
+                if (stalledForMs >= 18_000L) {
+                    stallRecoveries++
+                    stalledForMs = 0L
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    player.play()
+                }
+            }
+        }
+    }
+
     LaunchedEffect(mediaSettings.videoLoop) {
         exoPlayer?.repeatMode =
             if (mediaSettings.videoLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -2971,7 +3002,7 @@ internal fun InlineVideoPlayerWithFullscreen(
         modifier = Modifier
             .heightIn(max = 500.dp)
             .aspectRatio(videoAspectRatio)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(clipShape)
             .onGloballyPositioned { coordinates ->
                 val bounds = coordinates.boundsInWindow()
                 val viewHeight = view.height.toFloat()
@@ -3187,335 +3218,6 @@ internal fun InlineVideoPlayerWithFullscreen(
         } // player != null
     }
     } // centering wrapper
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun InlineVideoPlayer(url: String, modifier: Modifier = Modifier) {
-    val mediaSettings = LocalMediaSettings.current
-    var loaded by remember { mutableStateOf(mediaSettings.autoLoadMedia) }
-
-    if (!loaded) {
-        Surface(
-            modifier = modifier
-                .heightIn(max = 500.dp)
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { loaded = true },
-            color = MaterialTheme.colorScheme.surfaceVariant
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = "Load video",
-                    modifier = Modifier.size(48.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Tap to load",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        return
-    }
-
-    // Show placeholder when this video is playing in PiP
-    val pipState by PipController.pipState.collectAsState()
-    if (pipState?.url == url) {
-        Surface(
-            modifier = modifier
-                .heightIn(max = 500.dp)
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(12.dp)),
-            color = MaterialTheme.colorScheme.surfaceVariant
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_pip),
-                    contentDescription = null,
-                    modifier = Modifier.size(36.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Playing in mini player",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        return
-    }
-
-    val context = LocalContext.current
-    val view = LocalView.current
-    var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
-    val isMuted by globalMuted.collectAsState()
-    val videoVolume by PipController.globalVolume.collectAsState()
-    var userPaused by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(false) }
-    val audioBoost = remember(url) { VideoAudioBoost() }
-    var boostEnabled by remember(url) { mutableStateOf(false) }
-    var playbackSpeed by remember(url) { mutableFloatStateOf(1f) }
-
-    // Same lazy lifecycle as InlineVideoPlayerWithFullscreen: the player
-    // only exists while near the viewport (or after a tap), so a note
-    // full of video URLs can't exhaust codecs/threads/memory.
-    var isNearViewport by remember(url) { mutableStateOf(false) }
-    var playerWanted by remember(url) { mutableStateOf(false) }
-    var playOnCreate by remember(url) { mutableStateOf(false) }
-    var resumePositionMs by remember(url) { mutableLongStateOf(0L) }
-    var exoPlayer by remember(url) { mutableStateOf<ExoPlayer?>(null) }
-    val isFeedScrolling = LocalIsFeedScrolling.current
-
-    // Gate player allocation until feed scroll settles so fast flings past videos don't spin up codecs.
-    LaunchedEffect(url, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, userPaused) {
-        if (isNearViewport && !isFeedScrolling && mediaSettings.videoAutoPlay && !userPaused) {
-            delay(250)
-            val current = activeVideoUrl.value
-            if (current == null || current == url) {
-                playerWanted = true
-            }
-        }
-    }
-
-    LaunchedEffect(isMuted, videoVolume) {
-        exoPlayer?.let { player ->
-            player.volume = VideoVolumeHelper.effectivePlayerVolume(isMuted, videoVolume)
-            player.setAudioAttributes(HttpClientFactory.mediaAudioAttributes(), !isMuted)
-        }
-    }
-
-    LaunchedEffect(boostEnabled, exoPlayer) {
-        val player = exoPlayer ?: return@LaunchedEffect
-        if (boostEnabled && !audioBoost.apply(player.audioSessionId, true)) {
-            boostEnabled = false
-        } else if (!boostEnabled) {
-            audioBoost.apply(player.audioSessionId, false)
-        }
-    }
-
-    LaunchedEffect(mediaSettings.videoLoop) {
-        exoPlayer?.repeatMode =
-            if (mediaSettings.videoLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-    }
-
-    // Instance-unique keep-awake holder: the same clip can be composed twice.
-    val keepAwakeId = remember(url) { "video:$url:${java.util.UUID.randomUUID()}" }
-
-    DisposableEffect(url, playerWanted) {
-        if (!playerWanted) return@DisposableEffect onDispose {}
-        val initialMuted = globalMuted.value
-        val player = (PipController.reclaimPlayer(url)
-            ?: HttpClientFactory.createExoPlayer(
-                context = context,
-                allowDiskCache = mediaSettings.allowVideoDiskCache,
-                url = url,
-                initialMuted = initialMuted
-            ).apply {
-                setMediaItem(HttpClientFactory.buildVideoMediaItem(url))
-                prepare()
-                volume = VideoVolumeHelper.effectivePlayerVolume(initialMuted, PipController.globalVolume.value)
-                playWhenReady = false
-            }).apply {
-                repeatMode = if (mediaSettings.videoLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            }
-        if (resumePositionMs > 0) player.seekTo(resumePositionMs)
-        val listener = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    videoAspectRatio = videoSize.width.toFloat() / videoSize.height.toFloat()
-                }
-            }
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-                context.updateKeepScreenOn(keepAwakeId, playing)
-                if (!playing && player.playbackState == Player.STATE_READY) {
-                    userPaused = true
-                }
-            }
-            override fun onPlaybackStateChanged(state: Int) {
-                isBuffering = state == Player.STATE_BUFFERING
-            }
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (boostEnabled && !audioBoost.apply(audioSessionId, true)) {
-                    boostEnabled = false
-                }
-            }
-        }
-        player.addListener(listener)
-        if (playOnCreate) {
-            playOnCreate = false
-            activeVideoUrl.value = url
-            player.play()
-        }
-        exoPlayer = player
-        onDispose {
-            audioBoost.release()
-            player.removeListener(listener)
-            activeVideoUrl.compareAndSet(url, null)
-            resumePositionMs = player.currentPosition
-            isPlaying = false
-            isBuffering = false
-            context.updateKeepScreenOn(keepAwakeId, false)
-            exoPlayer = null
-            if (PipController.pipState.value?.url != url) {
-                player.release()
-            }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .heightIn(max = 500.dp)
-            .aspectRatio(videoAspectRatio)
-            .onGloballyPositioned { coordinates ->
-                val bounds = coordinates.boundsInWindow()
-                val viewHeight = view.height.toFloat()
-                val visibleTop = bounds.top.coerceAtLeast(0f)
-                val visibleBottom = bounds.bottom.coerceAtMost(viewHeight)
-                val visibleHeight = (visibleBottom - visibleTop).coerceAtLeast(0f)
-                val totalHeight = bounds.height
-                val visibleFraction = if (totalHeight > 0) visibleHeight / totalHeight else 0f
-                val player = exoPlayer
-                if (visibleFraction > 0.5f) {
-                    isNearViewport = true
-                    if (mediaSettings.videoAutoPlay && !userPaused) {
-                        val current = activeVideoUrl.value
-                        if ((current == null || current == url) && player != null && !player.isPlaying) {
-                            activeVideoUrl.value = url
-                            player.play()
-                        }
-                    }
-                } else if (visibleFraction <= 0f) {
-                    // Fully off-screen: release the player, keep the position
-                    isNearViewport = false
-                    if (playerWanted) playerWanted = false
-                    userPaused = false
-                } else {
-                    isNearViewport = false
-                    if (player?.isPlaying == true) player.pause()
-                    activeVideoUrl.compareAndSet(url, null)
-                    userPaused = false
-                }
-            }
-    ) {
-        val player = exoPlayer
-        if (player == null) {
-            // Stand-in until the player is needed; tap plays immediately
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable {
-                        userPaused = false
-                        playOnCreate = true
-                        playerWanted = true
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = "Play video",
-                    modifier = Modifier
-                        .size(64.dp)
-                        .background(
-                            color = Color.Black.copy(alpha = 0.5f),
-                            shape = CircleShape
-                        )
-                        .padding(8.dp),
-                    tint = Color.White
-                )
-            }
-        } else {
-        var inlinePlayerView by remember(url) { mutableStateOf<PlayerView?>(null) }
-        val activeFullScreen by FullScreenVideoState.request.collectAsState()
-        val inFullScreen = activeFullScreen?.existingPlayer === player
-        var wasInFullScreen by remember(url) { mutableStateOf(false) }
-
-        // Force PlayerView surface rebind when returning from fullscreen (same player reference no-ops in Media3).
-        LaunchedEffect(inFullScreen, player, inlinePlayerView) {
-            if (inFullScreen) {
-                wasInFullScreen = true
-            } else if (wasInFullScreen) {
-                wasInFullScreen = false
-                inlinePlayerView?.let { pv ->
-                    pv.player = null
-                    pv.player = player
-                }
-            }
-        }
-
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    useController = false
-                }.also { inlinePlayerView = it }
-            },
-            update = { pv ->
-                inlinePlayerView = pv
-                if (!inFullScreen && pv.player !== player) {
-                    pv.player = player
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        FireWispVideoOverlay(
-            player = player,
-            isLiveStream = false,
-            isFullScreen = false,
-            isPlaying = isPlaying,
-            isBuffering = isBuffering,
-            isMuted = isMuted,
-            volume = videoVolume,
-            playbackSpeed = playbackSpeed,
-            boostEnabled = boostEnabled,
-            audioOnly = false,
-            isBehindLive = false,
-            qualityOptions = emptyList(),
-            selectedQualityHeight = null,
-            showInitialPlayButton = !mediaSettings.videoAutoPlay && !isPlaying,
-            onTogglePlayPause = {
-                if (player.isPlaying) {
-                    userPaused = true
-                    player.pause()
-                } else {
-                    activeVideoUrl.value = url
-                    userPaused = false
-                    if (player.playbackState == Player.STATE_ENDED) {
-                        player.seekTo(0)
-                    }
-                    player.play()
-                }
-            },
-            onToggleMute = { PipController.setGlobalMuted(context, !isMuted) },
-            onVolumeChange = { PipController.setGlobalVolume(context, it) },
-            onCycleSpeed = {
-                val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
-                playbackSpeed = next
-                player.setPlaybackSpeed(next)
-            },
-            onToggleBoost = { boostEnabled = !boostEnabled },
-            onSelectQuality = {},
-            onToggleAudioOnly = {},
-            onGoLive = {}
-        )
-        } // player != null
-    }
 }
 
 private fun parseAspectRatio(dim: String?): Float? {

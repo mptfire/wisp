@@ -12,7 +12,6 @@ sealed class HomeTabAction {
 object HomeTabNavigation {
     fun tabForRoute(route: String?): BottomTab? = when (route) {
         Routes.FEED -> BottomTab.HOME
-        Routes.WALLET -> BottomTab.WALLET
         Routes.SEARCH -> BottomTab.SEARCH
         Routes.DM_LIST -> BottomTab.MESSAGES
         Routes.NOTIFICATIONS -> BottomTab.NOTIFICATIONS
@@ -26,6 +25,11 @@ object HomeTabNavigation {
     ): HomeTabAction {
         if (currentRoute == Routes.FEED) {
             return HomeTabAction.ScrollFeedToTop
+        }
+        // Pressing Home from any nested screen (thread, profile, live stream, etc.) always
+        // pops back to the feed root and scrolls to top rather than bouncing back into a thread.
+        if (currentRoute != null && tabForRoute(currentRoute) == null) {
+            return HomeTabAction.PopToFeedAndScrollToTop
         }
         if (activeTab != BottomTab.HOME) {
             return if (!savedHomeThreadRoute.isNullOrBlank()) {

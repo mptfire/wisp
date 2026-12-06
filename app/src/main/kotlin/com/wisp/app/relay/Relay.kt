@@ -54,6 +54,23 @@ class Relay(
         private const val MAX_ATTEMPTS_IN_WINDOW = 20        // Threshold before backing off
         private const val BACKOFF_COOLDOWN_MS = 5 * 60_000L  // 5 min cooldown when threshold hit
 
+        /** Updated by RelayLifecycleManager from ConnectivityFlow; pauses remote reconnect churn offline. */
+        @Volatile var isNetworkAvailable: Boolean = true
+
+        /**
+         * Exponential backoff (3s → 60s) with ±15% jitter, floored by any active storm-breaker cooldown.
+         */
+        internal fun calculateReconnectDelayMs(
+            attempt: Int,
+            cooldownRemainingMs: Long = 0L,
+            jitterRandom: Double = kotlin.random.Random.nextDouble()
+        ): Long {
+            val cappedAttempt = attempt.coerceIn(0, 5)
+            val base = minOf(3_000L shl cappedAttempt, 60_000L)
+            val jitter = ((jitterRandom * 2.0 - 1.0) * 0.15 * base).toLong()
+            return maxOf(1_000L, base + jitter, cooldownRemainingMs)
+        }
+
         /** Shared scheduler for non-blocking reconnect delays (avoids blocking OkHttp dispatcher threads). */
         private val reconnectScheduler = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "relay-reconnect").apply { isDaemon = true }
@@ -113,6 +130,7 @@ class Relay(
     private fun connectBlocking() {
         synchronized(connectLock) {
             if (isConnected || webSocket != null) return
+            if (!isNetworkAvailable && !RelayConfig.isLocalRelayUrl(config.url)) return
 
             // Check if we're in a cooldown period
             val now = System.currentTimeMillis()
@@ -373,18 +391,16 @@ class Relay(
 
     private val consecutiveFailures = java.util.concurrent.atomic.AtomicInteger(0)
 
-    /** Local relays back off exponentially (3s → 60s) so a frozen Citrine isn't hammered with stalled sockets. */
+    /** Exponential backoff (3s → 60s + ±15% jitter) for all relays to prevent reconnect storms. */
     private fun reconnectDelayMs(): Long {
         val now = System.currentTimeMillis()
-        val base = if (reconnectOnNormalClose) {
-            val n = consecutiveFailures.getAndIncrement().coerceAtMost(5)
-            minOf(3_000L shl n, 60_000L)
-        } else 3_000L
-        return maxOf(base, cooldownUntil - now)
+        val attempt = consecutiveFailures.getAndIncrement().coerceAtMost(5)
+        return calculateReconnectDelayMs(attempt, cooldownRemainingMs = cooldownUntil - now)
     }
 
     private fun reconnect() {
         if (!autoReconnect || !reconnectEnabled) return
+        if (!isNetworkAvailable && !RelayConfig.isLocalRelayUrl(config.url)) return
         if (scope != null) {
             pendingReconnectJob?.cancel()
             pendingReconnectJob = scope.launch {

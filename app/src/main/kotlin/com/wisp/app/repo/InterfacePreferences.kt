@@ -33,10 +33,100 @@ class InterfacePreferences(context: Context) {
         }
     }
 
+    enum class ThemeMode(val key: String, val label: String) {
+        SYSTEM("system", "System"),
+        EMBER_DARK("ember_dark", "Ember Dark"),
+        OLED_BLACK("oled_black", "OLED Black"),
+        EMBER_LIGHT("ember_light", "Ember Light");
+
+        companion object {
+            fun fromKey(key: String?): ThemeMode? = values().firstOrNull { it.key == key }
+        }
+    }
+
+    enum class AccentOption(
+        val key: String,
+        val label: String,
+        val darkHex: Long,
+        val lightHex: Long
+    ) {
+        EMBER("ember", "Ember", 0xFFE8590CL, 0xFFC2410CL),
+        BITCOIN_ORANGE("bitcoin", "Bitcoin", 0xFFFF9800L, 0xFFC76A00L),
+        ROYAL_BLUE("blue", "Royal Blue", 0xFF3B82F6L, 0xFF1D4ED8L),
+        PURPLE("purple", "Purple", 0xFF9333EAL, 0xFF7E22CEL),
+        TEAL("teal", "Teal", 0xFF14B8A6L, 0xFF0F766EL),
+        MAGENTA("magenta", "Magenta", 0xFFEC4899L, 0xFFBE185DL);
+
+        companion object {
+            fun fromKey(key: String?): AccentOption =
+                values().firstOrNull { it.key == key } ?: EMBER
+        }
+    }
+
+    enum class TextSizeOption(val key: String, val label: String, val scale: Float) {
+        COMPACT("compact", "Compact", 0.90f),
+        DEFAULT("default", "Default", 1.0f),
+        LARGE("large", "Large", 1.15f);
+
+        companion object {
+            fun fromKey(key: String?): TextSizeOption? = values().firstOrNull { it.key == key }
+        }
+    }
+
     private val prefs = context.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
 
-    fun isLargeText(): Boolean = prefs.getBoolean("large_text", false)
-    fun setLargeText(enabled: Boolean) = prefs.edit().putBoolean("large_text", enabled).apply()
+    fun getThemeMode(): ThemeMode {
+        val stored = ThemeMode.fromKey(prefs.getString("theme_mode", null))
+        if (stored != null) return stored
+        return if (prefs.getBoolean("dark_theme", true)) ThemeMode.EMBER_DARK else ThemeMode.EMBER_LIGHT
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        val editor = prefs.edit().putString("theme_mode", mode.key)
+        when (mode) {
+            ThemeMode.EMBER_DARK, ThemeMode.OLED_BLACK -> {
+                editor.putBoolean("dark_theme", true)
+                editor.putString("last_dark_theme_mode", mode.key)
+            }
+            ThemeMode.EMBER_LIGHT -> editor.putBoolean("dark_theme", false)
+            ThemeMode.SYSTEM -> Unit
+        }
+        editor.apply()
+    }
+
+    fun getLastDarkThemeMode(): ThemeMode {
+        return when (ThemeMode.fromKey(prefs.getString("last_dark_theme_mode", null))) {
+            ThemeMode.OLED_BLACK -> ThemeMode.OLED_BLACK
+            else -> ThemeMode.EMBER_DARK
+        }
+    }
+
+    fun getAccentOption(): AccentOption =
+        AccentOption.fromKey(prefs.getString("accent_option", null))
+
+    fun setAccentOption(accent: AccentOption) =
+        prefs.edit().putString("accent_option", accent.key).apply()
+
+    fun getTextSizeOption(): TextSizeOption {
+        val stored = TextSizeOption.fromKey(prefs.getString("text_size", null))
+        if (stored != null) return stored
+        return if (prefs.getBoolean("large_text", false)) TextSizeOption.LARGE else TextSizeOption.DEFAULT
+    }
+
+    fun setTextSizeOption(option: TextSizeOption) {
+        prefs.edit()
+            .putString("text_size", option.key)
+            .putBoolean("large_text", option == TextSizeOption.LARGE)
+            .apply()
+    }
+
+    fun isLargeText(): Boolean = getTextSizeOption() == TextSizeOption.LARGE
+    fun setLargeText(enabled: Boolean) =
+        setTextSizeOption(if (enabled) TextSizeOption.LARGE else TextSizeOption.DEFAULT)
+
+    fun isAsciiEmoticonsEnabled(): Boolean = prefs.getBoolean("ascii_emoticons_enabled", true)
+    fun setAsciiEmoticonsEnabled(enabled: Boolean) =
+        prefs.edit().putBoolean("ascii_emoticons_enabled", enabled).apply()
 
     fun isNewNotesButtonHidden(): Boolean = prefs.getBoolean("new_notes_button_hidden", false)
     fun setNewNotesButtonHidden(hidden: Boolean) = prefs.edit().putBoolean("new_notes_button_hidden", hidden).apply()
@@ -174,8 +264,13 @@ class InterfacePreferences(context: Context) {
     fun reset() {
         prefs.edit()
             .remove("accent_color")
+            .remove("accent_option")
             .remove("theme")
+            .remove("theme_mode")
+            .remove("last_dark_theme_mode")
             .remove("large_text")
+            .remove("text_size")
+            .remove("ascii_emoticons_enabled")
             .remove("new_notes_button_hidden")
             .remove("zap_bolt_icon")
             .remove("dark_theme")

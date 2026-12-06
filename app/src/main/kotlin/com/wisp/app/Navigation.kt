@@ -301,9 +301,9 @@ fun WispNavHost(
 
     var replyTarget by remember { mutableStateOf<NostrEvent?>(null) }
     var quoteTarget by remember { mutableStateOf<NostrEvent?>(null) }
-    // One counter per tab, so re-tapping Notifications doesn't scroll the feed when you return to it.
-    var feedScrollToTopTrigger by remember { mutableStateOf(0) }
-    var notifScrollToTopTrigger by remember { mutableStateOf(0) }
+    // One-shot pending scroll-to-top flags consumed by the screen upon becoming active.
+    var pendingFeedScrollToTop by remember { mutableStateOf(false) }
+    var pendingNotifScrollToTop by remember { mutableStateOf(false) }
     var activeTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
     var savedHomeThreadRoute by rememberSaveable { mutableStateOf<String?>(null) }
     var addToListEventId by remember { mutableStateOf<String?>(null) }
@@ -524,6 +524,10 @@ fun WispNavHost(
             if (matchedTab == BottomTab.HOME) {
                 savedHomeThreadRoute = null
             }
+        } else if (currentRoute == Routes.USER_PROFILE &&
+            navBackStackEntry?.arguments?.getString("pubkey") == feedViewModel.getUserPubkey()
+        ) {
+            activeTab = BottomTab.PROFILE
         } else if (currentRoute == Routes.THREAD && activeTab == BottomTab.HOME) {
             val eventId = navBackStackEntry?.arguments?.getString("eventId")
             if (!eventId.isNullOrBlank()) {
@@ -730,11 +734,20 @@ fun WispNavHost(
             Column {
                 FloatingAudioPlayer()
                 if (showBottomBar) {
+                    val myNavPubkey = feedViewModel.getUserPubkey()
+                    val myNavProfileVersion by remember(myNavPubkey) {
+                        myNavPubkey?.let { feedViewModel.eventRepo.profileVersionFor(it) }
+                            ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+                    }.collectAsState(initial = 0)
+                    val myNavAvatarUrl = remember(myNavPubkey, myNavProfileVersion) {
+                        myNavPubkey?.let { feedViewModel.eventRepo.getProfileData(it)?.picture }
+                    }
                     WispBottomBar(
                         currentRoute = currentRoute,
                         hasUnreadHome = newNoteCount > 0,
                         hasUnreadMessages = hasUnreadDms,
                         hasUnreadNotifications = hasUnreadNotifications,
+                        userAvatarUrl = myNavAvatarUrl,
                         isZapAnimating = isZapAnimating,
                         isReplyAnimating = isReplyAnimating,
                         notifSoundEnabled = notifSoundEnabled,
@@ -748,7 +761,7 @@ fun WispNavHost(
                                     savedHomeThreadRoute = savedHomeThreadRoute
                                 )) {
                                     HomeTabAction.ScrollFeedToTop -> {
-                                        feedScrollToTopTrigger++
+                                        pendingFeedScrollToTop = true
                                     }
                                     HomeTabAction.PopToFeedAndScrollToTop -> {
                                         activeTab = BottomTab.HOME
@@ -760,7 +773,7 @@ fun WispNavHost(
                                                 launchSingleTop = true
                                             }
                                         }
-                                        feedScrollToTopTrigger++
+                                        pendingFeedScrollToTop = true
                                     }
                                     is HomeTabAction.RestoreHomeThread -> {
                                         activeTab = BottomTab.HOME
@@ -788,13 +801,42 @@ fun WispNavHost(
                                         }
                                     }
                                 }
+                            } else if (tab == BottomTab.PROFILE) {
+                                val myPk = feedViewModel.getUserPubkey()
+                                if (myPk != null) {
+                                    activeTab = BottomTab.PROFILE
+                                    savedHomeThreadRoute = null
+                                    navController.navigate("profile/$myPk") {
+                                        popUpTo(Routes.FEED) {
+                                            inclusive = false
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                    }
+                                }
                             } else if (currentRoute == tab.route) {
                                 when (tab.route) {
-                                    Routes.NOTIFICATIONS -> notifScrollToTopTrigger++
+                                    Routes.NOTIFICATIONS -> pendingNotifScrollToTop = true
                                 }
+                            } else if (tab == BottomTab.NOTIFICATIONS && HomeTabNavigation.tabForRoute(currentRoute) == null) {
+                                // Pressing Notifications while inside a thread or nested screen always
+                                // returns directly to the Notifications root and scrolls to top.
+                                activeTab = BottomTab.NOTIFICATIONS
+                                savedHomeThreadRoute = null
+                                val popped = navController.popBackStack(Routes.NOTIFICATIONS, inclusive = false)
+                                if (!popped) {
+                                    navController.navigate(Routes.NOTIFICATIONS) {
+                                        popUpTo(Routes.FEED) {
+                                            inclusive = false
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = false
+                                    }
+                                }
+                                pendingNotifScrollToTop = true
                             } else {
                                 activeTab = tab
-                                if (tab == BottomTab.WALLET) walletViewModel.navigateHome()
                                 navController.navigate(tab.route) {
                                     popUpTo(Routes.FEED) {
                                         inclusive = false
@@ -921,7 +963,8 @@ fun WispNavHost(
                 viewModel = feedViewModel,
                 isDarkTheme = isDarkTheme,
                 onToggleTheme = onToggleTheme,
-                scrollToTopTrigger = feedScrollToTopTrigger,
+                pendingScrollToTop = pendingFeedScrollToTop,
+                onScrollToTopConsumed = { pendingFeedScrollToTop = false },
                 onCompose = if (signingMode == SigningMode.READ_ONLY) null else {
                     {
                         replyTarget = null
@@ -1303,7 +1346,8 @@ fun WispNavHost(
                     val ref = com.wisp.app.nostr.Nip30.buildSetReference(pk, dTag)
                     feedViewModel.customEmojiRepo.userEmojiList.value?.setReferences?.contains(ref) ?: false
                 },
-                onMuteUser = if (!isOwnProfile) { { feedViewModel.requestBlockUser(pubkey) } } else null
+                onMuteUser = if (!isOwnProfile) { { feedViewModel.requestBlockUser(pubkey) } } else null,
+                liveNowStreams = feedViewModel.liveNowStreams.collectAsState().value
             )
             if (showProfileEmojiLibrary) {
                 com.wisp.app.ui.component.EmojiLibrarySheet(
@@ -1424,7 +1468,15 @@ fun WispNavHost(
                     feedViewModel.customEmojiRepo.userEmojiList.value?.setReferences?.contains(ref) ?: false
                 },
                 nip05Repo = feedViewModel.nip05Repo,
-                onOpenRoute = { route -> navController.navigate(route) }
+                onOpenRoute = { route -> navController.navigate(route) },
+                liveStreams = feedViewModel.allLiveStreams.collectAsState().value,
+                onLiveStreamClick = { hostPubkey, dTag, relayHint ->
+                    val route = buildString {
+                        append("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
+                        if (relayHint != null) append("?relayHint=${android.net.Uri.encode(relayHint)}")
+                    }
+                    navController.navigate(route)
+                }
             )
         }
 
@@ -2891,10 +2943,13 @@ fun WispNavHost(
             val context = LocalContext.current
             val app = context.applicationContext as android.app.Application
             val interfacePrefs = remember { com.wisp.app.repo.InterfacePreferences(context) }
+            val connectedRelayCount by feedViewModel.relayPool.connectedCount.collectAsState()
             InterfaceScreen(
                 application = app,
                 interfacePrefs = interfacePrefs,
                 translationRepo = feedViewModel.translationRepo,
+                connectedRelayCount = connectedRelayCount,
+                onRelays = { navController.navigate(Routes.RELAYS) },
                 onBack = { navController.popBackStack() },
                 onChanged = onInterfaceChanged
             )
@@ -3368,7 +3423,8 @@ fun WispNavHost(
 
             NotificationsScreen(
                 viewModel = notificationsViewModel,
-                scrollToTopTrigger = notifScrollToTopTrigger,
+                pendingScrollToTop = pendingNotifScrollToTop,
+                onScrollToTopConsumed = { pendingNotifScrollToTop = false },
                 userPubkey = feedViewModel.getUserPubkey(),
                 notifSoundEnabled = notifSoundEnabled,
                 onToggleNotifSound = {
@@ -3572,6 +3628,7 @@ fun WispNavHost(
         }
     }
 
+    val hostActivity = LocalContext.current as? MainActivity
     FloatingVideoPlayer(
         onExpandToFullScreen = { pip, positionMs ->
             pipFullScreenState = pip
@@ -3582,6 +3639,7 @@ fun WispNavHost(
                 launchSingleTop = true
             }
         },
+        onEnterSystemPip = { hostActivity?.requestSystemPip() },
         modifier = Modifier
             .align(Alignment.BottomEnd)
             .padding(end = 12.dp, bottom = 72.dp)

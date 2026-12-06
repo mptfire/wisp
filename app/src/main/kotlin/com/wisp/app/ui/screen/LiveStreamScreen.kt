@@ -533,11 +533,17 @@ fun LiveStreamScreen(
                     mentionColor = mentionColor
                 )
             }
+            val chatContext = androidx.compose.ui.platform.LocalContext.current
+            val asciiEmoticonsEnabled = remember(chatContext) {
+                com.wisp.app.repo.InterfacePreferences(chatContext).isAsciiEmoticonsEnabled()
+            }
             BasicTextField(
                 value = tfv,
                 onValueChange = { new ->
                     if (!com.wisp.app.ui.component.NsecPasteGuard.blockIfNsec(tfv.text, new.text)) {
-                        val processed = convertAsciiEmoticonOnSpace(new)
+                        val processed = if (asciiEmoticonsEnabled) {
+                            convertAsciiEmoticonOnSpace(new)
+                        } else new
                         tfv = processed
                         viewModel.updateText(processed.text)
                     }

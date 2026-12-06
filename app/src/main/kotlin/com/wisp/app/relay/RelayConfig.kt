@@ -68,7 +68,9 @@ data class RelayConfig(
         val DEFAULT_SEARCH_RELAYS = listOf(
             "wss://relay.snort.social",
             "wss://relay.ditto.pub",
-            "wss://search.nos.today"
+            "wss://search.nos.today",
+            "wss://relay.nostr.wine",
+            "wss://antiprimal.net"
         )
 
         /** WoT-ranked NIP-50 search relay (accepts observer:<pubkey> or include:spam). */

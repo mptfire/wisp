@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -91,11 +92,18 @@ internal object VideoVolumeHelper {
         if (isMuted) 0f else volume.coerceIn(0f, 1f)
 }
 
+internal fun computePipAspectRatio(aspectRatio: Float): Pair<Int, Int> {
+    val safe = if (aspectRatio.isFinite() && aspectRatio > 0f) aspectRatio else (16f / 9f)
+    val clamped = safe.coerceIn(0.42f, 2.38f)
+    return (clamped * 1000f).roundToInt() to 1000
+}
+
 object PipController {
     val globalMuted = MutableStateFlow(true)
     val globalVolume = MutableStateFlow(1.0f)
     val activeVideoUrl = MutableStateFlow<String?>(null)
     val pipState = MutableStateFlow<PipState?>(null)
+    val isInSystemPip = MutableStateFlow(false)
     private var pendingReclaim: Pair<String, ExoPlayer>? = null
 
     fun initMuteFromPrefs(context: Context) {
@@ -209,15 +217,17 @@ object PipController {
 fun FloatingVideoPlayer(
     onExpandToFullScreen: (pipState: PipState, positionMs: Long) -> Unit,
     onReturnToLiveStream: ((hostPubkey: String, dTag: String) -> Unit)? = null,
+    onEnterSystemPip: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by PipController.pipState.collectAsState()
+    val inSystemPip by PipController.isInSystemPip.collectAsState()
     val currentState = state
 
     val context = LocalContext.current
 
     AnimatedVisibility(
-        visible = currentState != null,
+        visible = currentState != null && !inSystemPip,
         enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
         exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
         modifier = modifier
@@ -242,7 +252,7 @@ fun FloatingVideoPlayer(
         DisposableEffect(pipState.url) {
             onDispose {
                 val current = PipController.pipState.value
-                if (current?.url == pipState.url) {
+                if (current?.url == pipState.url && !PipController.isInSystemPip.value) {
                     PipController.exitPip()
                 }
             }
@@ -401,6 +411,23 @@ fun FloatingVideoPlayer(
                         Icon(Icons.Filled.Fullscreen, "Expand", Modifier.size(16.dp))
                     }
 
+                    if (onEnterSystemPip != null) {
+                        IconButton(
+                            onClick = { onEnterSystemPip() },
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 36.dp, top = 4.dp)
+                                .size(28.dp),
+                            colors = buttonColors
+                        ) {
+                            Icon(
+                                Icons.Outlined.PictureInPictureAlt,
+                                contentDescription = "Pop out over other apps",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = {
                             if (pipState.player.isPlaying) {
@@ -505,5 +532,45 @@ fun FloatingVideoPlayer(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun SystemPipVideoSurface(
+    pipState: PipState,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val isMuted by PipController.globalMuted.collectAsState()
+    val volume by PipController.globalVolume.collectAsState()
+
+    DisposableEffect(pipState.player) {
+        VideoMediaSession.attach(context, pipState.player)
+        onDispose {}
+    }
+
+    LaunchedEffect(isMuted, volume) {
+        pipState.player.volume = VideoVolumeHelper.effectivePlayerVolume(isMuted, volume)
+        pipState.player.setAudioAttributes(
+            com.wisp.app.relay.HttpClientFactory.mediaAudioAttributes(),
+            !isMuted
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).also { pipState.player.setVideoTextureView(it) }
+            },
+            update = { view ->
+                pipState.player.setVideoTextureView(view)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }

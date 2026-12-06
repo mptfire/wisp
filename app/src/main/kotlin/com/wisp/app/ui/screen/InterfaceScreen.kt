@@ -5,11 +5,15 @@ import android.content.Intent
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,10 +24,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -43,6 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -81,10 +89,15 @@ fun InterfaceScreen(
     application: Application,
     interfacePrefs: InterfacePreferences,
     translationRepo: TranslationRepository? = null,
+    connectedRelayCount: Int = 0,
+    onRelays: () -> Unit = {},
     onBack: () -> Unit,
     onChanged: () -> Unit
 ) {
-    var isLargeText by remember { mutableStateOf(interfacePrefs.isLargeText()) }
+    var themeMode by remember { mutableStateOf(interfacePrefs.getThemeMode()) }
+    var accentOption by remember { mutableStateOf(interfacePrefs.getAccentOption()) }
+    var textSizeOption by remember { mutableStateOf(interfacePrefs.getTextSizeOption()) }
+    var asciiEmoticonsEnabled by remember { mutableStateOf(interfacePrefs.isAsciiEmoticonsEnabled()) }
     var newNotesHidden by remember { mutableStateOf(interfacePrefs.isNewNotesButtonHidden()) }
     var clientTagEnabled by remember { mutableStateOf(interfacePrefs.isClientTagEnabled()) }
     var blockHeightTagEnabled by remember { mutableStateOf(interfacePrefs.isBlockHeightTagEnabled()) }
@@ -130,6 +143,205 @@ fun InterfaceScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
+            // Network & Relays shortcut (moved out of Home top bar)
+            Surface(
+                onClick = onRelays,
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Nostr Relays",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (connectedRelayCount > 0) "$connectedRelayCount relays currently connected"
+                            else "Manage read/write/outbox relays",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (connectedRelayCount > 0) Color(0xFF4CAF50).copy(alpha = 0.18f)
+                        else MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                    ) {
+                        Text(
+                            text = if (connectedRelayCount > 0) "$connectedRelayCount online" else "Offline",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (connectedRelayCount > 0) Color(0xFF4CAF50)
+                            else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // Appearance section (Theme Mode, Accent Color, 3-step Text Size & ASCII Emoticons)
+            Text(
+                text = "Appearance",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                text = "Theme",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                InterfacePreferences.ThemeMode.entries.forEach { mode ->
+                    val selected = themeMode == mode
+                    Surface(
+                        onClick = {
+                            themeMode = mode
+                            interfacePrefs.setThemeMode(mode)
+                            onChanged()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Accent Color",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                InterfacePreferences.AccentOption.entries.forEach { option ->
+                    val selected = accentOption == option
+                    val swatchColor = Color(option.darkHex)
+                    Surface(
+                        onClick = {
+                            accentOption = option
+                            interfacePrefs.setAccentOption(option)
+                            onChanged()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.surfaceVariant
+                        else MaterialTheme.colorScheme.surface,
+                        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // Text Size section (3-step: Compact / Default / Large)
+            Text(
+                text = stringResource(R.string.settings_text_size),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(8.dp))
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val sizes = InterfacePreferences.TextSizeOption.entries
+                sizes.forEachIndexed { idx, opt ->
+                    SegmentedButton(
+                        selected = textSizeOption == opt,
+                        onClick = {
+                            textSizeOption = opt
+                            interfacePrefs.setTextSizeOption(opt)
+                            onChanged()
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = sizes.size)
+                    ) {
+                        Text(opt.label)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-convert ASCII emoticons", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Turns :) :D <3 into emojis on space in notes and live chat (links & code skipped)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = asciiEmoticonsEnabled,
+                    onCheckedChange = {
+                        asciiEmoticonsEnabled = it
+                        interfacePrefs.setAsciiEmoticonsEnabled(it)
+                        onChanged()
+                    },
+                    colors = wispSwitchColors()
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+
             // Language section
             Row(
                 modifier = Modifier
@@ -196,38 +408,6 @@ fun InterfaceScreen(
                         }
                     }
                 }
-            }
-
-            Spacer(Modifier.height(24.dp))
-
-            // Text Size section
-            Text(
-                text = stringResource(R.string.settings_text_size),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.settings_large_text), style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        stringResource(R.string.settings_increase_text_size),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = isLargeText,
-                    onCheckedChange = {
-                        isLargeText = it
-                        interfacePrefs.setLargeText(it)
-                        onChanged()
-                    },
-                    colors = wispSwitchColors()
-                )
             }
 
             Spacer(Modifier.height(24.dp))

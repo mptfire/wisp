@@ -9,6 +9,7 @@ import com.wisp.app.nostr.Nip10
 import com.wisp.app.nostr.Nip22
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.relay.OutboxRouter
+import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
 import com.wisp.app.relay.SubscriptionManager
 import com.wisp.app.ml.NSpamClassifier
@@ -46,6 +47,12 @@ class ThreadViewModel : ViewModel() {
     private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading
 
+    private val _broadSweepBusy = MutableStateFlow(false)
+    val broadSweepBusy: StateFlow<Boolean> = _broadSweepBusy
+
+    private val _broadSweepDone = MutableStateFlow(false)
+    val broadSweepDone: StateFlow<Boolean> = _broadSweepDone
+
     private val _scrollToIndex = MutableStateFlow(-1)
     val scrollToIndex: StateFlow<Int> = _scrollToIndex
 
@@ -71,6 +78,7 @@ class ThreadViewModel : ViewModel() {
     private var muteRepo: MuteRepository? = null
     private val activeMetadataSubs = mutableListOf<String>()
     private var relayPoolRef: RelayPool? = null
+    private var subManagerRef: SubscriptionManager? = null
     private var relayListRepoRef: RelayListRepository? = null
     private var relayHintStoreRef: RelayHintStore? = null
     private var currentUserPubkey: String? = null
@@ -86,6 +94,7 @@ class ThreadViewModel : ViewModel() {
     // Jobs for cleanup
     private var collectorJob: Job? = null
     private var loadJob: Job? = null
+    private var broadSweepJob: Job? = null
     private var rebuildJob: Job? = null
     private var metadataBatchJob: Job? = null
     private var muteObserverJob: Job? = null
@@ -187,9 +196,14 @@ class ThreadViewModel : ViewModel() {
             }
         }
         this.relayPoolRef = relayPool
+        this.subManagerRef = subManager
         this.relayListRepoRef = relayListRepo
         this.relayHintStoreRef = relayHintStore
         this.currentUserPubkey = eventRepo.currentUserPubkey
+        broadSweepJob?.cancel()
+        broadSweepJob = null
+        _broadSweepBusy.value = false
+        _broadSweepDone.value = false
 
         // Resolve root from cached event (we clicked on it, so it's in cache)
         val cached = eventRepo.getEvent(eventId)
@@ -478,10 +492,50 @@ class ThreadViewModel : ViewModel() {
         }
     }
 
+    fun searchAcrossMoreRelays() {
+        val pool = relayPoolRef ?: return
+        val repo = eventRepoRef ?: return
+        val sm = subManagerRef ?: return
+        if (_broadSweepBusy.value || rootId.isBlank()) return
+
+        broadSweepJob?.cancel()
+        broadSweepJob = viewModelScope.launch {
+            _broadSweepBusy.value = true
+            try {
+                val broadRelays = (RelayConfig.DEFAULT_INDEXER_RELAYS + RelayConfig.DEFAULTS.map { it.url }).distinct()
+                val rootMsg = ClientMessage.req("thread-root", Filter(ids = listOf(rootId)))
+                pool.sendToAll(rootMsg)
+                for (url in broadRelays) {
+                    pool.sendToRelayOrEphemeral(url, rootMsg)
+                }
+
+                val repliesFilters = listOf(
+                    Filter(kinds = listOf(1, Nip22.KIND_COMMENT, 5), eTags = listOf(rootId)),
+                    Filter(kinds = listOf(Nip22.KIND_COMMENT), bigETags = listOf(rootId))
+                )
+                val repliesMsg = ClientMessage.req("thread-replies", repliesFilters)
+                pool.sendToAll(repliesMsg)
+                for (url in broadRelays) {
+                    pool.sendToRelayOrEphemeral(url, repliesMsg)
+                }
+
+                sm.awaitEoseWithTimeout("thread-root", 5_000)
+                if (_rootEvent.value != null) {
+                    sm.awaitEoseWithTimeout("thread-replies", 3_000)
+                    subscribeThreadMetadata(pool, repo, sm)
+                }
+            } finally {
+                _broadSweepBusy.value = false
+                _broadSweepDone.value = true
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         collectorJob?.cancel()
         loadJob?.cancel()
+        broadSweepJob?.cancel()
         rebuildJob?.cancel()
         metadataBatchJob?.cancel()
         muteObserverJob?.cancel()

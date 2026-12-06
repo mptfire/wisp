@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,12 +32,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -46,9 +54,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.wisp.app.repo.EventRepository
+import com.wisp.app.repo.HlsLivenessProbe
+import com.wisp.app.repo.LiveProbeResult
 import com.wisp.app.repo.LiveStream
 import com.wisp.app.ui.component.ProfilePicture
 import com.wisp.app.ui.component.rememberProfile
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,6 +71,11 @@ fun LiveStreamsScreen(
     onBack: () -> Unit,
     onStreamClick: (hostPubkey: String, dTag: String, relayHint: String?) -> Unit
 ) {
+    val probe = remember { HlsLivenessProbe() }
+    val scope = rememberCoroutineScope()
+    var verifying by remember { mutableStateOf(false) }
+    var probeResults by remember { mutableStateOf<Map<String, LiveProbeResult>>(emptyMap()) }
+
     LaunchedEffect(Unit) {
         onRefresh()
     }
@@ -92,7 +108,34 @@ fun LiveStreamsScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onRefresh) {
+                    TextButton(
+                        onClick = {
+                            if (verifying || streams.isEmpty()) return@TextButton
+                            verifying = true
+                            scope.launch {
+                                try {
+                                    probe.clearCache()
+                                    probeResults = probe.probeAll(streams)
+                                } finally {
+                                    verifying = false
+                                }
+                            }
+                        },
+                        enabled = !verifying && streams.isNotEmpty()
+                    ) {
+                        if (verifying) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text("Verify Live")
+                        }
+                    }
+                    IconButton(onClick = {
+                        probeResults = emptyMap()
+                        onRefresh()
+                    }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh live streams")
                     }
                 },
@@ -136,6 +179,15 @@ fun LiveStreamsScreen(
                 }
             }
         } else {
+            val orderedStreams = remember(streams, probeResults) {
+                if (probeResults.isEmpty()) streams
+                else streams.sortedBy { stream ->
+                    when (probeResults[stream.aTagValue]) {
+                        LiveProbeResult.LIVE, LiveProbeResult.UNKNOWN, null -> 0
+                        LiveProbeResult.ENDED, LiveProbeResult.OFFLINE -> 1
+                    }
+                }
+            }
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -143,11 +195,37 @@ fun LiveStreamsScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                items(streams, key = { it.aTagValue }) { stream ->
+                if (probeResults.isNotEmpty()) {
+                    item(key = "probe-summary") {
+                        val liveCount = probeResults.values.count { it == LiveProbeResult.LIVE }
+                        val deadCount = probeResults.values.count {
+                            it == LiveProbeResult.ENDED || it == LiveProbeResult.OFFLINE
+                        }
+                        val summaryText = if (deadCount == 0) {
+                            "All $liveCount streams verified live"
+                        } else {
+                            "$liveCount verified live · $deadCount ended/offline"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = summaryText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+                items(orderedStreams, key = { it.aTagValue }) { stream ->
                     LiveStreamCard(
                         stream = stream,
                         eventRepo = eventRepo,
                         mobileDataSaving = mobileDataSaving,
+                        probeResult = probeResults[stream.aTagValue],
                         onClick = {
                             onStreamClick(
                                 stream.activity.hostPubkey,
@@ -167,6 +245,7 @@ private fun LiveStreamCard(
     stream: LiveStream,
     eventRepo: EventRepository,
     mobileDataSaving: Boolean,
+    probeResult: LiveProbeResult? = null,
     onClick: () -> Unit
 ) {
     val displayPubkey = stream.activity.streamerPubkey ?: stream.activity.hostPubkey
@@ -175,12 +254,14 @@ private fun LiveStreamCard(
         ?: hostProfile?.displayString?.let { "$it's live stream" }
         ?: "Live Stream"
     val chatterCount = stream.chatters.size
+    val isInactiveProbe = probeResult == LiveProbeResult.ENDED || probeResult == LiveProbeResult.OFFLINE
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (isInactiveProbe) 0.65f else 1f)
             .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -206,6 +287,7 @@ private fun LiveStreamCard(
                             .padding(10.dp)
                     ) {
                         LiveBadge()
+                        ProbeStatusBadge(probeResult)
                         if (chatterCount > 0) {
                             ChatterCountPill(chatterCount)
                         }
@@ -221,6 +303,7 @@ private fun LiveStreamCard(
                         modifier = Modifier.padding(bottom = 8.dp)
                     ) {
                         LiveBadge()
+                        ProbeStatusBadge(probeResult)
                         if (chatterCount > 0) {
                             ChatterCountPill(chatterCount)
                         }
@@ -290,6 +373,28 @@ private fun LiveBadge() {
                 color = Color.White
             )
         }
+    }
+}
+
+@Composable
+private fun ProbeStatusBadge(result: LiveProbeResult?) {
+    if (result == null) return
+    val (label, bgColor) = when (result) {
+        LiveProbeResult.LIVE -> "Verified" to Color(0xFF2E7D32)
+        LiveProbeResult.ENDED -> "Ended" to Color(0xFFB45309)
+        LiveProbeResult.OFFLINE -> "Offline" to Color(0xFF4B5563)
+        LiveProbeResult.UNKNOWN -> "Unreachable" to Color(0xFF374151)
+    }
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = bgColor
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+        )
     }
 }
 

@@ -11,6 +11,7 @@ import com.wisp.app.nostr.Nip09
 import com.wisp.app.nostr.Nip10
 import com.wisp.app.nostr.Nip22
 import com.wisp.app.nostr.Nip51
+import com.wisp.app.nostr.Nip53
 import com.wisp.app.nostr.Nip65
 import com.wisp.app.nostr.SimpleGroupEntry
 import com.wisp.app.nostr.LocalSigner
@@ -185,6 +186,10 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val _groupsLoading = MutableStateFlow(false)
     val groupsLoading: StateFlow<Boolean> = _groupsLoading
 
+    private val streamsByKey = linkedMapOf<String, Nip53.LiveActivity>()
+    private val _streams = MutableStateFlow<List<Nip53.LiveActivity>>(emptyList())
+    val streams: StateFlow<List<Nip53.LiveActivity>> = _streams
+
     private var targetPubkey: String = ""
     private var eventRepoRef: EventRepository? = null
     private var localPublicationJob: Job? = null
@@ -224,6 +229,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             "userrelays",
             "userpins",
             "usergroups",
+            "userstreams",
             "followprofiles",
             "userreactions",
             "userreaction-targets",
@@ -279,6 +285,8 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         _galleryPosts.value = emptyList()
         _groups.value = emptyList()
         _groupsLoading.value = false
+        streamsByKey.clear()
+        _streams.value = emptyList()
         _profile.value = eventRepo.getProfileData(pubkey)
         _relayHints.value = relayHintStore?.getHints(pubkey) ?: emptySet()
         _isFollowing.value = contactRepo.isFollowing(pubkey)
@@ -352,6 +360,9 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         val relayFilter = Filter(kinds = listOf(10002), authors = listOf(pubkey), limit = 1)
         val pinFilter = Filter(kinds = listOf(10001), authors = listOf(pubkey), limit = 1)
         val groupsFilter = Filter(kinds = listOf(Nip51.KIND_SIMPLE_GROUPS), authors = listOf(pubkey), limit = 1)
+        val streamAuthorsFilter = Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), authors = listOf(pubkey), limit = 30)
+        val streamTaggedFilter = Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), pTags = listOf(pubkey), limit = 30)
+        val streamMsg = ClientMessage.req("userstreams", listOf(streamAuthorsFilter, streamTaggedFilter))
 
         if (outboxRouter != null) {
             outboxRouter.subscribeToUserWriteRelays("userprofile", pubkey, profileFilter)
@@ -361,6 +372,8 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             outboxRouter.subscribeToUserWriteRelays("userrelays", pubkey, relayFilter)
             outboxRouter.subscribeToUserWriteRelays("userpins", pubkey, pinFilter)
             outboxRouter.subscribeToUserWriteRelays("usergroups", pubkey, groupsFilter)
+            outboxRouter.subscribeToUserWriteRelays("userstreams", pubkey, streamAuthorsFilter)
+            outboxRouter.subscribeToUserWriteRelays("userstreams", pubkey, streamTaggedFilter)
         } else {
             relayPool.sendToAll(ClientMessage.req("userprofile", profileFilter))
             relayPool.sendToAll(ClientMessage.req("userposts", postsFilter))
@@ -369,6 +382,11 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             relayPool.sendToAll(ClientMessage.req("userrelays", relayFilter))
             relayPool.sendToAll(ClientMessage.req("userpins", pinFilter))
             relayPool.sendToAll(ClientMessage.req("usergroups", groupsFilter))
+            relayPool.sendToAll(streamMsg)
+        }
+        // Also query live discovery relays so streamer/co-host streams resolve cleanly
+        for (url in Nip53.LIVE_DISCOVERY_RELAYS) {
+            relayPool.sendToRelayOrEphemeral(url, streamMsg)
         }
         // Also query top scored relays as safety net
         for (url in topRelayUrls) {
@@ -427,6 +445,25 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                     return@collect
                 }
 
+                if (event.kind == Nip53.KIND_LIVE_ACTIVITY) {
+                    val activity = Nip53.parseLiveActivity(event)
+                    if (activity != null && (
+                        activity.hostPubkey.equals(pubkey, ignoreCase = true) ||
+                        activity.streamerPubkey.equals(pubkey, ignoreCase = true)
+                    )) {
+                        eventRepo.cacheEvent(event)
+                        val key = Nip53.aTagValue(activity.hostPubkey, activity.dTag)
+                        val existing = streamsByKey[key]
+                        if (existing == null || activity.createdAt >= existing.createdAt) {
+                            streamsByKey[key] = activity
+                            _streams.value = streamsByKey.values.sortedWith(
+                                compareByDescending<Nip53.LiveActivity> { it.status == "live" }
+                                    .thenByDescending { it.starts ?: it.createdAt }
+                            )
+                        }
+                    }
+                    return@collect
+                }
                 if (event.kind == 10002 && event.pubkey == pubkey) {
                     relayListRepo?.updateFromEvent(event)
                 }

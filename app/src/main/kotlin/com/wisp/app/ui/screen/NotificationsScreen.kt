@@ -148,7 +148,8 @@ import java.util.Locale
 @Composable
 fun NotificationsScreen(
     viewModel: NotificationsViewModel,
-    scrollToTopTrigger: Int = 0,
+    pendingScrollToTop: Boolean = false,
+    onScrollToTopConsumed: () -> Unit = {},
     userPubkey: String? = null,
     notifSoundEnabled: Boolean = true,
     onToggleNotifSound: () -> Unit = {},
@@ -291,10 +292,9 @@ fun NotificationsScreen(
         )
     }
 
-    var handledScrollTrigger by rememberSaveable { mutableStateOf(scrollToTopTrigger) }
-    LaunchedEffect(scrollToTopTrigger) {
-        if (scrollToTopTrigger != handledScrollTrigger) {
-            handledScrollTrigger = scrollToTopTrigger
+    LaunchedEffect(pendingScrollToTop) {
+        if (pendingScrollToTop) {
+            onScrollToTopConsumed()
             listState.scrollToItem(0)
         }
     }

@@ -207,6 +207,32 @@ fun FullScreenVideoPlayer(
         }
     }
 
+    // Live-stall watchdog: recover silently if live playback stays frozen >= 18s (bounded to 2 recoveries).
+    LaunchedEffect(exoPlayer, isLiveStream, isPlaying, userPaused) {
+        if (!isLiveStream || !isPlaying || userPaused) return@LaunchedEffect
+        var lastPosMs = exoPlayer.currentPosition
+        var stalledForMs = 0L
+        var stallRecoveries = 0
+        while (stallRecoveries < 2) {
+            delay(6_000L)
+            if (userPaused) break
+            val curPosMs = exoPlayer.currentPosition
+            if (curPosMs != lastPosMs) {
+                lastPosMs = curPosMs
+                stalledForMs = 0L
+            } else if (exoPlayer.playbackState == Player.STATE_BUFFERING || exoPlayer.playbackState == Player.STATE_READY) {
+                stalledForMs += 6_000L
+                if (stalledForMs >= 18_000L) {
+                    stallRecoveries++
+                    stalledForMs = 0L
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                }
+            }
+        }
+    }
+
     DisposableEffect(exoPlayer) {
         dialogAlive.set(true)
         var retryJob: kotlinx.coroutines.Job? = null

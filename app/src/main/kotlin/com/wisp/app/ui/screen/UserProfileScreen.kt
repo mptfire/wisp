@@ -94,12 +94,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.wisp.app.R
 import com.wisp.app.nostr.FollowSet
 import com.wisp.app.nostr.Nip02
+import com.wisp.app.nostr.Nip53
 import com.wisp.app.nostr.Nip69
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.ProfileData
@@ -107,6 +110,7 @@ import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
 import com.wisp.app.repo.ContactRepository
 import com.wisp.app.repo.EventRepository
+import com.wisp.app.repo.LiveStream
 import com.wisp.app.repo.Nip05Repository
 import com.wisp.app.repo.Nip05Status
 import com.wisp.app.repo.RelayInfoRepository
@@ -205,7 +209,8 @@ fun UserProfileScreen(
     onAddEmojiSet: ((String, String) -> Unit)? = null,
     onRemoveEmojiSet: ((String, String) -> Unit)? = null,
     isEmojiSetAdded: ((String, String) -> Boolean)? = null,
-    onMuteUser: (() -> Unit)? = null
+    onMuteUser: (() -> Unit)? = null,
+    liveNowStreams: List<LiveStream> = emptyList()
 ) {
     val resolvedEmojisState = rememberUpdatedState(resolvedEmojis)
     val unicodeEmojisState = rememberUpdatedState(unicodeEmojis)
@@ -396,8 +401,34 @@ fun UserProfileScreen(
     val groupsLoading by viewModel.groupsLoading.collectAsState()
     val feedEntries by viewModel.feedEntries.collectAsState()
     val reactionsLoading by viewModel.reactionsLoading.collectAsState()
+    val profileStreams by viewModel.streams.collectAsState()
 
-    // Dynamic tab list: Pair(contentId, title). contentId 8 = Conversation, 9 = Feed.
+    val matchingLiveNow = remember(liveNowStreams, profilePubkey) {
+        liveNowStreams.map { it.activity }.filter {
+            it.hostPubkey.equals(profilePubkey, ignoreCase = true) ||
+                it.streamerPubkey.equals(profilePubkey, ignoreCase = true)
+        }
+    }
+    val mergedStreams = remember(profileStreams, matchingLiveNow) {
+        val byKey = linkedMapOf<String, Nip53.LiveActivity>()
+        for (s in matchingLiveNow) byKey[Nip53.aTagValue(s.hostPubkey, s.dTag)] = s
+        for (s in profileStreams) {
+            val k = Nip53.aTagValue(s.hostPubkey, s.dTag)
+            val prev = byKey[k]
+            if (prev == null || s.createdAt > prev.createdAt) byKey[k] = s
+        }
+        byKey.values.sortedWith(
+            compareByDescending<Nip53.LiveActivity> { it.status == "live" }
+                .thenByDescending { it.starts ?: it.createdAt }
+        )
+    }
+    val activeLiveActivity = remember(matchingLiveNow, mergedStreams) {
+        matchingLiveNow.firstOrNull() ?: mergedStreams.firstOrNull {
+            it.status == "live" && Nip53.isLiveStreamFresh(it, 0L, System.currentTimeMillis() / 1000L)
+        }
+    }
+
+    // Dynamic tab list: Pair(contentId, title). contentId 8 = Conversation, 9 = Feed, 10 = Streams.
     val showConversationTab = !isOwnProfile && userPubkey != null
     val profileTabs: List<Pair<Int, String>> = buildList {
         add(0 to stringResource(R.string.profile_tab_notes))
@@ -406,6 +437,7 @@ fun UserProfileScreen(
         if (showConversationTab) add(8 to stringResource(R.string.profile_tab_conversation))
         add(2 to stringResource(R.string.profile_tab_gallery))
         add(3 to stringResource(R.string.profile_tab_media))
+        add(10 to "Streams")
         add(4 to stringResource(R.string.profile_tab_following))
         add(5 to stringResource(R.string.profile_tab_followers))
         add(6 to stringResource(R.string.profile_tab_groups))
@@ -711,6 +743,59 @@ fun UserProfileScreen(
                     onUnmuteUser = onUnblockUser,
                     sortContent = sortButtonContent
                 )
+                if (activeLiveActivity != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFE53935).copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color(0xFFE53935).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .clickable {
+                                onLiveStreamClick?.invoke(
+                                    activeLiveActivity.hostPubkey,
+                                    activeLiveActivity.dTag,
+                                    activeLiveActivity.relayHints.firstOrNull()
+                                )
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF5350))
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "LIVE NOW",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.6.sp
+                                ),
+                                color = Color(0xFFEF5350)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = activeLiveActivity.title?.takeIf { it.isNotBlank() } ?: "Live Stream",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Watch",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFFEF5350)
+                            )
+                        }
+                    }
+                }
             }
 
             stickyHeader {
@@ -1431,6 +1516,120 @@ fun UserProfileScreen(
                             }
                         }
                     }
+                }
+                10 -> {
+                    if (mergedStreams.isEmpty()) {
+                        item { EmptyTabContent("No streams yet") }
+                    } else {
+                        items(
+                            items = mergedStreams,
+                            key = { "stream-${Nip53.aTagValue(it.hostPubkey, it.dTag)}" }
+                        ) { activity ->
+                            ProfileStreamCard(
+                                activity = activity,
+                                onClick = {
+                                    onLiveStreamClick?.invoke(
+                                        activity.hostPubkey,
+                                        activity.dTag,
+                                        activity.relayHints.firstOrNull()
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileStreamCard(
+    activity: Nip53.LiveActivity,
+    onClick: () -> Unit
+) {
+    val isLive = activity.status == "live"
+    val badgeBg = if (isLive) Color(0xFFE53935) else MaterialTheme.colorScheme.surfaceVariant
+    val badgeText = if (isLive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    val badgeLabel = when (activity.status) {
+        "live" -> "LIVE"
+        "ended" -> "ENDED"
+        "planned" -> "PLANNED"
+        else -> "STREAM"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val coverUrl = activity.image?.takeIf { it.isNotBlank() }
+            if (coverUrl != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                        .background(Color.Black)
+                ) {
+                    AsyncImage(
+                        model = coverUrl,
+                        contentDescription = activity.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeBg,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = badgeText,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.padding(14.dp)) {
+                if (coverUrl == null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeBg,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = badgeText,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = activity.title?.takeIf { it.isNotBlank() } ?: "Stream",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val summary = activity.summary?.takeIf { it.isNotBlank() }
+                if (summary != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
