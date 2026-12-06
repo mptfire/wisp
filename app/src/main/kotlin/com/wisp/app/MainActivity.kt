@@ -61,8 +61,9 @@ class MainActivity : FragmentActivity() {
             when (intent?.action) {
                 actionPipTogglePlay -> {
                     val player = PipController.pipState.value?.player ?: return
-                    if (player.isPlaying) player.pause() else player.play()
-                    syncSystemPipParams(PipController.pipState.value)
+                    val wasPlaying = player.isPlaying
+                    if (wasPlaying) player.pause() else player.play()
+                    syncSystemPipParams(PipController.pipState.value, playingOverride = !wasPlaying)
                 }
                 actionPipToggleMute -> {
                     PipController.setGlobalMuted(this@MainActivity, !PipController.globalMuted.value)
@@ -75,9 +76,9 @@ class MainActivity : FragmentActivity() {
     private fun hasSystemPipFeature(): Boolean =
         packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
-    private fun buildPipParams(pipState: PipState?): PictureInPictureParams {
+    private fun buildPipParams(pipState: PipState?, playingOverride: Boolean? = null): PictureInPictureParams {
         val (w, h) = computePipAspectRatio(pipState?.aspectRatio ?: (16f / 9f))
-        val isPlaying = pipState?.player?.isPlaying == true
+        val isPlaying = playingOverride ?: (pipState?.player?.isPlaying == true)
         val isMuted = PipController.globalMuted.value
 
         val playIntent = PendingIntent.getBroadcast(
@@ -123,9 +124,9 @@ class MainActivity : FragmentActivity() {
         return builder.build()
     }
 
-    private fun syncSystemPipParams(pipState: PipState?) {
+    private fun syncSystemPipParams(pipState: PipState?, playingOverride: Boolean? = null) {
         if (!hasSystemPipFeature()) return
-        runCatching { setPictureInPictureParams(buildPipParams(pipState)) }
+        runCatching { setPictureInPictureParams(buildPipParams(pipState, playingOverride)) }
     }
 
     fun requestSystemPip() {

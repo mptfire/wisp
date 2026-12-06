@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -226,8 +227,9 @@ fun FloatingVideoPlayer(
 
     val context = LocalContext.current
 
+    if (!inSystemPip) {
     AnimatedVisibility(
-        visible = currentState != null && !inSystemPip,
+        visible = currentState != null,
         enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
         exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
         modifier = modifier
@@ -326,6 +328,7 @@ fun FloatingVideoPlayer(
                     TextureView(ctx).also { pipState.player.setVideoTextureView(it) }
                 },
                 update = { view -> pipState.player.setVideoTextureView(view) },
+                onRelease = { view -> pipState.player.clearVideoTextureView(view) },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -533,6 +536,7 @@ fun FloatingVideoPlayer(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -546,7 +550,17 @@ fun SystemPipVideoSurface(
 
     DisposableEffect(pipState.player) {
         VideoMediaSession.attach(context, pipState.player)
-        onDispose {}
+        context.updateKeepScreenOn("sys-pip", pipState.player.isPlaying)
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                context.updateKeepScreenOn("sys-pip", playing)
+            }
+        }
+        pipState.player.addListener(listener)
+        onDispose {
+            pipState.player.removeListener(listener)
+            context.updateKeepScreenOn("sys-pip", false)
+        }
     }
 
     LaunchedEffect(isMuted, volume) {
@@ -555,6 +569,12 @@ fun SystemPipVideoSurface(
             com.wisp.app.relay.HttpClientFactory.mediaAudioAttributes(),
             !isMuted
         )
+    }
+
+    val safeAspect = if (pipState.aspectRatio.isFinite() && pipState.aspectRatio > 0f) {
+        pipState.aspectRatio.coerceIn(0.42f, 2.38f)
+    } else {
+        16f / 9f
     }
 
     Box(
@@ -570,7 +590,12 @@ fun SystemPipVideoSurface(
             update = { view ->
                 pipState.player.setVideoTextureView(view)
             },
-            modifier = Modifier.fillMaxSize()
+            onRelease = { view ->
+                pipState.player.clearVideoTextureView(view)
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .aspectRatio(safeAspect)
         )
     }
 }

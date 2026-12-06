@@ -121,6 +121,7 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
 
     private val _blossomGalleryError = MutableStateFlow<String?>(null)
     val blossomGalleryError: StateFlow<String?> = _blossomGalleryError
+    private var blossomGalleryJob: kotlinx.coroutines.Job? = null
 
     private val _pendingSharedMedia = MutableStateFlow<List<PendingSharedMedia>>(emptyList())
     val pendingSharedMedia: StateFlow<List<PendingSharedMedia>> = _pendingSharedMedia
@@ -433,7 +434,8 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
             _blossomGalleryError.value = "Sign in to load your Blossom server blobs"
             return
         }
-        viewModelScope.launch {
+        blossomGalleryJob?.cancel()
+        blossomGalleryJob = viewModelScope.launch {
             _blossomGalleryLoading.value = true
             _blossomGalleryError.value = null
             try {
