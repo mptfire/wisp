@@ -593,21 +593,29 @@ fun FireWispVideoOverlay(
                         }
                     }
 
-                    if (onEnterPip != null) {
+                    if (onToggleFullScreen != null) {
                         Spacer(Modifier.width(4.dp))
                         IconButton(
                             onClick = {
-                                onEnterPip()
+                                onToggleFullScreen()
                                 interactionNonce++
                             },
                             colors = buttonColors,
                             modifier = Modifier.size(34.dp)
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_pip),
-                                contentDescription = "Mini player",
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (isFullScreen) {
+                                Icon(
+                                    imageVector = Icons.Filled.FullscreenExit,
+                                    contentDescription = "Exit fullscreen",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_fullscreen),
+                                    contentDescription = "Fullscreen",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -747,29 +755,20 @@ fun FireWispVideoOverlay(
 
                     Spacer(Modifier.weight(1f))
 
-                    if (onToggleFullScreen != null) {
+                    if (onEnterPip != null) {
                         IconButton(
                             onClick = {
-                                onToggleFullScreen()
+                                onEnterPip()
                                 interactionNonce++
                             },
                             modifier = Modifier.size(32.dp)
                         ) {
-                            if (isFullScreen) {
-                                Icon(
-                                    imageVector = Icons.Filled.FullscreenExit,
-                                    contentDescription = "Exit fullscreen",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            } else {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_fullscreen),
-                                    contentDescription = "Fullscreen",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            Icon(
+                                painter = painterResource(R.drawable.ic_pip),
+                                contentDescription = "Mini player",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }

@@ -991,21 +991,7 @@ fun FeedScreen(
 
                         Spacer(Modifier.width(8.dp))
 
-                        IconButton(
-                            onClick = onSearch,
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = stringResource(R.string.nav_search),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-
-                        Spacer(Modifier.width(4.dp))
-
-                        // Mobile Data Saver quick switch (pinned top-right)
+                        // Mobile Data Saver quick switch
                         Surface(
                             onClick = { viewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) },
                             shape = RoundedCornerShape(18.dp),
@@ -1033,6 +1019,20 @@ fun FeedScreen(
                                         )
                                 )
                             }
+                        }
+
+                        Spacer(Modifier.width(4.dp))
+
+                        IconButton(
+                            onClick = onSearch,
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.nav_search),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(26.dp)
+                            )
                         }
                     }
                 }
