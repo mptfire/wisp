@@ -7,17 +7,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LiveTv
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.Column
@@ -49,12 +38,12 @@ enum class BottomTab(
     val selectedIconRes: Int? = null,
     val unselectedIconRes: Int? = null
 ) {
-    HOME(Routes.FEED, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
-    PROFILE(Routes.USER_PROFILE, R.string.drawer_my_profile, Icons.Filled.Person, Icons.Outlined.Person),
-    LIVE_STREAMS(Routes.LIVE_STREAMS, R.string.nav_live_streams, Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
+    HOME(Routes.FEED, R.string.nav_home, null, null, R.drawable.ic_nav_home_filled, R.drawable.ic_nav_home_outlined),
+    PROFILE(Routes.USER_PROFILE, R.string.drawer_my_profile, null, null),
+    LIVE_STREAMS(Routes.LIVE_STREAMS, R.string.nav_live_streams, null, null, R.drawable.ic_nav_live_filled, R.drawable.ic_nav_live_outlined),
     WALLET(Routes.WALLET, R.string.nav_wallet, null, null, R.drawable.ic_wallet, R.drawable.ic_wallet_outlined),
-    MESSAGES(Routes.DM_LIST, R.string.nav_messages, Icons.Filled.Forum, Icons.Outlined.Forum),
-    NOTIFICATIONS(Routes.NOTIFICATIONS, R.string.nav_notifications, Icons.Filled.Notifications, Icons.Outlined.Notifications)
+    MESSAGES(Routes.DM_LIST, R.string.nav_messages, null, null, R.drawable.ic_nav_messages_filled, R.drawable.ic_nav_messages_outlined),
+    NOTIFICATIONS(Routes.NOTIFICATIONS, R.string.nav_notifications, null, null, R.drawable.ic_nav_notifications_filled, R.drawable.ic_nav_notifications_outlined)
 }
 
 @Composable
@@ -64,6 +53,7 @@ fun WispBottomBar(
     hasUnreadMessages: Boolean,
     hasUnreadNotifications: Boolean,
     hasLiveStreams: Boolean = false,
+    showWalletTab: Boolean = false,
     userAvatarUrl: String? = null,
     isZapAnimating: Boolean = false,
     isReplyAnimating: Boolean = false,
@@ -72,10 +62,13 @@ fun WispBottomBar(
     selectedTab: BottomTab? = null,
     onTabSelected: (BottomTab) -> Unit
 ) {
-    val visibleTabs = if (isReadOnly)
-        BottomTab.entries.filter { it != BottomTab.WALLET && it != BottomTab.MESSAGES }
-    else
-        BottomTab.entries
+    val visibleTabs = BottomTab.entries.filter { tab ->
+        when (tab) {
+            BottomTab.WALLET -> showWalletTab && !isReadOnly
+            BottomTab.MESSAGES -> !isReadOnly
+            else -> true
+        }
+    }
 
     Column {
         HorizontalDivider(
@@ -162,7 +155,7 @@ fun WispBottomBar(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .align(Alignment.TopEnd)
-                                    .offset(x = 2.dp, y = (-2).dp)
+                                    .offset(x = 1.dp, y = (-1).dp)
                                     .background(
                                         color = Color(0xFFFF3B30),
                                         shape = CircleShape

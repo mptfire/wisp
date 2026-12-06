@@ -167,6 +167,12 @@ class InterfacePreferences(context: Context) {
         getOrInitDataSavingFlow(prefs).value = enabled
     }
 
+    fun isWalletInBottomBar(): Boolean = prefs.getBoolean("wallet_in_bottom_bar", false)
+    fun setWalletInBottomBar(enabled: Boolean) {
+        prefs.edit().putBoolean("wallet_in_bottom_bar", enabled).apply()
+        getOrInitWalletInBottomBarFlow(prefs).value = enabled
+    }
+
     fun getMediaLayoutStyle(): MediaLayoutStyle =
         MediaLayoutStyle.fromKey(prefs.getString("media_layout_style", null))
     fun setMediaLayoutStyle(style: MediaLayoutStyle) =
@@ -258,6 +264,22 @@ class InterfacePreferences(context: Context) {
             val prefs = context.applicationContext.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
             return getOrInitDataSavingFlow(prefs).asStateFlow()
         }
+
+        @Volatile
+        private var _walletInBottomBarFlow: MutableStateFlow<Boolean>? = null
+
+        private fun getOrInitWalletInBottomBarFlow(prefs: android.content.SharedPreferences): MutableStateFlow<Boolean> {
+            return _walletInBottomBarFlow ?: synchronized(this) {
+                _walletInBottomBarFlow ?: MutableStateFlow(prefs.getBoolean("wallet_in_bottom_bar", false)).also {
+                    _walletInBottomBarFlow = it
+                }
+            }
+        }
+
+        fun walletInBottomBarFlow(context: Context): StateFlow<Boolean> {
+            val prefs = context.applicationContext.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
+            return getOrInitWalletInBottomBarFlow(prefs).asStateFlow()
+        }
     }
 
     /** Reset all interface preferences to defaults (called on full logout). */
@@ -286,10 +308,12 @@ class InterfacePreferences(context: Context) {
             .remove("video_muted")
             .remove("video_volume")
             .remove("mobile_data_saving")
+            .remove("wallet_in_bottom_bar")
             .remove("blockheight_tag_enabled")
             .remove("quick_zap_amount_fiat")
             .remove(KEY_NOTIFICATION_FEED_STYLE)
             .apply()
         getOrInitDataSavingFlow(prefs).value = false
+        getOrInitWalletInBottomBarFlow(prefs).value = false
     }
 }

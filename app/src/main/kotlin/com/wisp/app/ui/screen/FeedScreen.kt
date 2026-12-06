@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,8 +48,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
@@ -135,13 +134,14 @@ import com.wisp.app.viewmodel.TrendingTimeframe
 import com.wisp.app.viewmodel.buildTrendingRelayUrl
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.itemsIndexed
 import com.wisp.app.ui.theme.WispThemeColors
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.automirrored.outlined.Article
+import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -320,12 +320,21 @@ fun FeedScreen(
     LaunchedEffect(pendingScrollToTop) {
         if (pendingScrollToTop) {
             onScrollToTopConsumed()
-            if (drawerState.isOpen) {
+            val wasDrawerOpen = drawerState.isOpen
+            if (wasDrawerOpen) {
                 drawerState.close()
-            } else if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
-                viewModel.refreshFeed()
-            } else {
+            }
+            if (viewModel.feedType.value != FeedType.FOR_YOU) {
+                viewModel.setFeedType(FeedType.FOR_YOU)
+                showForYouSources = true
+                forYouSourcesNonce++
                 listState.scrollToItem(0)
+            } else if (!wasDrawerOpen) {
+                if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                    viewModel.refreshFeed()
+                } else {
+                    listState.scrollToItem(0)
+                }
             }
             viewModel.resetNewNoteCount()
         }
@@ -686,7 +695,7 @@ fun FeedScreen(
                 },
                 onMoveAccount = onMoveAccount,
                 onProfile = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     onProfileEdit()
                 },
                 onHome = {
@@ -698,28 +707,28 @@ fun FeedScreen(
                     viewModel.setFeedType(FeedType.FOLLOWS)
                 },
                 onLiveStreams = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     onLiveStreams()
                 },
                 liveStreamCount = allLiveStreams.size,
                 onSearch = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     onSearch()
                 },
                 onMessages = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     onDms()
                 },
                 onWallet = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     onWallet()
                 },
                 onLists = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     onLists()
                 },
                 onMediaServers = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     onMediaServers()
                 },
                 onSafety = {
@@ -767,6 +776,8 @@ fun FeedScreen(
                 walletConfigured = walletConfigured,
                 walletBalanceMsats = walletBalanceMsats,
                 isWatchOnly = isWatchOnly,
+                showWalletInBottomBar = com.wisp.app.repo.InterfacePreferences.walletInBottomBarFlow(torContext).collectAsState().value,
+                onToggleWalletInBottomBar = { viewModel.interfacePrefs.setWalletInBottomBar(it) },
                 userStatus = statusVersion.let { userPubkey?.let { viewModel.eventRepo.getUserStatus(it) } },
                 onUpdateStatus = { status ->
                     viewModel.publishUserStatus(status)
@@ -806,7 +817,7 @@ fun FeedScreen(
                             modifier = Modifier.size(46.dp)
                         ) {
                             Image(
-                                painter = painterResource(R.drawable.ic_logo_round),
+                                painter = painterResource(R.drawable.ic_menu_wisp),
                                 contentDescription = "Menu",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -840,7 +851,10 @@ fun FeedScreen(
                                 horizontalArrangement = Arrangement.Center
                             ) {
                                 Icon(
-                                    imageVector = if (forYouSelected) Icons.Filled.Home else Icons.Outlined.Home,
+                                    painter = painterResource(
+                                        if (forYouSelected) R.drawable.ic_nav_home_filled
+                                        else R.drawable.ic_nav_home_outlined
+                                    ),
                                     contentDescription = null,
                                     tint = homeTint,
                                     modifier = Modifier.size(19.dp)
@@ -902,6 +916,17 @@ fun FeedScreen(
                                         } else stringResource(R.string.tab_list)
                                         FeedType.TRENDING -> stringResource(R.string.tab_trending)
                                     }
+                                    Icon(
+                                        painter = painterResource(
+                                            if (secondarySelected) R.drawable.ic_nav_feeds_filled
+                                            else R.drawable.ic_nav_feeds_outlined
+                                        ),
+                                        contentDescription = null,
+                                        tint = if (secondarySelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
                                     Text(
                                         text = feedLabel,
                                         style = MaterialTheme.typography.labelLarge,
@@ -991,31 +1016,33 @@ fun FeedScreen(
 
                         Spacer(Modifier.width(8.dp))
 
-                        // Mobile Data Saver quick switch
-                        Surface(
+                        // Mobile Data Saver compact icon toggle + status dot
+                        IconButton(
                             onClick = { viewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) },
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
+                            modifier = Modifier.size(42.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
                             ) {
-                                Text(
-                                    text = "Data",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (mobileDataSaving) MaterialTheme.colorScheme.primary
+                                Icon(
+                                    painter = painterResource(
+                                        if (mobileDataSaving) R.drawable.ic_nav_data_on
+                                        else R.drawable.ic_nav_data_off
+                                    ),
+                                    contentDescription = "Data saver",
+                                    tint = if (mobileDataSaving) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
+                                    modifier = Modifier.size(22.dp)
                                 )
-                                Spacer(Modifier.width(5.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (mobileDataSaving) WispThemeColors.zapColor
-                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                            if (mobileDataSaving) Color(0xFF22C55E)
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                                         )
                                 )
                             }
@@ -1028,10 +1055,10 @@ fun FeedScreen(
                             modifier = Modifier.size(42.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Search,
+                                painter = painterResource(R.drawable.ic_nav_search),
                                 contentDescription = stringResource(R.string.nav_search),
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(25.dp)
                             )
                         }
                     }

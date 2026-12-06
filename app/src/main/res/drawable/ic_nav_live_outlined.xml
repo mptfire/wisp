@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Rounded screen outline with open top-right corner notch for live indicator dot -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M14.2,5.0 L5.8,5.0 A2.8,2.8 0 0 0 3.0,7.8 L3.0,16.2 A2.8,2.8 0 0 0 5.8,19.0 L18.2,19.0 A2.8,2.8 0 0 0 21.0,16.2 L21.0,11.4" />
+    <!-- Centered play triangle -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M10.1,8.8 C9.7,8.6 9.3,8.9 9.3,9.3 L9.3,14.7 C9.3,15.1 9.7,15.4 10.1,15.2 L15.1,12.5 C15.5,12.3 15.5,11.7 15.1,11.5 Z" />
+</vector>

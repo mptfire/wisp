@@ -1,0 +1,72 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Dark ember circular background matching the Menu wisp badge -->
+    <path
+        android:fillColor="#FF120D0A"
+        android:pathData="M24,0 A24,24 0 1 1 23.99,0 Z" />
+
+    <!-- Outer flame silhouette -->
+    <path android:pathData="M24.2,7.2 C25.2,12.5 29.8,15.6 32.8,20.4 C35.5,24.7 36.2,30.2 33.4,35.0 C31.0,39.0 27.6,40.8 24.0,40.8 C20.0,40.8 16.4,38.8 14.3,34.8 C12.0,30.4 12.6,24.6 15.0,20.0 C15.2,22.2 16.2,23.8 17.5,24.5 C16.9,20.4 18.8,16.4 21.6,12.6 C22.8,11.0 23.6,9.2 24.2,7.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="24"
+                android:endY="40.8"
+                android:startX="24"
+                android:startY="7.2"
+                android:type="linear">
+                <item
+                    android:color="#FFFFA630"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFFF6B14"
+                    android:offset="0.55" />
+                <item
+                    android:color="#FFE33F0C"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Mid amber-gold flame layer -->
+    <path android:pathData="M24.4,16.5 C26.6,20.2 30.2,23.2 31.2,27.8 C32.0,32.2 29.6,37.2 24.4,38.6 C19.8,37.8 17.4,33.6 18.2,28.8 C18.8,25.0 21.8,21.5 24.4,16.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="24.5"
+                android:endY="38.6"
+                android:startX="24.5"
+                android:startY="16.5"
+                android:type="linear">
+                <item
+                    android:color="#FFFFCA3A"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFFF8516"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bright yellow inner flame core -->
+    <path android:pathData="M24.2,24.8 C25.9,27.4 27.6,29.8 27.6,33.0 C27.6,35.8 26.0,37.8 24.1,38.2 C22.0,37.8 20.5,35.8 20.6,32.8 C20.7,29.6 22.4,27.2 24.2,24.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="24.1"
+                android:endY="38.2"
+                android:startX="24.1"
+                android:startY="24.8"
+                android:type="linear">
+                <item
+                    android:color="#FFFFF4A8"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFFFD13B"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

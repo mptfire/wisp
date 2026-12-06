@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.AddReaction
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Tune
@@ -195,6 +196,8 @@ fun NotificationsScreen(
     onAddEmojiSet: ((String, String) -> Unit)? = null,
     onRemoveEmojiSet: ((String, String) -> Unit)? = null,
     isEmojiSetAdded: ((String, String) -> Boolean)? = null,
+    blossomRepo: com.wisp.app.repo.BlossomRepository? = null,
+    signer: com.wisp.app.nostr.NostrSigner? = null,
 ) {
     val notifications by viewModel.filteredFlatNotifications.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
@@ -278,6 +281,20 @@ fun NotificationsScreen(
     }
 
     var zapErrorMessage by remember { mutableStateOf<String?>(null) }
+    var blossomInsertCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    val blossomGalleryOpener: (((String) -> Unit) -> Unit)? = if (blossomRepo != null && userPubkey != null) {
+        { onUrl -> blossomInsertCallback = onUrl }
+    } else null
+
+    if (blossomInsertCallback != null && blossomRepo != null) {
+        com.wisp.app.ui.component.BlossomGallerySheet(
+            blossomRepo = blossomRepo,
+            pubkeyHex = userPubkey,
+            signer = signer,
+            onInsertBlob = { blob -> blossomInsertCallback?.invoke(blob.url) },
+            onDismiss = { blossomInsertCallback = null }
+        )
+    }
     LaunchedEffect(Unit) {
         zapError?.collect { error -> zapErrorMessage = error }
     }
@@ -460,6 +477,7 @@ fun NotificationsScreen(
                         onDmZap = onDmZap,
                         dmZapSats = dmZapSats,
                         onUploadMedia = onUploadMedia,
+                        onOpenBlossomGallery = blossomGalleryOpener,
                         onReplyFocused = {
                             coroutineScope.launch {
                                 // Wait for keyboard to appear and layout to settle
@@ -659,6 +677,7 @@ private fun ZenNotificationRow(
     onDmZap: (String, String, String) -> Unit = { _, _, _ -> },
     dmZapSats: (String) -> Long = { 0L },
     onUploadMedia: (List<Uri>, onUrl: (String) -> Unit) -> Unit = { _, _ -> },
+    onOpenBlossomGallery: (((String) -> Unit) -> Unit)? = null,
     onReplyFocused: () -> Unit = {},
     mentionQuery: String? = null,
     mentionCandidates: List<MentionCandidate> = emptyList(),
@@ -823,6 +842,7 @@ private fun ZenNotificationRow(
                     userPubkey = userPubkey,
                     onSendDm = onSendDm,
                     onUploadMedia = onUploadMedia,
+                    onOpenBlossomGallery = onOpenBlossomGallery,
                     onProfileClick = onProfileClick,
                     onFocused = onReplyFocused,
                     resolvedEmojis = resolvedEmojis,
@@ -882,6 +902,7 @@ private fun ZenNotificationRow(
                     onProfileClick = onProfileClick,
                     onSendReply = onSendReply,
                     onUploadMedia = onUploadMedia,
+                    onOpenBlossomGallery = onOpenBlossomGallery,
                     onReplyFocused = onReplyFocused,
                     resolvedEmojis = resolvedEmojis,
                     mentionQuery = mentionQuery,
@@ -1204,6 +1225,7 @@ private fun DmExpansion(
     userPubkey: String? = null,
     onSendDm: (String, String) -> Unit = { _, _ -> },
     onUploadMedia: (List<Uri>, onUrl: (String) -> Unit) -> Unit = { _, _ -> },
+    onOpenBlossomGallery: (((String) -> Unit) -> Unit)? = null,
     onProfileClick: (String) -> Unit = {},
     onFocused: () -> Unit = {},
     resolvedEmojis: Map<String, String> = emptyMap(),
@@ -1326,6 +1348,7 @@ private fun DmExpansion(
         InlineReplyComposer(
             onSend = { content -> onSendDm(peerPubkey, content) },
             onUploadMedia = onUploadMedia,
+            onOpenBlossomGallery = onOpenBlossomGallery,
             onFocused = onFocused,
             placeholder = stringResource(R.string.placeholder_message),
             resolvedEmojis = resolvedEmojis,
@@ -1365,6 +1388,7 @@ private fun ReplyExpansion(
     onProfileClick: (String) -> Unit,
     onSendReply: (NostrEvent, String) -> Unit,
     onUploadMedia: (List<Uri>, onUrl: (String) -> Unit) -> Unit = { _, _ -> },
+    onOpenBlossomGallery: (((String) -> Unit) -> Unit)? = null,
     onReplyFocused: () -> Unit = {},
     resolvedEmojis: Map<String, String> = emptyMap(),
     mentionQuery: String? = null,
@@ -1440,6 +1464,7 @@ private fun ReplyExpansion(
             InlineReplyComposer(
                 onSend = { content -> onSendReply(replyEvent, content) },
                 onUploadMedia = onUploadMedia,
+                onOpenBlossomGallery = onOpenBlossomGallery,
                 onFocused = onReplyFocused,
                 placeholder = stringResource(R.string.reply_placeholder),
                 resolvedEmojis = resolvedEmojis,
@@ -1827,6 +1852,7 @@ private fun SentNoteCard(
 private fun InlineReplyComposer(
     onSend: (String) -> Unit,
     onUploadMedia: ((List<Uri>, onUrl: (String) -> Unit) -> Unit)? = null,
+    onOpenBlossomGallery: (((String) -> Unit) -> Unit)? = null,
     onFocused: () -> Unit = {},
     placeholder: String = "Reply...",
     resolvedEmojis: Map<String, String> = emptyMap(),
@@ -1942,6 +1968,27 @@ private fun InlineReplyComposer(
                     modifier = Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (onOpenBlossomGallery != null) {
+                IconButton(
+                    onClick = {
+                        onOpenBlossomGallery { url ->
+                            textFieldState.edit {
+                                val current = toString()
+                                val newText = if (current.isBlank()) url else "$current\n$url"
+                                replace(0, length, newText)
+                            }
+                        }
+                    },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Cloud,
+                        contentDescription = "Blossom library",
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             Spacer(Modifier.width(4.dp))
         }

@@ -371,7 +371,7 @@ fun WispNavHost(
         }
     }
 
-    val startDestination = rememberSaveable {
+    val startDestination = remember {
         when {
             !authViewModel.isLoggedIn -> Routes.SPLASH
             // Process death during the mandatory backup step must not skip it:
@@ -542,14 +542,20 @@ fun WispNavHost(
         derivedStateOf { currentRoute != null && currentRoute !in hideBottomBarRoutes }
     }
 
-    // After process death, Navigation restores the last screen but the ViewModel
-    // is fresh (no relay connections, empty feed). Redirect to LOADING to re-fetch.
+    // After process death, Navigation restores the last screen while the ViewModel
+    // is fresh. For logged-in onboarded users, mark loading complete and connect
+    // relays in the background instead of flashing LOADING on warm restore.
     val loadingComplete by feedViewModel.loadingScreenComplete.collectAsState()
     if (currentRoute != null && currentRoute !in nonAppRoutes && !loadingComplete) {
         LaunchedEffect(Unit) {
-            feedViewModel.initRelays()
-            navController.navigate(Routes.LOADING) {
-                popUpTo(0) { inclusive = true }
+            if (authViewModel.isLoggedIn && authViewModel.keyRepo.isOnboardingComplete()) {
+                feedViewModel.markLoadingComplete()
+                feedViewModel.initRelays()
+            } else {
+                feedViewModel.initRelays()
+                navController.navigate(Routes.LOADING) {
+                    popUpTo(0) { inclusive = true }
+                }
             }
         }
     }
@@ -744,12 +750,14 @@ fun WispNavHost(
                         myNavPubkey?.let { feedViewModel.eventRepo.getProfileData(it)?.picture }
                     }
                     val bottomLiveStreams by feedViewModel.allLiveStreams.collectAsState()
+                    val showWalletInBottomBar by com.wisp.app.repo.InterfacePreferences.walletInBottomBarFlow(appContext).collectAsState()
                     WispBottomBar(
                         currentRoute = currentRoute,
                         hasUnreadHome = newNoteCount > 0,
                         hasUnreadMessages = hasUnreadDms,
                         hasUnreadNotifications = hasUnreadNotifications,
                         hasLiveStreams = bottomLiveStreams.isNotEmpty(),
+                        showWalletTab = showWalletInBottomBar,
                         userAvatarUrl = myNavAvatarUrl,
                         isZapAnimating = isZapAnimating,
                         isReplyAnimating = isReplyAnimating,
@@ -759,7 +767,7 @@ fun WispNavHost(
                         onTabSelected = { tab ->
                             closeDrawerNonce++
                             if (tab == BottomTab.HOME) {
-                                when (val action = HomeTabNavigation.resolveHomePress(
+                                when (HomeTabNavigation.resolveHomePress(
                                     currentRoute = currentRoute,
                                     activeTab = activeTab,
                                     savedHomeThreadRoute = savedHomeThreadRoute
@@ -767,9 +775,12 @@ fun WispNavHost(
                                     HomeTabAction.ScrollFeedToTop -> {
                                         pendingFeedScrollToTop = true
                                     }
-                                    HomeTabAction.PopToFeedAndScrollToTop -> {
+                                    HomeTabAction.PopToFeedAndScrollToTop,
+                                    is HomeTabAction.RestoreHomeThread,
+                                    HomeTabAction.ReturnToFeed -> {
                                         activeTab = BottomTab.HOME
                                         savedHomeThreadRoute = null
+                                        feedViewModel.setFeedType(com.wisp.app.viewmodel.FeedType.FOR_YOU)
                                         val popped = navController.popBackStack(Routes.FEED, inclusive = false)
                                         if (!popped) {
                                             navController.navigate(Routes.FEED) {
@@ -778,31 +789,6 @@ fun WispNavHost(
                                             }
                                         }
                                         pendingFeedScrollToTop = true
-                                    }
-                                    is HomeTabAction.RestoreHomeThread -> {
-                                        activeTab = BottomTab.HOME
-                                        navController.navigate(Routes.FEED) {
-                                            popUpTo(Routes.FEED) {
-                                                inclusive = false
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                        navController.navigate(action.threadRoute) {
-                                            launchSingleTop = true
-                                        }
-                                    }
-                                    HomeTabAction.ReturnToFeed -> {
-                                        activeTab = BottomTab.HOME
-                                        navController.navigate(Routes.FEED) {
-                                            popUpTo(Routes.FEED) {
-                                                inclusive = false
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
                                     }
                                 }
                             } else if (tab == BottomTab.PROFILE) {
@@ -3549,6 +3535,8 @@ fun WispNavHost(
                 translationRepo = feedViewModel.translationRepo,
                 autoTranslate = feedViewModel.interfacePrefs.isAutoTranslate(),
                 onPollVote = { pollId, optionIds -> feedViewModel.publishPollVote(pollId, optionIds) },
+                blossomRepo = feedViewModel.blossomRepo,
+                signer = activeSigner,
                 onUploadMedia = { uris, onUrl ->
                     notifReplyScope.launch {
                         for (uri in uris) {

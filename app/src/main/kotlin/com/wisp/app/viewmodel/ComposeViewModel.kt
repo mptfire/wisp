@@ -378,28 +378,23 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
                 try {
                     _uploadProgress.value = if (total > 1) "Uploading ${index + 1}/$total..." else "Uploading..."
                     val app = getApplication<Application>()
-                    MediaUploadHelper.validateReadableUri(app, uri)
                     val detectedMime = contentResolver.getType(uri) ?: "application/octet-stream"
-                    val url: String
-                    val mime: String
-                    val dims: Pair<Int, Int>?
-                    val thumbhash: String?
-                    if (!detectedMime.startsWith("image/")) {
-                        val uploaded = MediaUploadHelper.uploadUri(app, uri, blossomRepo, signer)
-                        url = uploaded.url
-                        mime = uploaded.mimeType
-                        dims = uploaded.dimensions
-                        thumbhash = null
-                    } else {
-                        val (rawBytes, rawMime, _) = readFileFromUri(contentResolver, uri)
-                        val (bytes, outMime, ext) = when (rawMime) {
-                            "image/gif" -> GifToMp4Converter.convert(rawBytes, app)
-                            else -> MediaCompressor.compressForContent(rawBytes, rawMime).asTriple()
+                    val (url, mime, dims, thumbhash) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        MediaUploadHelper.validateReadableUri(app, uri)
+                        if (!detectedMime.startsWith("image/")) {
+                            val uploaded = MediaUploadHelper.uploadUri(app, uri, blossomRepo, signer)
+                            Quad(uploaded.url, uploaded.mimeType, uploaded.dimensions, null)
+                        } else {
+                            val rawBytes = MediaUploadHelper.openUriBytes(app, uri)
+                            val (bytes, outMime, ext) = when (detectedMime) {
+                                "image/gif" -> GifToMp4Converter.convert(rawBytes, app)
+                                else -> MediaCompressor.compressForContent(rawBytes, detectedMime).asTriple()
+                            }
+                            val d = extractDimensionsFromBytes(bytes, outMime)
+                            val th = if (outMime.startsWith("image/")) createThumbhash(bytes) else null
+                            val uploadedUrl = blossomRepo.uploadMedia(bytes, outMime, ext, signer)
+                            Quad(uploadedUrl, outMime, d, th)
                         }
-                        mime = outMime
-                        dims = extractDimensionsFromBytes(bytes, outMime)
-                        thumbhash = if (outMime.startsWith("image/")) createThumbhash(bytes) else null
-                        url = blossomRepo.uploadMedia(bytes, outMime, ext, signer)
                     }
                     editDuringPublication()
                     _uploadedUrls.value = _uploadedUrls.value + url
@@ -1153,21 +1148,13 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         return pubkeys to eventIds
     }
 
-    private fun readFileFromUri(
-        contentResolver: ContentResolver,
-        uri: Uri
-    ): Triple<ByteArray, String, String> {
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw Exception("Cannot read file")
-        val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
-        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
-        return Triple(bytes, mimeType, ext)
-    }
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     private fun extractDimensionsFromBytes(bytes: ByteArray, mime: String): Pair<Int, Int>? {
         return try {
             if (mime.startsWith("video/")) {
-                val tmp = java.io.File.createTempFile("dims_", ".mp4", getApplication<Application>().cacheDir)
+                val cache = getApplication<Application>().cacheDir.also { it.mkdirs() }
+                val tmp = java.io.File.createTempFile("dims_", ".mp4", cache)
                 try {
                     tmp.writeBytes(bytes)
                     val retriever = android.media.MediaMetadataRetriever()

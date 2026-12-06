@@ -27,18 +27,6 @@ object HomeTabNavigation {
         if (currentRoute == Routes.FEED) {
             return HomeTabAction.ScrollFeedToTop
         }
-        // Pressing Home from any nested screen (thread, profile, live stream, etc.) always
-        // pops back to the feed root and scrolls to top rather than bouncing back into a thread.
-        if (currentRoute != null && tabForRoute(currentRoute) == null) {
-            return HomeTabAction.PopToFeedAndScrollToTop
-        }
-        if (activeTab != BottomTab.HOME) {
-            return if (!savedHomeThreadRoute.isNullOrBlank()) {
-                HomeTabAction.RestoreHomeThread(savedHomeThreadRoute)
-            } else {
-                HomeTabAction.ReturnToFeed
-            }
-        }
         return HomeTabAction.PopToFeedAndScrollToTop
     }
 }

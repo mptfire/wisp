@@ -42,82 +42,36 @@ class HomeTabNavigationTest {
     }
 
     @Test
-    fun `resolveHomePress on another top-level tab with saved thread restores last viewed thread first`() {
-        for (tab in listOf(BottomTab.NOTIFICATIONS, BottomTab.LIVE_STREAMS, BottomTab.WALLET, BottomTab.MESSAGES)) {
-            assertEquals(
-                HomeTabAction.RestoreHomeThread("thread/abc"),
-                HomeTabNavigation.resolveHomePress(
-                    currentRoute = tab.route,
-                    activeTab = tab,
-                    savedHomeThreadRoute = "thread/abc"
+    fun `resolveHomePress on any non-feed screen always pops back to home feed`() {
+        val routes = listOf(
+            Routes.WALLET,
+            Routes.USER_PROFILE,
+            Routes.DM_LIST,
+            Routes.NOTIFICATIONS,
+            Routes.SEARCH,
+            Routes.LIVE_STREAMS,
+            Routes.THREAD,
+            null
+        )
+        val tabs = listOf(
+            BottomTab.HOME,
+            BottomTab.PROFILE,
+            BottomTab.WALLET,
+            BottomTab.MESSAGES,
+            BottomTab.NOTIFICATIONS,
+            BottomTab.LIVE_STREAMS
+        )
+        for (route in routes) {
+            for (tab in tabs) {
+                assertEquals(
+                    HomeTabAction.PopToFeedAndScrollToTop,
+                    HomeTabNavigation.resolveHomePress(
+                        currentRoute = route,
+                        activeTab = tab,
+                        savedHomeThreadRoute = "thread/abc"
+                    )
                 )
-            )
-        }
-    }
-
-    @Test
-    fun `resolveHomePress on restored home thread pops back to feed and scrolls to top`() {
-        assertEquals(
-            HomeTabAction.PopToFeedAndScrollToTop,
-            HomeTabNavigation.resolveHomePress(
-                currentRoute = Routes.THREAD,
-                activeTab = BottomTab.HOME,
-                savedHomeThreadRoute = "thread/abc"
-            )
-        )
-    }
-
-    @Test
-    fun `resolveHomePress on another tab without saved thread returns to feed`() {
-        assertEquals(
-            HomeTabAction.ReturnToFeed,
-            HomeTabNavigation.resolveHomePress(
-                currentRoute = Routes.NOTIFICATIONS,
-                activeTab = BottomTab.NOTIFICATIONS,
-                savedHomeThreadRoute = null
-            )
-        )
-        assertEquals(
-            HomeTabAction.ReturnToFeed,
-            HomeTabNavigation.resolveHomePress(
-                currentRoute = Routes.NOTIFICATIONS,
-                activeTab = BottomTab.NOTIFICATIONS,
-                savedHomeThreadRoute = "   "
-            )
-        )
-    }
-
-    @Test
-    fun `resolveHomePress on nested routes always pops back to feed and scrolls to top`() {
-        assertEquals(
-            HomeTabAction.PopToFeedAndScrollToTop,
-            HomeTabNavigation.resolveHomePress(
-                currentRoute = Routes.THREAD,
-                activeTab = BottomTab.NOTIFICATIONS,
-                savedHomeThreadRoute = "thread/abc"
-            )
-        )
-        assertEquals(
-            HomeTabAction.PopToFeedAndScrollToTop,
-            HomeTabNavigation.resolveHomePress(
-                currentRoute = Routes.THREAD,
-                activeTab = BottomTab.NOTIFICATIONS,
-                savedHomeThreadRoute = null
-            )
-        )
-    }
-
-    @Test
-    fun `resolveHomePress on nested home routes pops to feed and scrolls to top`() {
-        for (route in listOf(Routes.THREAD, Routes.USER_PROFILE, Routes.SEARCH)) {
-            assertEquals(
-                HomeTabAction.PopToFeedAndScrollToTop,
-                HomeTabNavigation.resolveHomePress(
-                    currentRoute = route,
-                    activeTab = BottomTab.HOME,
-                    savedHomeThreadRoute = null
-                )
-            )
+            }
         }
     }
 }

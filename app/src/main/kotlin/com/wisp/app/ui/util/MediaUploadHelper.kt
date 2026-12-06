@@ -50,6 +50,80 @@ object MediaUploadHelper {
         }
     }
 
+    fun openUriBytes(context: Context, uri: Uri): ByteArray {
+        val resolver = context.contentResolver
+        var lastError: Throwable? = null
+        runCatching {
+            resolver.openInputStream(uri)?.use { return it.readBytes() }
+        }.onFailure { lastError = it }
+
+        runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.createInputStream().use { return it.readBytes() }
+            }
+        }.onFailure { lastError = it }
+
+        runCatching {
+            resolver.openTypedAssetFileDescriptor(uri, "*/*", null)?.use { afd ->
+                afd.createInputStream().use { return it.readBytes() }
+            }
+        }.onFailure { lastError = it }
+
+        val err = lastError
+        if (err is java.io.FileNotFoundException) {
+            throw java.io.IOException(
+                "Couldn't read that file on device (missing or cloud-only). Save it locally or pick another photo.",
+                err
+            )
+        }
+        throw java.io.IOException(err?.message ?: "Cannot read file", err)
+    }
+
+    fun copyUriToTempFile(context: Context, uri: Uri, ext: String): File {
+        context.cacheDir.mkdirs()
+        val tmp = File.createTempFile("upload_", ".$ext", context.cacheDir)
+        val resolver = context.contentResolver
+        var lastError: Throwable? = null
+
+        val copied = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+                true
+            } ?: false
+        }.onFailure { lastError = it }.getOrDefault(false)
+        if (copied) return tmp
+
+        val copiedAfd = runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.createInputStream().use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+                true
+            } ?: false
+        }.onFailure { lastError = it }.getOrDefault(false)
+        if (copiedAfd) return tmp
+
+        val copiedTyped = runCatching {
+            resolver.openTypedAssetFileDescriptor(uri, "*/*", null)?.use { afd ->
+                afd.createInputStream().use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+                true
+            } ?: false
+        }.onFailure { lastError = it }.getOrDefault(false)
+        if (copiedTyped) return tmp
+
+        tmp.delete()
+        val err = lastError
+        if (err is java.io.FileNotFoundException) {
+            throw java.io.IOException(
+                "Couldn't read that file on device (missing or cloud-only). Save it locally or pick another photo.",
+                err
+            )
+        }
+        throw java.io.IOException(err?.message ?: "Cannot read file", err)
+    }
+
     suspend fun uploadUri(
         context: Context,
         uri: Uri,
@@ -63,24 +137,19 @@ object MediaUploadHelper {
 
         when {
             rawMime == "image/gif" -> {
-                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw Exception("Cannot read file")
+                val bytes = openUriBytes(context, uri)
                 val url = blossomRepo.uploadMedia(bytes, "image/gif", "gif", signer)
                 UploadedMediaResult(url = url, mimeType = "image/gif", ext = "gif")
             }
             rawMime.startsWith("image/") -> {
-                val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw Exception("Cannot read file")
+                val rawBytes = openUriBytes(context, uri)
                 val compressed = MediaCompressor.compressForContent(rawBytes, rawMime)
                 val url = blossomRepo.uploadMedia(compressed.bytes, compressed.mimeType, compressed.ext, signer)
                 UploadedMediaResult(url = url, mimeType = compressed.mimeType, ext = compressed.ext)
             }
             else -> {
-                val tmp = File.createTempFile("upload_", ".$rawExt", context.cacheDir)
+                val tmp = copyUriToTempFile(context, uri, rawExt)
                 try {
-                    resolver.openInputStream(uri)?.use { input ->
-                        tmp.outputStream().use { output -> input.copyTo(output) }
-                    } ?: throw Exception("Cannot read file")
                     val dims = if (rawMime.startsWith("video/")) extractVideoDimensions(tmp) else null
                     val url = blossomRepo.uploadMediaFile(tmp, rawMime, rawExt, signer)
                     UploadedMediaResult(url = url, mimeType = rawMime, ext = rawExt, dimensions = dims)

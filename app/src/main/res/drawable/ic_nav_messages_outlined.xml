@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Speech bubble with open top-right corner notch and bottom-left tail -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M14.2,4.8 L7.0,4.8 A4.0,4.0 0 0 0 3.0,8.8 L3.0,13.5 A4.0,4.0 0 0 0 5.5,17.2 L4.4,20.4 L8.8,17.5 L17.0,17.5 A4.0,4.0 0 0 0 21.0,13.5 L21.0,11.4" />
+    <!-- Centered message line inside bubble -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:pathData="M8.5,11.2 L14.5,11.2" />
+</vector>

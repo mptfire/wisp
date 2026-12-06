@@ -186,181 +186,18 @@ fun ComposeScreen(
     val altTexts by viewModel.altTexts.collectAsState()
     var altEditorUrl by remember { mutableStateOf<String?>(null) }
     var showBlossomGallerySheet by remember { mutableStateOf(false) }
-    val blossomServers by viewModel.blossomRepo.servers.collectAsState()
-    val blossomGalleryBlobs by viewModel.blossomGalleryBlobs.collectAsState()
-    val blossomGalleryLoading by viewModel.blossomGalleryLoading.collectAsState()
-    val blossomGalleryError by viewModel.blossomGalleryError.collectAsState()
-    var selectedBlossomServer by remember(blossomServers) {
-        mutableStateOf(blossomServers.firstOrNull() ?: com.wisp.app.nostr.Blossom.DEFAULT_SERVER)
-    }
 
     if (showBlossomGallerySheet) {
-        LaunchedEffect(selectedBlossomServer) {
-            viewModel.loadBlossomGallery(selectedBlossomServer, signer)
+        val currentPubkey = signer?.pubkeyHex ?: remember(composeContext) {
+            com.wisp.app.repo.KeyRepository(composeContext).getPubkeyHex()
         }
-        androidx.compose.material3.ModalBottomSheet(
-            onDismissRequest = { showBlossomGallerySheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp)
-            ) {
-                Text(
-                    text = "Blossom Server Gallery",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    blossomServers.forEach { server ->
-                        val active = server == selectedBlossomServer
-                        FilterChip(
-                            selected = active,
-                            onClick = { selectedBlossomServer = server },
-                            label = {
-                                Text(
-                                    text = server.removePrefix("https://").trimEnd('/'),
-                                    maxLines = 1
-                                )
-                            }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                when {
-                    blossomGalleryLoading -> {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                        }
-                    }
-                    blossomGalleryError != null -> {
-                        Text(
-                            text = blossomGalleryError!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(vertical = 24.dp)
-                        )
-                    }
-                    blossomGalleryBlobs.isEmpty() -> {
-                        Text(
-                            text = "No uploaded blobs found on this server.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 24.dp)
-                        )
-                    }
-                    else -> {
-                        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                            columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 360.dp)
-                        ) {
-                            items(blossomGalleryBlobs.size, key = { blossomGalleryBlobs[it].url }) { idx ->
-                                val blob = blossomGalleryBlobs[idx]
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(1f)
-                                                .clickable {
-                                                    viewModel.insertBlossomBlob(blob)
-                                                    showBlossomGallerySheet = false
-                                                }
-                                        ) {
-                                            val mime = blob.mimeType.orEmpty()
-                                            if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier.fillMaxSize()
-                                                ) {
-                                                    Text(
-                                                        text = if (mime.startsWith("video/")) "VIDEO" else "AUDIO",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            } else {
-                                                coil3.compose.AsyncImage(
-                                                    model = blob.url,
-                                                    contentDescription = blob.sha256.take(8),
-                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            }
-                                        }
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Insert",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier
-                                                    .clickable {
-                                                        viewModel.insertBlossomBlob(blob)
-                                                        showBlossomGallerySheet = false
-                                                    }
-                                                    .padding(4.dp)
-                                            )
-                                            IconButton(
-                                                onClick = {
-                                                    val clipboard = composeContext.getSystemService(
-                                                        android.content.ClipboardManager::class.java
-                                                    )
-                                                    clipboard?.setPrimaryClip(
-                                                        android.content.ClipData.newPlainText(
-                                                            "Blossom URL",
-                                                            blob.url
-                                                        )
-                                                    )
-                                                    android.widget.Toast.makeText(
-                                                        composeContext,
-                                                        "Copied link to clipboard",
-                                                        android.widget.Toast.LENGTH_SHORT
-                                                    ).show()
-                                                },
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.ContentCopy,
-                                                    contentDescription = "Copy link",
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        com.wisp.app.ui.component.BlossomGallerySheet(
+            blossomRepo = viewModel.blossomRepo,
+            pubkeyHex = currentPubkey,
+            signer = signer,
+            onInsertBlob = { blob -> viewModel.insertBlossomBlob(blob) },
+            onDismiss = { showBlossomGallerySheet = false }
+        )
     }
 
     altEditorUrl?.let { url ->
@@ -522,6 +359,7 @@ fun ComposeScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         },
+                        onOpenBlossomGallery = { showBlossomGallerySheet = true },
                         onRemoveUrl = { viewModel.removeMediaUrl(it) }
                     )
 
@@ -929,8 +767,8 @@ fun ComposeScreen(
                         ) {
                             Icon(
                                 Icons.Outlined.Cloud,
-                                contentDescription = "Blossom server gallery",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                contentDescription = "Blossom library",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
 
@@ -1555,6 +1393,7 @@ private fun GalleryComposeSection(
     isImageUpload: (String) -> Boolean,
     onEditAlt: (String) -> Unit,
     onPickMedia: () -> Unit,
+    onOpenBlossomGallery: () -> Unit = {},
     onRemoveUrl: (String) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1690,6 +1529,15 @@ private fun GalleryComposeSection(
                     Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Add more", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = onOpenBlossomGallery,
+                    enabled = countdownSeconds == null,
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    Icon(Icons.Outlined.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Blossom", style = MaterialTheme.typography.labelMedium)
                 }
                 if (uploadProgress != null) {
                     CircularProgressIndicator(

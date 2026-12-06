@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
@@ -128,6 +129,8 @@ fun WispDrawerContent(
     walletConfigured: Boolean = false,
     walletBalanceMsats: Long? = null,
     isWatchOnly: Boolean = false,
+    showWalletInBottomBar: Boolean = false,
+    onToggleWalletInBottomBar: (Boolean) -> Unit = {},
 ) {
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.surface,
@@ -461,6 +464,25 @@ fun WispDrawerContent(
                 balanceMsats = walletBalanceMsats,
                 onOpenWallet = onWallet
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleWalletInBottomBar(!showWalletInBottomBar) }
+                    .padding(start = 24.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)
+            ) {
+                Checkbox(
+                    checked = showWalletInBottomBar,
+                    onCheckedChange = onToggleWalletInBottomBar,
+                    modifier = Modifier.size(32.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Show Wallet on bottom bar",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Spacer(modifier = Modifier.height(4.dp))
         }
         var settingsExpanded by remember { mutableStateOf(false) }
