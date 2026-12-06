@@ -400,6 +400,7 @@ fun UserProfileScreen(
     val groups by viewModel.groups.collectAsState()
     val groupsLoading by viewModel.groupsLoading.collectAsState()
     val feedEntries by viewModel.feedEntries.collectAsState()
+    val notesEntries by viewModel.notesEntries.collectAsState()
     val reactionsLoading by viewModel.reactionsLoading.collectAsState()
     val profileStreams by viewModel.streams.collectAsState()
 
@@ -602,12 +603,12 @@ fun UserProfileScreen(
             }
             onRepost(repostedEvent)
         }
-        LaunchedEffect(rootNotes, feedEntries, pendingRepostScrollRestore, selectedTabId, notesSortMode) {
+        LaunchedEffect(rootNotes, notesEntries, feedEntries, pendingRepostScrollRestore, selectedTabId, notesSortMode) {
             val pending = pendingRepostScrollRestore ?: return@LaunchedEffect
             val topMatches = if (selectedTabId == 9) {
                 (feedEntries.firstOrNull() as? ProfileFeedEntry.Post)?.event?.id == pending.first
             } else {
-                rootNotes.firstOrNull()?.id == pending.first
+                notesEntries.firstOrNull()?.event?.id == pending.first
             }
             if (isOwnProfile &&
                 (selectedTabId == 0 || selectedTabId == 9) &&
@@ -656,6 +657,9 @@ fun UserProfileScreen(
         val rawDisplayNotes = if (notesSortMode == ProfileSortMode.RECENCY) rootNotes else sortedNotes
         val displayNotes = remember(rawDisplayNotes, pinnedIds) {
             rawDisplayNotes.filterNot { it.id in pinnedIds }
+        }
+        val unpinnedNotesEntries = remember(notesEntries, pinnedIds) {
+            notesEntries.filterNot { it.event.id in pinnedIds }
         }
         val unpinnedFeedEntries = remember(feedEntries, pinnedIds) {
             feedEntries.filterNot { it is ProfileFeedEntry.Post && it.event.id in pinnedIds }
@@ -955,6 +959,58 @@ fun UserProfileScreen(
                         }
                     } else if (notesSortMode != ProfileSortMode.RECENCY && sortedNotes.isEmpty() && !sortedNotesLoading) {
                         item { FeedCrawlingMessage() }
+                    } else if (notesSortMode == ProfileSortMode.RECENCY) {
+                        if (unpinnedNotesEntries.isEmpty() && pinnedEvents.isEmpty()) {
+                            item { EmptyTabContent(stringResource(R.string.profile_no_notes)) }
+                        } else {
+                            items(items = unpinnedNotesEntries, key = { it.key }) { entry ->
+                                val eventProfile = if (entry.repostedBy != null) {
+                                    com.wisp.app.ui.component.rememberProfile(eventRepo, entry.event.pubkey)
+                                } else profile
+                                ProfilePostRow(
+                                    event = entry.event,
+                                    profile = eventProfile,
+                                    repostPubkey = entry.repostedBy,
+                                    userPubkey = userPubkey,
+                                    pinnedIds = pinnedIds,
+                                    listedIds = listedIds,
+                                    zapAnimatingIds = zapAnimatingIds,
+                                    zapInProgressIds = zapInProgressIds,
+                                    eventRepo = eventRepo,
+                                    relayInfoRepo = relayInfoRepo,
+                                    relaySourceVersion = relaySourceVersion,
+                                    translationRepo = translationRepo,
+                                    translationVersion = translationVersion,
+                                    autoTranslate = autoTranslate,
+                                    contactRepo = contactRepo,
+                                    nip05Repo = nip05Repo,
+                                    resolvedEmojis = resolvedEmojis,
+                                    unicodeEmojis = unicodeEmojis,
+                                    invoiceNoteActions = invoiceNoteActions,
+                                    onReply = onReply,
+                                    onNavigateToProfile = onNavigateToProfile,
+                                    onNoteClick = onNoteClick,
+                                    onQuotedNoteClick = onQuotedNoteClick,
+                                    onReact = onReact,
+                                    onRepost = handleProfileRepost,
+                                    onQuote = onQuote,
+                                    onZap = { zapTargetEvent = entry.event },
+                                    onToggleFollow = onToggleFollow,
+                                    onBlockUser = onBlockUser,
+                                    onAddNoteToList = onAddNoteToList,
+                                    onTogglePin = onTogglePin,
+                                    onDeleteEvent = onDeleteEvent,
+                                    onPollVote = onPollVote,
+                                    onZapPollVote = onZapPollVote,
+                                    onOpenEmojiLibrary = onOpenEmojiLibrary
+                                )
+                            }
+                            if (notesEntries.isNotEmpty()) {
+                                item {
+                                    LoadMoreButton(onClick = { viewModel.loadMoreNotes() })
+                                }
+                            }
+                        }
                     } else if (displayNotes.isEmpty() && pinnedEvents.isEmpty()) {
                         item { EmptyTabContent(stringResource(R.string.profile_no_notes)) }
                     } else {

@@ -304,6 +304,7 @@ fun WispNavHost(
     // One-shot pending scroll-to-top flags consumed by the screen upon becoming active.
     var pendingFeedScrollToTop by remember { mutableStateOf(false) }
     var pendingNotifScrollToTop by remember { mutableStateOf(false) }
+    var closeDrawerNonce by remember { mutableStateOf(0) }
     var activeTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
     var savedHomeThreadRoute by rememberSaveable { mutableStateOf<String?>(null) }
     var addToListEventId by remember { mutableStateOf<String?>(null) }
@@ -742,11 +743,13 @@ fun WispNavHost(
                     val myNavAvatarUrl = remember(myNavPubkey, myNavProfileVersion) {
                         myNavPubkey?.let { feedViewModel.eventRepo.getProfileData(it)?.picture }
                     }
+                    val bottomLiveStreams by feedViewModel.allLiveStreams.collectAsState()
                     WispBottomBar(
                         currentRoute = currentRoute,
                         hasUnreadHome = newNoteCount > 0,
                         hasUnreadMessages = hasUnreadDms,
                         hasUnreadNotifications = hasUnreadNotifications,
+                        hasLiveStreams = bottomLiveStreams.isNotEmpty(),
                         userAvatarUrl = myNavAvatarUrl,
                         isZapAnimating = isZapAnimating,
                         isReplyAnimating = isReplyAnimating,
@@ -754,6 +757,7 @@ fun WispNavHost(
                         isReadOnly = signingMode == SigningMode.READ_ONLY,
                         selectedTab = activeTab,
                         onTabSelected = { tab ->
+                            closeDrawerNonce++
                             if (tab == BottomTab.HOME) {
                                 when (val action = HomeTabNavigation.resolveHomePress(
                                     currentRoute = currentRoute,
@@ -837,6 +841,7 @@ fun WispNavHost(
                                 pendingNotifScrollToTop = true
                             } else {
                                 activeTab = tab
+                                if (tab == BottomTab.WALLET) walletViewModel.navigateHome()
                                 navController.navigate(tab.route) {
                                     popUpTo(Routes.FEED) {
                                         inclusive = false
@@ -965,6 +970,7 @@ fun WispNavHost(
                 onToggleTheme = onToggleTheme,
                 pendingScrollToTop = pendingFeedScrollToTop,
                 onScrollToTopConsumed = { pendingFeedScrollToTop = false },
+                closeDrawerNonce = closeDrawerNonce,
                 onCompose = if (signingMode == SigningMode.READ_ONLY) null else {
                     {
                         replyTarget = null

@@ -9,6 +9,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
@@ -46,7 +47,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -150,6 +151,8 @@ import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import com.wisp.app.nostr.ProfileData
 import com.wisp.app.repo.AccountInfo
@@ -202,6 +205,7 @@ fun FeedScreen(
     fetchGroupPreview: (suspend (String, String) -> com.wisp.app.repo.GroupPreview?)? = null,
     pendingScrollToTop: Boolean = false,
     onScrollToTopConsumed: () -> Unit = {},
+    closeDrawerNonce: Int = 0,
     onScanResult: (String) -> Unit = {},
     // Mini-wallet widget (wisp-ios #474 port). The drawer observes the
     // shared WalletViewModel's state via these; onWalletRefresh is the
@@ -226,19 +230,6 @@ fun FeedScreen(
     val liveNowStreams by viewModel.liveNowStreams.collectAsState()
     val allLiveStreams by viewModel.allLiveStreams.collectAsState()
     val listState = rememberLazyListState()
-
-    LaunchedEffect(pendingScrollToTop) {
-        if (pendingScrollToTop) {
-            onScrollToTopConsumed()
-            // Re-tapping Home scrolls to the top; tapping it again once there refreshes.
-            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
-                viewModel.refreshFeed()
-            } else {
-                listState.scrollToItem(0)
-            }
-            viewModel.resetNewNoteCount()
-        }
-    }
     val userPubkey = viewModel.getUserPubkey()
     val selectedList by viewModel.selectedList.collectAsState()
     val trendingMetric by viewModel.trendingMetric.collectAsState()
@@ -316,6 +307,29 @@ fun FeedScreen(
     var showSocialGraphDialog by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        if (drawerState.isOpen) {
+            drawerState.snapTo(DrawerValue.Closed)
+        }
+    }
+    LaunchedEffect(closeDrawerNonce) {
+        if (closeDrawerNonce > 0 && drawerState.isOpen) {
+            drawerState.close()
+        }
+    }
+    LaunchedEffect(pendingScrollToTop) {
+        if (pendingScrollToTop) {
+            onScrollToTopConsumed()
+            if (drawerState.isOpen) {
+                drawerState.close()
+            } else if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                viewModel.refreshFeed()
+            } else {
+                listState.scrollToItem(0)
+            }
+            viewModel.resetNewNoteCount()
+        }
+    }
     val myProfileVersion by remember(viewModel, userPubkey) {
         userPubkey?.let { viewModel.eventRepo.profileVersionFor(it) } ?: MutableStateFlow(0)
     }.collectAsState(initial = 0)
@@ -782,19 +796,24 @@ fun FeedScreen(
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
+                        Surface(
                             onClick = { scope.launch { drawerState.open() } },
-                            modifier = Modifier.size(44.dp)
+                            shape = CircleShape,
+                            border = BorderStroke(
+                                1.5.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier.size(46.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Menu,
+                            Image(
+                                painter = painterResource(R.drawable.ic_logo_round),
                                 contentDescription = "Menu",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(26.dp)
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
 
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
 
                         // Dedicated Home (For You) button
                         val forYouSelected = feedType == FeedType.FOR_YOU
@@ -804,16 +823,19 @@ fun FeedScreen(
                                 showForYouSources = true
                                 forYouSourcesNonce++
                             },
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(22.dp),
                             color = if (forYouSelected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
                         ) {
                             val homeTint = if (forYouSelected) MaterialTheme.colorScheme.onPrimaryContainer
                             else MaterialTheme.colorScheme.onSurfaceVariant
                             Row(
                                 modifier = Modifier
-                                    .widthIn(min = 96.dp)
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -821,7 +843,7 @@ fun FeedScreen(
                                     imageVector = if (forYouSelected) Icons.Filled.Home else Icons.Outlined.Home,
                                     contentDescription = null,
                                     tint = homeTint,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
@@ -833,13 +855,13 @@ fun FeedScreen(
                             }
                         }
 
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(8.dp))
 
                         // Secondary feed selector (Follows, Extended, Trending, Relay, List, Hashtags)
                         // 1st click from Home switches straight to the selected secondary feed;
                         // 2nd click while active opens the picker dropdown.
                         val secondarySelected = !forYouSelected
-                        Box {
+                        Box(modifier = Modifier.weight(1f)) {
                             Surface(
                                 onClick = {
                                     if (forYouSelected) {
@@ -851,13 +873,19 @@ fun FeedScreen(
                                         showFeedTypeDropdown = true
                                     }
                                 },
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(22.dp),
                                 color = if (secondarySelected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(42.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 12.dp, end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
                                 ) {
                                     val displayFeedType = if (forYouSelected) {
                                         runCatching { FeedType.valueOf(lastSecondaryFeedTypeName) }
@@ -880,8 +908,8 @@ fun FeedScreen(
                                         color = if (secondarySelected) MaterialTheme.colorScheme.onPrimaryContainer
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 96.dp)
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Icon(
                                         Icons.Default.ArrowDropDown,
@@ -961,7 +989,21 @@ fun FeedScreen(
                             }
                         }
 
-                        Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+
+                        IconButton(
+                            onClick = onSearch,
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.nav_search),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.width(4.dp))
 
                         // Mobile Data Saver quick switch (pinned top-right)
                         Surface(
@@ -970,7 +1012,7 @@ fun FeedScreen(
                             color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(

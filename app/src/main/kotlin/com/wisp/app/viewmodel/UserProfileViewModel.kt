@@ -101,6 +101,9 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val _feedEntries = MutableStateFlow<List<ProfileFeedEntry>>(emptyList())
     val feedEntries: StateFlow<List<ProfileFeedEntry>> = _feedEntries
 
+    private val _notesEntries = MutableStateFlow<List<ProfileFeedEntry.Post>>(emptyList())
+    val notesEntries: StateFlow<List<ProfileFeedEntry.Post>> = _notesEntries
+
     private val _reactionsLoading = MutableStateFlow(false)
     val reactionsLoading: StateFlow<Boolean> = _reactionsLoading
 
@@ -263,6 +266,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         reactionsFetchJob = null
         _reactionsLoading.value = false
         _feedEntries.value = emptyList()
+        _notesEntries.value = emptyList()
         eventRepoRef = eventRepo
         relayPoolRef = relayPool
         outboxRouterRef = outboxRouter
@@ -751,8 +755,11 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
     private fun rebuildFeedEntries() {
         val repo = eventRepoRef
         val postsById = linkedMapOf<String, ProfileFeedEntry.Post>()
+        val notesAndRepostsById = linkedMapOf<String, ProfileFeedEntry.Post>()
         for (ev in _rootNotes.value) {
-            postsById[ev.id] = ProfileFeedEntry.Post(event = ev, repostedBy = null, sortTime = ev.created_at)
+            val entry = ProfileFeedEntry.Post(event = ev, repostedBy = null, sortTime = ev.created_at)
+            postsById[ev.id] = entry
+            notesAndRepostsById[ev.id] = entry
         }
         for (ev in _replies.value) {
             postsById.putIfAbsent(ev.id, ProfileFeedEntry.Post(event = ev, repostedBy = null, sortTime = ev.created_at))
@@ -760,12 +767,15 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         for ((innerId, inner) in repostedEventsByInnerId) {
             val repostTime = _repostSortTime[innerId] ?: inner.created_at
             val reposter = _repostAuthors[innerId] ?: targetPubkey
-            postsById[innerId] = ProfileFeedEntry.Post(
+            val repostEntry = ProfileFeedEntry.Post(
                 event = inner,
                 repostedBy = reposter,
                 sortTime = repostTime
             )
+            postsById[innerId] = repostEntry
+            notesAndRepostsById[innerId] = repostEntry
         }
+        _notesEntries.value = notesAndRepostsById.values.sortedByDescending { it.sortTime }
         val reactions = reactionEventsById.values.mapNotNull { ev ->
             val targetId = ev.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1) ?: return@mapNotNull null
             val rawEmoji = ev.content.ifBlank { "+" }

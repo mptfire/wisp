@@ -10,13 +10,14 @@ class HomeTabNavigationTest {
     @Test
     fun `tabForRoute maps top-level routes and returns null for nested routes`() {
         assertEquals(BottomTab.HOME, HomeTabNavigation.tabForRoute(Routes.FEED))
-        assertEquals(BottomTab.SEARCH, HomeTabNavigation.tabForRoute(Routes.SEARCH))
+        assertEquals(BottomTab.LIVE_STREAMS, HomeTabNavigation.tabForRoute(Routes.LIVE_STREAMS))
+        assertEquals(BottomTab.WALLET, HomeTabNavigation.tabForRoute(Routes.WALLET))
         assertEquals(BottomTab.MESSAGES, HomeTabNavigation.tabForRoute(Routes.DM_LIST))
         assertEquals(BottomTab.NOTIFICATIONS, HomeTabNavigation.tabForRoute(Routes.NOTIFICATIONS))
 
         assertNull(HomeTabNavigation.tabForRoute(Routes.THREAD))
         assertNull(HomeTabNavigation.tabForRoute(Routes.USER_PROFILE))
-        assertNull(HomeTabNavigation.tabForRoute(Routes.LIVE_STREAMS))
+        assertNull(HomeTabNavigation.tabForRoute(Routes.SEARCH))
         assertNull(HomeTabNavigation.tabForRoute(null))
     }
 
@@ -42,7 +43,7 @@ class HomeTabNavigationTest {
 
     @Test
     fun `resolveHomePress on another top-level tab with saved thread restores last viewed thread first`() {
-        for (tab in listOf(BottomTab.NOTIFICATIONS, BottomTab.SEARCH, BottomTab.MESSAGES)) {
+        for (tab in listOf(BottomTab.NOTIFICATIONS, BottomTab.LIVE_STREAMS, BottomTab.WALLET, BottomTab.MESSAGES)) {
             assertEquals(
                 HomeTabAction.RestoreHomeThread("thread/abc"),
                 HomeTabNavigation.resolveHomePress(
@@ -108,7 +109,7 @@ class HomeTabNavigationTest {
 
     @Test
     fun `resolveHomePress on nested home routes pops to feed and scrolls to top`() {
-        for (route in listOf(Routes.THREAD, Routes.USER_PROFILE, Routes.LIVE_STREAMS)) {
+        for (route in listOf(Routes.THREAD, Routes.USER_PROFILE, Routes.SEARCH)) {
             assertEquals(
                 HomeTabAction.PopToFeedAndScrollToTop,
                 HomeTabNavigation.resolveHomePress(

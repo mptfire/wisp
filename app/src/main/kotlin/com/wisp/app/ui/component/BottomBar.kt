@@ -10,14 +10,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.Column
@@ -51,7 +51,8 @@ enum class BottomTab(
 ) {
     HOME(Routes.FEED, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
     PROFILE(Routes.USER_PROFILE, R.string.drawer_my_profile, Icons.Filled.Person, Icons.Outlined.Person),
-    SEARCH(Routes.SEARCH, R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search),
+    LIVE_STREAMS(Routes.LIVE_STREAMS, R.string.nav_live_streams, Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
+    WALLET(Routes.WALLET, R.string.nav_wallet, null, null, R.drawable.ic_wallet, R.drawable.ic_wallet_outlined),
     MESSAGES(Routes.DM_LIST, R.string.nav_messages, Icons.Filled.Forum, Icons.Outlined.Forum),
     NOTIFICATIONS(Routes.NOTIFICATIONS, R.string.nav_notifications, Icons.Filled.Notifications, Icons.Outlined.Notifications)
 }
@@ -62,6 +63,7 @@ fun WispBottomBar(
     hasUnreadHome: Boolean,
     hasUnreadMessages: Boolean,
     hasUnreadNotifications: Boolean,
+    hasLiveStreams: Boolean = false,
     userAvatarUrl: String? = null,
     isZapAnimating: Boolean = false,
     isReplyAnimating: Boolean = false,
@@ -71,7 +73,7 @@ fun WispBottomBar(
     onTabSelected: (BottomTab) -> Unit
 ) {
     val visibleTabs = if (isReadOnly)
-        BottomTab.entries.filter { it != BottomTab.MESSAGES }
+        BottomTab.entries.filter { it != BottomTab.WALLET && it != BottomTab.MESSAGES }
     else
         BottomTab.entries
 
@@ -92,7 +94,8 @@ fun WispBottomBar(
             val hasUnread = when (tab) {
                 BottomTab.HOME -> hasUnreadHome
                 BottomTab.PROFILE -> false
-                BottomTab.SEARCH -> false
+                BottomTab.LIVE_STREAMS -> hasLiveStreams
+                BottomTab.WALLET -> false
                 BottomTab.MESSAGES -> hasUnreadMessages
                 BottomTab.NOTIFICATIONS -> hasUnreadNotifications
             }

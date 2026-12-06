@@ -12,7 +12,8 @@ sealed class HomeTabAction {
 object HomeTabNavigation {
     fun tabForRoute(route: String?): BottomTab? = when (route) {
         Routes.FEED -> BottomTab.HOME
-        Routes.SEARCH -> BottomTab.SEARCH
+        Routes.LIVE_STREAMS -> BottomTab.LIVE_STREAMS
+        Routes.WALLET -> BottomTab.WALLET
         Routes.DM_LIST -> BottomTab.MESSAGES
         Routes.NOTIFICATIONS -> BottomTab.NOTIFICATIONS
         else -> null
