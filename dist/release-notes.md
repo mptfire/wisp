@@ -1,3 +1,20 @@
+## Fire Wisp 1.3.12 (versionCode 103)
+
+- **Custom Navigation Icons & Cleaner Chrome**:
+  - Added bespoke Fire Wisp VectorDrawable navigation and control icons (`Home`, `Live`, `Wallet`, `Messages`, `Notifications`, `Feeds`, `Menu wisp`, `Search`, and `Mobile Data Reduction` with inline status dot), enlarged the top and bottom navigation bars to `64.dp`, placed `Live` centered and `Search` top-right, and expanded Profile section tabs (`Notes`, `Feed`, `Replies`, etc.) to `46.dp` tall bold labels while moving the QR/barcode action to the top-left of Profile.
+  - Moved the `Wallet` bottom-bar tab behind a drawer toggle (`Show Wallet on bottom bar`, off by default), included reposts in Profile `Notes`, and fixed pressing `Home` from any nested screen or drawer to return cleanly to the Home (`For You`) feed.
+- **Themes, Typography & Instant Warm Resume**:
+  - Added theme mode selection (`Ember Dark`, `OLED Black`, `Ember Light`, `System`), six accent color palettes, text scaling (`Default` / `Large`), and `:)` ASCII emoticon conversion toggles.
+  - Removed the Fire Wisp splash screen and black starting-window preview on warm resume and switched Feed Back navigation to `moveTaskToBack(true)` so returning to the app is instantaneous.
+- **OS Picture-in-Picture, Video Controls & Live Streams**:
+  - Enabled system Picture-in-Picture (`PipController`) with external playback/mute controls and swapped Fullscreen and Pop-out PiP control positions alongside vertical volume harmonisation, 18-second live-stall watchdog recovery, `HlsLivenessProbe` + **Verify Live**, and Profile `LIVE NOW` / `Streams` support.
+- **Extended Search & Thread Relay Expansion**:
+  - Added Search date range (`24h` / `7d` / `30d`), media (`All` / `Media` / `Images` / `Videos`), reply (`Notes only` / `Replies only`), and sort (`Recent` / `Popular`) filters, recent search history, matching live streams and hashtags, back-to-top button, and "Search across more relays" in Threads.
+- **Blossom Server Gallery & Upload Reliability**:
+  - Added `BlossomGallerySheet` across Compose, Gallery, inline Notification/DM replies, 1:1 & group DMs, Live Stream chat, and Media Servers settings, fixed a duplicate-URL `LazyVerticalGrid` crash via `distinctBy { it.url }` and unique keys, and added resilient 3-tier `ContentResolver` URI opening on `Dispatchers.IO` to eliminate `ENOENT` photo upload failures.
+
+---
+
 ## Fire Wisp 1.3.11 (versionCode 102)
 
 - **Startup Performance & Instant Logout**:

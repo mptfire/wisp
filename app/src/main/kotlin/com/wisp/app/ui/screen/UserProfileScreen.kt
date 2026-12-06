@@ -827,9 +827,9 @@ fun UserProfileScreen(
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.BottomStart)
-                                                .offset(x = pos.left + 6.dp)
-                                                .width(pos.width - 12.dp)
-                                                .height(2.dp)
+                                                .offset(x = pos.left + 8.dp)
+                                                .width(pos.width - 16.dp)
+                                                .height(3.dp)
                                                 .background(
                                                     MaterialTheme.colorScheme.primary,
                                                     RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp)
@@ -844,15 +844,14 @@ fun UserProfileScreen(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        // 28dp (was 34) — matches iOS tighter
-                                        // tab row over the profile header.
-                                        .height(28.dp)
+                                        .height(46.dp)
                                         .clickable { selectedTab = index }
-                                        .padding(horizontal = 10.dp)
+                                        .padding(horizontal = 16.dp)
                                 ) {
                                     Text(
                                         text = title,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                                         color = if (selected) MaterialTheme.colorScheme.primary
                                                 else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
