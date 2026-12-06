@@ -24,4 +24,19 @@ class BlossomListTest {
         assertEquals("https://blossom.example.com/$hexA", parsed[1].url)
         assertTrue(parsed[0].uploaded > parsed[1].uploaded)
     }
+
+    @Test
+    fun `parseListBlobsJson deduplicates repeated URLs keeping newest uploaded entry`() {
+        val hex = "c".repeat(64)
+        val raw = """
+            [
+              {"url":"https://blossom.primal.net/$hex.gif","sha256":"$hex","size":500,"type":"image/gif","uploaded":1700000100},
+              {"url":"https://blossom.primal.net/$hex.gif","sha256":"$hex","size":500,"type":"image/gif","uploaded":1700000500}
+            ]
+        """.trimIndent()
+
+        val parsed = BlossomRepository.parseListBlobsJson(raw, "https://blossom.primal.net/")
+        assertEquals(1, parsed.size)
+        assertEquals(1700000500L, parsed[0].uploaded)
+    }
 }

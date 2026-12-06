@@ -508,7 +508,7 @@ class BlossomRepository(
                     size = size,
                     uploaded = uploaded
                 )
-            }.sortedByDescending { it.uploaded }
+            }.sortedByDescending { it.uploaded }.distinctBy { it.url }
         }
 
         /**

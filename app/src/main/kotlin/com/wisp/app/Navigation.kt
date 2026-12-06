@@ -723,7 +723,7 @@ fun WispNavHost(
     }
 
     // On non-FEED app screens: pop the back stack, falling back to FEED if empty.
-    // On FEED: let the system handle back (minimizes the app).
+    // On FEED: move task to back instead of finishing MainActivity so warm re-entry is instant.
     val isAppRoute = currentRoute != null && currentRoute !in nonAppRoutes
     BackHandler(enabled = isAppRoute && currentRoute != Routes.FEED) {
         val popped = navController.popBackStack()
@@ -733,6 +733,9 @@ fun WispNavHost(
                 launchSingleTop = true
             }
         }
+    }
+    BackHandler(enabled = currentRoute == Routes.FEED) {
+        activity.moveTaskToBack(true)
     }
 
     Scaffold(
@@ -1178,7 +1181,8 @@ fun WispNavHost(
                 viewModel = blossomServersViewModel,
                 relayPool = feedViewModel.relayPool,
                 onBack = { navController.popBackStack() },
-                signer = activeSigner
+                signer = activeSigner,
+                pubkeyHex = feedViewModel.getUserPubkey()
             )
         }
 
@@ -1583,7 +1587,8 @@ fun WispNavHost(
                 resolvedEmojis = dmResolvedEmojis,
                 unicodeEmojis = dmUnicodeEmojis,
                 onOpenEmojiLibrary = { showDmEmojiLibrary = true },
-                onEmojiUsed = { feedViewModel.customEmojiRepo.recordEmojiUsage(it) }
+                onEmojiUsed = { feedViewModel.customEmojiRepo.recordEmojiUsage(it) },
+                blossomRepo = feedViewModel.blossomRepo
             )
             if (showDmEmojiLibrary) {
                 val dmSheetUnicodeEmojis by feedViewModel.customEmojiRepo.unicodeEmojis.collectAsState()
@@ -1670,7 +1675,8 @@ fun WispNavHost(
                 resolvedEmojis = dmGroupResolvedEmojis,
                 unicodeEmojis = dmGroupUnicodeEmojis,
                 onOpenEmojiLibrary = { showDmGroupEmojiLibrary = true },
-                onEmojiUsed = { feedViewModel.customEmojiRepo.recordEmojiUsage(it) }
+                onEmojiUsed = { feedViewModel.customEmojiRepo.recordEmojiUsage(it) },
+                blossomRepo = feedViewModel.blossomRepo
             )
             if (showDmGroupEmojiLibrary) {
                 val dmGroupSheetUnicodeEmojis by feedViewModel.customEmojiRepo.unicodeEmojis.collectAsState()
@@ -2846,6 +2852,16 @@ fun WispNavHost(
                     }
                 }
             }
+            var showLiveBlossomGallery by remember { mutableStateOf(false) }
+            if (showLiveBlossomGallery) {
+                com.wisp.app.ui.component.BlossomGallerySheet(
+                    blossomRepo = feedViewModel.blossomRepo,
+                    pubkeyHex = feedViewModel.getUserPubkey(),
+                    signer = activeSigner,
+                    onInsertBlob = { blob -> liveStreamViewModel.appendToText(blob.url) },
+                    onDismiss = { showLiveBlossomGallery = false }
+                )
+            }
             LiveStreamScreen(
                 viewModel = liveStreamViewModel,
                 eventRepo = feedViewModel.eventRepo,
@@ -2896,6 +2912,7 @@ fun WispNavHost(
                         )
                     )
                 },
+                onOpenBlossomGallery = if (activeSigner != null) {{ showLiveBlossomGallery = true }} else null,
                 uploadProgress = liveUploadProgress,
                 uploadError = liveUploadError,
                 onClearUploadError = { liveUploadError = null },

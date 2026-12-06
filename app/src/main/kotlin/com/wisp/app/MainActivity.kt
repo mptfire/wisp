@@ -159,6 +159,17 @@ class MainActivity : FragmentActivity() {
                 splashScreenView.remove()
             }
         }
+        val initialMode = InterfacePreferences(this).getThemeMode()
+        val isNightConfig = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val bgColor = when (initialMode) {
+            InterfacePreferences.ThemeMode.EMBER_LIGHT -> 0xFFFAF6F0.toInt()
+            InterfacePreferences.ThemeMode.OLED_BLACK -> 0xFF000000.toInt()
+            InterfacePreferences.ThemeMode.EMBER_DARK -> 0xFF0E0E11.toInt()
+            InterfacePreferences.ThemeMode.SYSTEM ->
+                if (isNightConfig) 0xFF0E0E11.toInt() else 0xFFFAF6F0.toInt()
+        }
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bgColor))
         NsecPasteGuard.setActivity(this)
         ContextCompat.registerReceiver(
             this,

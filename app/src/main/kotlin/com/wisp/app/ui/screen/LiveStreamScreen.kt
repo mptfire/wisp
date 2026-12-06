@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material3.CircularProgressIndicator
@@ -134,6 +135,7 @@ fun LiveStreamScreen(
     onZap: ((messageId: String, senderPubkey: String) -> Unit)? = null,
     onZapStream: (() -> Unit)? = null,
     onPickMedia: (() -> Unit)? = null,
+    onOpenBlossomGallery: (() -> Unit)? = null,
     uploadProgress: String? = null,
     uploadError: String? = null,
     onClearUploadError: (() -> Unit)? = null,
@@ -494,6 +496,20 @@ fun LiveStreamScreen(
                     )
                 }
             }
+            if (onOpenBlossomGallery != null) {
+                IconButton(
+                    onClick = onOpenBlossomGallery,
+                    enabled = signer != null && uploadProgress == null && !sending,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Cloud,
+                        contentDescription = "Blossom library",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             Box {
                 IconButton(
                     onClick = { showComposerEmojiPicker = true },
@@ -643,6 +659,7 @@ private fun StreamInfoBar(
     onProfileClick: (String) -> Unit,
     onZapStream: (() -> Unit)? = null,
     onPickMedia: (() -> Unit)? = null,
+    onOpenBlossomGallery: (() -> Unit)? = null,
     uploadProgress: String? = null,
     uploadError: String? = null,
     onClearUploadError: (() -> Unit)? = null,

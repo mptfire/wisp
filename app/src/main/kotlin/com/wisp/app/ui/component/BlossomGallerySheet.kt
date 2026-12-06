@@ -61,7 +61,7 @@ fun BlossomGallerySheet(
     blossomRepo: BlossomRepository,
     pubkeyHex: String?,
     signer: NostrSigner? = null,
-    onInsertBlob: (BlossomBlobItem) -> Unit,
+    onInsertBlob: ((BlossomBlobItem) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -71,6 +71,12 @@ fun BlossomGallerySheet(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var blobs by remember { mutableStateOf<List<BlossomBlobItem>>(emptyList()) }
+
+    val copyBlobUrl: (String) -> Unit = { url ->
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Blossom URL", url))
+        Toast.makeText(context, "Copied link to clipboard", Toast.LENGTH_SHORT).show()
+    }
 
     LaunchedEffect(selectedServer, refreshNonce, pubkeyHex) {
         if (selectedServer.isBlank()) return@LaunchedEffect
@@ -82,7 +88,7 @@ fun BlossomGallerySheet(
         loading = true
         error = null
         try {
-            blobs = blossomRepo.listBlobs(selectedServer, pubkeyHex, signer)
+            blobs = blossomRepo.listBlobs(selectedServer, pubkeyHex, signer).distinctBy { it.url }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -186,7 +192,7 @@ fun BlossomGallerySheet(
                             .fillMaxWidth()
                             .heightIn(max = 360.dp)
                     ) {
-                        items(blobs.size, key = { blobs[it].url }) { idx ->
+                        items(blobs.size, key = { idx -> "${blobs[idx].url}#$idx" }) { idx ->
                             val blob = blobs[idx]
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -199,8 +205,12 @@ fun BlossomGallerySheet(
                                             .fillMaxWidth()
                                             .aspectRatio(1f)
                                             .clickable {
-                                                onInsertBlob(blob)
-                                                onDismiss()
+                                                if (onInsertBlob != null) {
+                                                    onInsertBlob(blob)
+                                                    onDismiss()
+                                                } else {
+                                                    copyBlobUrl(blob.url)
+                                                }
                                             }
                                     ) {
                                         val mime = blob.mimeType.orEmpty()
@@ -232,30 +242,22 @@ fun BlossomGallerySheet(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Insert",
+                                            text = if (onInsertBlob != null) "Insert" else "Copy",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier
                                                 .clickable {
-                                                    onInsertBlob(blob)
-                                                    onDismiss()
+                                                    if (onInsertBlob != null) {
+                                                        onInsertBlob(blob)
+                                                        onDismiss()
+                                                    } else {
+                                                        copyBlobUrl(blob.url)
+                                                    }
                                                 }
                                                 .padding(4.dp)
                                         )
                                         IconButton(
-                                            onClick = {
-                                                val clipboard = context.getSystemService(
-                                                    ClipboardManager::class.java
-                                                )
-                                                clipboard?.setPrimaryClip(
-                                                    ClipData.newPlainText("Blossom URL", blob.url)
-                                                )
-                                                Toast.makeText(
-                                                    context,
-                                                    "Copied link to clipboard",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            },
+                                            onClick = { copyBlobUrl(blob.url) },
                                             modifier = Modifier.size(28.dp)
                                         ) {
                                             Icon(

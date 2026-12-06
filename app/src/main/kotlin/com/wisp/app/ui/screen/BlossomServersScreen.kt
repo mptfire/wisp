@@ -17,11 +17,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -32,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,7 +58,8 @@ fun BlossomServersScreen(
     viewModel: BlossomServersViewModel,
     relayPool: RelayPool,
     onBack: () -> Unit,
-    signer: com.wisp.app.nostr.NostrSigner? = null
+    signer: com.wisp.app.nostr.NostrSigner? = null,
+    pubkeyHex: String? = null
 ) {
     val servers by viewModel.servers.collectAsState()
     val newServerUrl by viewModel.newServerUrl.collectAsState()
@@ -65,7 +69,18 @@ fun BlossomServersScreen(
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var itemHeightPx by remember { mutableFloatStateOf(0f) }
+    var showBlossomGallery by remember { mutableStateOf(false) }
     val density = LocalDensity.current
+
+    if (showBlossomGallery) {
+        com.wisp.app.ui.component.BlossomGallerySheet(
+            blossomRepo = viewModel.blossomRepo,
+            pubkeyHex = pubkeyHex,
+            signer = signer,
+            onInsertBlob = null,
+            onDismiss = { showBlossomGallery = false }
+        )
+    }
 
     Scaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
@@ -75,6 +90,15 @@ fun BlossomServersScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showBlossomGallery = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Cloud,
+                            contentDescription = "Blossom library",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -123,6 +147,21 @@ fun BlossomServersScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(if (published) stringResource(R.string.blossom_broadcast_sent) else stringResource(R.string.blossom_broadcast))
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = { showBlossomGallery = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Cloud,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Browse Blossom Gallery")
             }
 
             Spacer(Modifier.height(8.dp))

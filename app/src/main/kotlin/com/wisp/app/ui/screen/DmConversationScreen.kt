@@ -128,7 +128,8 @@ fun DmConversationScreen(
     resolvedEmojis: Map<String, String> = emptyMap(),
     unicodeEmojis: List<String> = emptyList(),
     onOpenEmojiLibrary: (() -> Unit)? = null,
-    onEmojiUsed: ((String) -> Unit)? = null
+    onEmojiUsed: ((String) -> Unit)? = null,
+    blossomRepo: com.wisp.app.repo.BlossomRepository? = null
 ) {
     val messages by viewModel.messages.collectAsState()
     val messageText by viewModel.messageText.collectAsState()
@@ -148,6 +149,7 @@ fun DmConversationScreen(
     var zapTargetMessage by remember { mutableStateOf<DmMessage?>(null) }
     var zapPendingSats by remember { mutableLongStateOf(0L) }
     var lastZappedMessage by remember { mutableStateOf<DmMessage?>(null) }
+    var showBlossomGallery by remember { mutableStateOf(false) }
     val zapSatsMap = remember { mutableStateMapOf<String, Long>() }
     val zapInProgress by (socialActionManager?.zapInProgress ?: kotlinx.coroutines.flow.MutableStateFlow(emptySet())).collectAsState()
 
@@ -558,6 +560,25 @@ fun DmConversationScreen(
                                     )
                                 }
                             }
+                            if (blossomRepo != null) {
+                                Surface(
+                                    onClick = { showBlossomGallery = true },
+                                    enabled = uploadProgress == null && !sending,
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Outlined.Cloud,
+                                            contentDescription = "Blossom library",
+                                            tint = if (uploadProgress == null && !sending) MaterialTheme.colorScheme.primary
+                                                   else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
                             androidx.compose.foundation.text.BasicTextField(
                                 value = dmTfv,
                                 onValueChange = { new ->
@@ -644,6 +665,19 @@ fun DmConversationScreen(
             },
             recipientPubkey = zapTargetMessage?.senderPubkey,
             profileLookup = { pk -> peerProfile?.takeIf { it.pubkey == pk } }
+        )
+    }
+
+    if (showBlossomGallery && blossomRepo != null) {
+        com.wisp.app.ui.component.BlossomGallerySheet(
+            blossomRepo = blossomRepo,
+            pubkeyHex = userPubkey,
+            signer = signer,
+            onInsertBlob = { blob ->
+                val cur = viewModel.messageText.value
+                viewModel.updateMessageText(if (cur.isBlank()) blob.url else "$cur\n${blob.url}")
+            },
+            onDismiss = { showBlossomGallery = false }
         )
     }
 }

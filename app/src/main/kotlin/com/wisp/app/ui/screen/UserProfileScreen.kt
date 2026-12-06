@@ -494,20 +494,12 @@ fun UserProfileScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    IconButton(onClick = { showQrDialog = true }) {
+                        Icon(Icons.Default.QrCodeScanner, stringResource(R.string.cd_show_qr_code))
                     }
                 },
                 actions = {
                     val context = LocalContext.current
-                    if (onSearchAuthor != null) {
-                        IconButton(onClick = onSearchAuthor) {
-                            Icon(Icons.Default.Search, stringResource(R.string.profile_search_notes))
-                        }
-                    }
-                    IconButton(onClick = { showQrDialog = true }) {
-                        Icon(Icons.Default.QrCodeScanner, stringResource(R.string.cd_show_qr_code))
-                    }
                     var menuExpanded by remember { mutableStateOf(false) }
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(Icons.Default.MoreVert, stringResource(R.string.cd_more_options))
