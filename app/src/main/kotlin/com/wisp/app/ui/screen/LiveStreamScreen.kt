@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,7 +24,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,11 +36,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
@@ -46,15 +49,12 @@ import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -99,6 +99,7 @@ import com.wisp.app.nostr.NostrSigner
 import com.wisp.app.nostr.hexToByteArray
 import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.LiveChatMessage
+import com.wisp.app.repo.LiveProbeResult
 import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.NostrUriData
@@ -116,14 +117,12 @@ import com.wisp.app.ui.component.RichContent
 import com.wisp.app.viewmodel.LiveStreamViewModel
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveStreamScreen(
     viewModel: LiveStreamViewModel,
     eventRepo: EventRepository,
     signer: NostrSigner?,
     myPubkey: String?,
-    onBack: () -> Unit,
     onProfileClick: (String) -> Unit,
     onFullScreenVideo: ((String, Long) -> Unit)? = null,
     resolvedEmojis: Map<String, String> = emptyMap(),
@@ -152,6 +151,8 @@ fun LiveStreamScreen(
     val sendError by viewModel.sendError.collectAsState()
     val replyTarget by viewModel.replyTarget.collectAsState()
     val mentionCandidates by viewModel.mentionCandidates.collectAsState()
+    val verifying by viewModel.verifying.collectAsState()
+    val probeResult by viewModel.probeResult.collectAsState()
     var tfv by remember { mutableStateOf(TextFieldValue()) }
     LaunchedEffect(messageText) {
         if (tfv.text != messageText) tfv = TextFieldValue(messageText, TextRange(messageText.length))
@@ -182,27 +183,13 @@ fun LiveStreamScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Top bar
-        TopAppBar(
-            title = {
-                Text(
-                    text = activity?.title ?: "Live Stream",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.background
-            )
-        )
-
-        // Video player or thumbnail
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.statusBars)
+    ) {
+        // Video player or thumbnail directly at top for maximum screen space
         val streamUrl = activity?.streamingUrl
         val imageUrl = activity?.image
         if (streamUrl != null) {
@@ -248,7 +235,10 @@ fun LiveStreamScreen(
             onZapStream = onZapStream,
             streamZapTotal = streamZapTotal,
             isZapInProgress = isStreamZapInProgress,
-            isZapAnimating = isStreamZapAnimating
+            isZapAnimating = isStreamZapAnimating,
+            verifying = verifying,
+            probeResult = probeResult,
+            onRefreshAndVerify = { viewModel.refreshAndVerifyStream() }
         )
 
         HorizontalDivider()
@@ -665,7 +655,10 @@ private fun StreamInfoBar(
     onClearUploadError: (() -> Unit)? = null,
     streamZapTotal: Long = 0,
     isZapInProgress: Boolean = false,
-    isZapAnimating: Boolean = false
+    isZapAnimating: Boolean = false,
+    verifying: Boolean = false,
+    probeResult: LiveProbeResult? = null,
+    onRefreshAndVerify: () -> Unit = {}
 ) {
     val profile = rememberProfile(eventRepo, hostPubkey)
     val displayName = profile?.displayString ?: hostPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
@@ -723,6 +716,29 @@ private fun StreamInfoBar(
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = zapColor
+                )
+            }
+        }
+        IconButton(
+            onClick = onRefreshAndVerify,
+            enabled = !verifying,
+            modifier = Modifier.size(34.dp)
+        ) {
+            if (verifying) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Refresh and verify stream",
+                    tint = when (probeResult) {
+                        LiveProbeResult.LIVE -> Color(0xFF34D399)
+                        LiveProbeResult.ENDED, LiveProbeResult.OFFLINE -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

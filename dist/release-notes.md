@@ -1,3 +1,20 @@
+## Fire Wisp 1.3.14 (versionCode 105)
+
+- **Blossom Uploads & Gallery Reliability**:
+  - Fixed BUD-11 `["server", "<host>"]` tag formatting (stripping scheme to domain-only) so uploads and `/list` gallery queries succeed on `blossom.nostr.build` and `blossom.band` instead of returning `HTTP 401`.
+  - Expanded `/media` → `/upload` fallback and per-server endpoint caching to handle `HTTP 401` (`invalid action in auth event`) on `blossom.primal.net`.
+- **Top Bar, Stylized Text Dropdowns & Non-Pill Chrome**:
+  - Placed the Fire Wisp mascot logo top-left for drawer access, replaced split top-bar pills and underlines with 50% larger ember-gradient display wordmarks and obsidian text-only dropdowns across Home, Notifications, and Chat, and converted `↑ N new notes` to a slim `32.dp` top strip.
+  - Cleaned up the side drawer to single-tap Settings (removing obsolete `Feeds` and redundant `Search` entries).
+- **Notifications Overhaul & In-Place Audience Filtering**:
+  - Set **`Compact`** as the default notification style; added in-place audience filtering (`Home` / `Follows` / `Extended` / `List`) on the Notifications header without jumping away from Notifications; upgraded the summary bar with custom duotone icons, selectable timeframe (`24h` / `7d` / `30d` / `All`), expandable Compose activity chart, and 10s auto-hide Block Clock.
+- **Full-Screen Chrome Cleanup & Bottom-Nav Scroll-to-Top**:
+  - Removed redundant `TopAppBar` headers on Live Streams, active stream view, Chat, and Profile `MoreVert`/`Copy JSON` (moving Search top-right across Home/Notifications/Chat/Profile and `Add to list` into the profile header), and fixed Live Streams and Chat bottom-tab scroll-to-top and pop-to-root behavior.
+- **Web-Parity 4-Group Settings Hub, Live Bunker Status & Romanian UI Localization**:
+  - Reorganized Settings into 4 color-coded underline groups (`Interface & Personalization`, `Network, Media & Zaps`, `Trust, Safety & Data`, `App & Info`), adding the Notifications subgroup, combined Refresh & Verify Live Streams, live NIP-46 Bunker status + Ping/Reconnect, Android 13+ `locales_config.xml`, live Activity language reload, and `values-ro` Romanian UI strings.
+
+---
+
 ## Fire Wisp 1.3.13 (versionCode 104)
 
 - **19 European Translation Languages (40 → 75 Offline Pairs)**:

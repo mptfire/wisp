@@ -20,16 +20,16 @@ class InterfacePreferences(context: Context) {
     enum class NotificationFeedStyle(val key: String) {
         /**
          * Every row renders its detail (referenced note, zap message, poll,
-         * reply composer) inline without a tap — the default.
+         * reply composer) inline without a tap.
          */
         EXPANDED("expanded"),
 
-        /** One-line rows; tapping opens a single row at a time (accordion). */
+        /** One-line rows; tapping opens a single row at a time (accordion) — the default. */
         COMPACT("compact");
 
         companion object {
             fun fromKey(key: String?): NotificationFeedStyle =
-                values().firstOrNull { it.key == key } ?: EXPANDED
+                values().firstOrNull { it.key == key } ?: COMPACT
         }
     }
 
@@ -180,9 +180,8 @@ class InterfacePreferences(context: Context) {
 
     /**
      * Display density of the notifications list. Defaults to
-     * [NotificationFeedStyle.EXPANDED] so the feed reads end-to-end without
-     * tapping every row; the user can flip back to the accordion from the
-     * notifications top bar or from interface settings.
+     * [NotificationFeedStyle.COMPACT] so rows stay dense and scannable;
+     * the user can switch to [NotificationFeedStyle.EXPANDED] in Settings.
      */
     fun getNotificationFeedStyle(): NotificationFeedStyle =
         NotificationFeedStyle.fromKey(prefs.getString(KEY_NOTIFICATION_FEED_STYLE, null))

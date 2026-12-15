@@ -26,6 +26,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.Base64
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -298,6 +303,96 @@ class BlossomRepositoryHardeningTest {
                         ),
                         contactedUrls
                     )
+                } finally {
+                    keys.wipe()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun uploadMediaFallsBackOnMedia401SendsHostnameServerTagAndCachesEndpoint() {
+        val app = RuntimeEnvironment.getApplication() as Application
+        withMockedEncryptedPrefs(app) {
+            runBlocking {
+                val keys = Keys.generate()
+                val pubHex = keys.pubkey.toHex()
+                val baseSigner = LocalSigner(keys.privkey, keys.pubkey)
+                var signCallCount = 0
+                val countingSigner = object : com.wisp.app.nostr.NostrSigner {
+                    override val pubkeyHex: String = baseSigner.pubkeyHex
+                    override suspend fun signEvent(kind: Int, content: String, tags: List<List<String>>, createdAt: Long): com.wisp.app.nostr.NostrEvent {
+                        signCallCount++
+                        return baseSigner.signEvent(kind, content, tags, createdAt)
+                    }
+                    override suspend fun nip44Encrypt(plaintext: String, peerPubkeyHex: String) =
+                        baseSigner.nip44Encrypt(plaintext, peerPubkeyHex)
+                    override suspend fun nip44Decrypt(ciphertext: String, peerPubkeyHex: String) =
+                        baseSigner.nip44Decrypt(ciphertext, peerPubkeyHex)
+                }
+
+                val payload1 = "primal-one".toByteArray()
+                val sha1 = Blossom.sha256Hex(payload1)
+                val payload2 = "primal-two".toByteArray()
+                val sha2 = Blossom.sha256Hex(payload2)
+                val contactedUrls = mutableListOf<String>()
+                val serverTags = mutableListOf<String?>()
+
+                val fakeClient = OkHttpClient.Builder()
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        val url = req.url.toString()
+                        contactedUrls.add(url)
+                        val auth = req.header("Authorization").orEmpty().removePrefix("Nostr ").trim()
+                        val decodedJson = String(Base64.getDecoder().decode(auth))
+                        val tags = Json.parseToJsonElement(decodedJson).jsonObject["tags"]!!.jsonArray
+                        val serverTag = tags.firstOrNull {
+                            it.jsonArray.firstOrNull()?.jsonPrimitive?.content == "server"
+                        }?.jsonArray?.getOrNull(1)?.jsonPrimitive?.content
+                        serverTags.add(serverTag)
+
+                        if (url.endsWith("/media")) {
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(401)
+                                .message("Unauthorized")
+                                .body("invalid action in auth event".toResponseBody("text/plain".toMediaType()))
+                                .build()
+                        } else {
+                            val sha = if (contactedUrls.count { it.endsWith("/upload") } == 1) sha1 else sha2
+                            val json = """{"url":"https://blossom.primal.net/$sha.png","sha256":"$sha"}"""
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(json.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        }
+                    }
+                    .build()
+
+                try {
+                    val repo = BlossomRepository(app, pubHex) { fakeClient }
+                    repo.saveBlossomServers(listOf("https://blossom.primal.net"))
+
+                    val url1 = repo.uploadMedia(payload1, "image/png", "png", countingSigner)
+                    assertEquals("https://blossom.primal.net/$sha1.png", url1)
+                    assertEquals(2, signCallCount)
+
+                    val url2 = repo.uploadMedia(payload2, "image/png", "png", countingSigner)
+                    assertEquals("https://blossom.primal.net/$sha2.png", url2)
+                    assertEquals(3, signCallCount)
+                    assertEquals(
+                        listOf(
+                            "https://blossom.primal.net/media",
+                            "https://blossom.primal.net/upload",
+                            "https://blossom.primal.net/upload"
+                        ),
+                        contactedUrls
+                    )
+                    assertEquals(listOf("blossom.primal.net", "blossom.primal.net", "blossom.primal.net"), serverTags)
                 } finally {
                     keys.wipe()
                 }

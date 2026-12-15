@@ -8,33 +8,30 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,90 +64,47 @@ fun LiveStreamsScreen(
     streams: List<LiveStream>,
     eventRepo: EventRepository,
     mobileDataSaving: Boolean,
+    probeResults: Map<String, LiveProbeResult> = emptyMap(),
+    pendingScrollToTop: Boolean = false,
+    onScrollToTopConsumed: () -> Unit = {},
     onRefresh: () -> Unit,
-    onBack: () -> Unit,
     onStreamClick: (hostPubkey: String, dTag: String, relayHint: String?) -> Unit
 ) {
-    val probe = remember { HlsLivenessProbe() }
     val scope = rememberCoroutineScope()
-    var verifying by remember { mutableStateOf(false) }
-    var probeResults by remember { mutableStateOf<Map<String, LiveProbeResult>>(emptyMap()) }
+    val listState = rememberLazyListState()
+    var refreshing by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         onRefresh()
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Live Streams")
-                        if (streams.isNotEmpty()) {
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFFE53935).copy(alpha = 0.18f)
-                            ) {
-                                Text(
-                                    text = "${streams.size} live",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFEF5350),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    TextButton(
-                        onClick = {
-                            if (verifying || streams.isEmpty()) return@TextButton
-                            verifying = true
-                            scope.launch {
-                                try {
-                                    probe.clearCache()
-                                    probeResults = probe.probeAll(streams)
-                                } finally {
-                                    verifying = false
-                                }
-                            }
-                        },
-                        enabled = !verifying && streams.isNotEmpty()
-                    ) {
-                        if (verifying) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text("Verify Live")
-                        }
-                    }
-                    IconButton(onClick = {
-                        probeResults = emptyMap()
-                        onRefresh()
-                    }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh live streams")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
+    LaunchedEffect(pendingScrollToTop) {
+        if (pendingScrollToTop) {
+            onScrollToTopConsumed()
+            listState.animateScrollToItem(0)
         }
-    ) { innerPadding ->
+    }
+
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            refreshing = true
+            onRefresh()
+            scope.launch {
+                kotlinx.coroutines.delay(800L)
+                refreshing = false
+            }
+        },
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.statusBars)
+    ) {
         if (streams.isEmpty()) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
                     .padding(32.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -189,11 +143,10 @@ fun LiveStreamsScreen(
                 }
             }
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
+                modifier = Modifier.fillMaxSize()
             ) {
                 if (probeResults.isNotEmpty()) {
                     item(key = "probe-summary") {

@@ -30,8 +30,11 @@ class BlossomAuthTest {
 
     @Test
     fun serverTagIncludedWhenProvidedAndParseServerListDropsCleartextHttp() {
-        val tags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "https://blossom.example/upload")
-        assertTrue(tags.any { it == listOf("server", "https://blossom.example") })
+        val tags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "https://Blossom.Example/upload")
+        assertTrue(tags.any { it == listOf("server", "blossom.example") })
+
+        val portTags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "https://blossom.example:8443/upload")
+        assertTrue(portTags.any { it == listOf("server", "blossom.example:8443") })
 
         val kp = Keys.generate()
         val ev = NostrEvent.create(

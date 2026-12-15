@@ -17,9 +17,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -67,7 +71,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import com.wisp.app.ui.component.HapticHelper
 import com.wisp.app.ui.component.NotifBlipSound
 import com.wisp.app.ui.component.BottomTab
+import com.wisp.app.ui.component.UnifiedFeedChoice
 import com.wisp.app.ui.component.WispBottomBar
+import com.wisp.app.ui.component.WispDrawerContent
 import com.wisp.app.ui.component.ZapDialog
 import com.wisp.app.ui.component.pendingEmojiReactCallback
 import com.wisp.app.ui.component.AuthApprovalDialog
@@ -305,6 +311,8 @@ fun WispNavHost(
     // One-shot pending scroll-to-top flags consumed by the screen upon becoming active.
     var pendingFeedScrollToTop by remember { mutableStateOf(false) }
     var pendingNotifScrollToTop by remember { mutableStateOf(false) }
+    var pendingLiveScrollToTop by remember { mutableStateOf(false) }
+    var pendingChatScrollToTop by remember { mutableStateOf(false) }
     var closeDrawerNonce by remember { mutableStateOf(0) }
     var activeTab by rememberSaveable { mutableStateOf(BottomTab.HOME) }
     var savedHomeThreadRoute by rememberSaveable { mutableStateOf<String?>(null) }
@@ -471,7 +479,8 @@ fun WispNavHost(
         notificationsViewModel.init(
             feedViewModel.notifRepo, feedViewModel.eventRepo, feedViewModel.contactRepo,
             feedViewModel.dmRepo, feedViewModel.relayPool, feedViewModel.relayListRepo,
-            feedViewModel.powPrefs, feedViewModel.profileRepo, feedViewModel.eventPersistence
+            feedViewModel.powPrefs, feedViewModel.profileRepo, feedViewModel.eventPersistence,
+            feedViewModel.extendedNetworkRepo, feedViewModel.listRepo
         )
     }
 
@@ -747,6 +756,22 @@ fun WispNavHost(
     // On non-FEED app screens: pop the back stack, falling back to FEED if empty.
     // On FEED: move task to back instead of finishing MainActivity so warm re-entry is instant.
     val isAppRoute = currentRoute != null && currentRoute !in nonAppRoutes
+    val rootDrawerState = rememberDrawerState(DrawerValue.Closed)
+    val rootScope = rememberCoroutineScope()
+    var pendingFeedPicker by remember { mutableStateOf<UnifiedFeedChoice?>(null) }
+    var liveProbeResults by remember { mutableStateOf<Map<String, com.wisp.app.repo.LiveProbeResult>>(emptyMap()) }
+
+    LaunchedEffect(isAppRoute) {
+        if (!isAppRoute && rootDrawerState.isOpen) {
+            rootDrawerState.snapTo(DrawerValue.Closed)
+        }
+    }
+    LaunchedEffect(closeDrawerNonce) {
+        if (closeDrawerNonce > 0 && rootDrawerState.isOpen) {
+            rootDrawerState.close()
+        }
+    }
+
     BackHandler(enabled = isAppRoute && currentRoute != Routes.FEED) {
         val popped = navController.popBackStack()
         if (!popped) {
@@ -760,6 +785,164 @@ fun WispNavHost(
         activity.moveTaskToBack(true)
     }
 
+    val onLogoutAction: () -> Unit = {
+        if (!feedViewModel.accountSwitching.value) {
+            val loggedOutPubkey = authViewModel.keyRepo.getPubkeyHex()
+            val hasRemaining = authViewModel.logOut()
+            groupListInitKey++
+            activeTab = BottomTab.HOME
+            savedHomeThreadRoute = null
+            logoutInProgress = false
+            feedViewModel.beginInstantLogout(
+                loggedOutPubkey = loggedOutPubkey,
+                clearConnectionAndCaches = {
+                    com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
+                    groupListViewModel.reset()
+                    walletViewModel.suspendForAccountSwitch()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.wisp.app.relay.VideoCache.clear(context)
+                        com.wisp.app.WispApp.clearImageAndMediaCaches(context)
+                        walletViewModel.nwcRepo.clearConnection()
+                        walletViewModel.walletModeRepo.setMode(com.wisp.app.repo.WalletMode.NONE)
+                    }
+                },
+                hasRemaining = hasRemaining
+            ) {
+                if (hasRemaining) {
+                    searchViewModel.reload()
+                    composeViewModel.reloadBlossomRepo()
+                    walletViewModel.refreshState()
+                }
+            }
+            if (hasRemaining) {
+                navController.navigate(Routes.LOADING) {
+                    popUpTo(0) { inclusive = true }
+                }
+            } else {
+                com.wisp.app.repo.InterfacePreferences(context).reset()
+                onInterfaceChanged()
+                navController.navigate(Routes.SPLASH) {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
+        }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = rootDrawerState,
+        gesturesEnabled = isAppRoute && rootDrawerState.isOpen,
+        drawerContent = {
+            if (isAppRoute) {
+                val drawerPubkey = feedViewModel.getUserPubkey()
+                val drawerProfileVersion by remember(drawerPubkey) {
+                    drawerPubkey?.let { feedViewModel.eventRepo.profileVersionFor(it) }
+                        ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+                }.collectAsState(initial = 0)
+                val drawerProfile = remember(drawerPubkey, drawerProfileVersion) {
+                    drawerPubkey?.let { feedViewModel.eventRepo.getProfileData(it) }
+                }
+                val drawerStatusVersion by feedViewModel.eventRepo.statusVersion.collectAsState()
+                val drawerUserStatus = remember(drawerStatusVersion, drawerPubkey) {
+                    drawerPubkey?.let { feedViewModel.eventRepo.getUserStatus(it) }
+                }
+                val drawerLiveStreams by feedViewModel.allLiveStreams.collectAsState()
+                val torState by com.wisp.app.relay.TorManager.state.collectAsState()
+                val isWatchOnly = remember(drawerPubkey) { feedViewModel.keyRepo.isReadOnly() }
+                val drawerOpening by remember {
+                    derivedStateOf { rootDrawerState.targetValue == DrawerValue.Open }
+                }
+                LaunchedEffect(drawerOpening) {
+                    if (drawerOpening && !isWatchOnly) walletViewModel.refreshState()
+                }
+                val notifPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) {}
+                val walletModeState by walletViewModel.walletMode.collectAsState()
+                val walletState by walletViewModel.walletState.collectAsState()
+                val showWalletInBar by com.wisp.app.repo.InterfacePreferences.walletInBottomBarFlow(appContext).collectAsState()
+
+                WispDrawerContent(
+                    profile = drawerProfile,
+                    pubkey = drawerPubkey,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = onToggleTheme,
+                    accounts = accounts,
+                    onSwitchAccount = { pubkeyHex ->
+                        rootScope.launch { rootDrawerState.close() }
+                        onSwitchAccount(pubkeyHex)
+                    },
+                    onAddAccount = {
+                        rootScope.launch { rootDrawerState.close() }
+                        onAddAccount()
+                    },
+                    onMoveAccount = { pubkeyHex, offset -> authViewModel.moveAccount(pubkeyHex, offset) },
+                    onProfile = {
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
+                        drawerPubkey?.let { navController.navigate("profile/$it") }
+                    },
+                    onHome = {
+                        rootScope.launch { rootDrawerState.close() }
+                        feedViewModel.setFeedType(FeedType.FOR_YOU)
+                        if (currentRoute != Routes.FEED) {
+                            navController.navigate(Routes.FEED) {
+                                popUpTo(Routes.FEED) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                    onLiveStreams = {
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
+                        navController.navigate(Routes.LIVE_STREAMS)
+                    },
+                    liveStreamCount = drawerLiveStreams.size,
+                    onMessages = {
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
+                        navController.navigate(Routes.DM_LIST)
+                    },
+                    onWallet = {
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
+                        navController.navigate(Routes.WALLET)
+                    },
+                    onLists = {
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
+                        navController.navigate(Routes.LISTS_HUB)
+                    },
+                    onInterfaceSettings = {
+                        rootScope.launch { rootDrawerState.close() }
+                        navController.navigate(Routes.INTERFACE_SETTINGS)
+                    },
+                    onLogout = {
+                        rootScope.launch { rootDrawerState.close() }
+                        onLogoutAction()
+                    },
+                    torState = torState,
+                    onToggleTor = {
+                        val enable = torState is com.wisp.app.relay.TorManager.State.Off ||
+                            torState is com.wisp.app.relay.TorManager.State.Error
+                        if (enable && android.os.Build.VERSION.SDK_INT >= 33 &&
+                            androidx.core.content.ContextCompat.checkSelfPermission(
+                                context, android.Manifest.permission.POST_NOTIFICATIONS
+                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        feedViewModel.setTorEnabled(enable)
+                    },
+                    walletConfigured = walletModeState != com.wisp.app.repo.WalletMode.NONE,
+                    walletBalanceMsats = (walletState as? com.wisp.app.viewmodel.WalletState.Connected)?.balanceMsats,
+                    isWatchOnly = isWatchOnly,
+                    showWalletInBottomBar = showWalletInBar,
+                    onToggleWalletInBottomBar = { feedViewModel.interfacePrefs.setWalletInBottomBar(it) },
+                    userStatus = drawerUserStatus,
+                    onUpdateStatus = { status -> feedViewModel.publishUserStatus(status) },
+                    onScanResult = { route ->
+                        rootScope.launch { rootDrawerState.close() }
+                        navController.navigate(route)
+                    }
+                )
+            }
+        }
+    ) {
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
@@ -832,15 +1015,20 @@ fun WispNavHost(
                             } else if (currentRoute == tab.route) {
                                 when (tab.route) {
                                     Routes.NOTIFICATIONS -> pendingNotifScrollToTop = true
+                                    Routes.LIVE_STREAMS -> pendingLiveScrollToTop = true
+                                    Routes.DM_LIST -> pendingChatScrollToTop = true
                                 }
-                            } else if (tab == BottomTab.NOTIFICATIONS && HomeTabNavigation.tabForRoute(currentRoute) == null) {
-                                // Pressing Notifications while inside a thread or nested screen always
-                                // returns directly to the Notifications root and scrolls to top.
-                                activeTab = BottomTab.NOTIFICATIONS
+                            } else if (
+                                (tab == BottomTab.NOTIFICATIONS || tab == BottomTab.LIVE_STREAMS || tab == BottomTab.MESSAGES) &&
+                                HomeTabNavigation.tabForRoute(currentRoute) == null
+                            ) {
+                                // Pressing Notifications, Live Streams, or Messages while inside a nested screen
+                                // returns directly to that tab's root and scrolls to top.
+                                activeTab = tab
                                 savedHomeThreadRoute = null
-                                val popped = navController.popBackStack(Routes.NOTIFICATIONS, inclusive = false)
+                                val popped = navController.popBackStack(tab.route, inclusive = false)
                                 if (!popped) {
-                                    navController.navigate(Routes.NOTIFICATIONS) {
+                                    navController.navigate(tab.route) {
                                         popUpTo(Routes.FEED) {
                                             inclusive = false
                                             saveState = true
@@ -849,7 +1037,12 @@ fun WispNavHost(
                                         restoreState = false
                                     }
                                 }
-                                pendingNotifScrollToTop = true
+                                when (tab) {
+                                    BottomTab.NOTIFICATIONS -> pendingNotifScrollToTop = true
+                                    BottomTab.LIVE_STREAMS -> pendingLiveScrollToTop = true
+                                    BottomTab.MESSAGES -> pendingChatScrollToTop = true
+                                    else -> Unit
+                                }
                             } else {
                                 activeTab = tab
                                 if (tab == BottomTab.WALLET) walletViewModel.navigateHome()
@@ -977,11 +1170,11 @@ fun WispNavHost(
         composable(Routes.FEED) {
             FeedScreen(
                 viewModel = feedViewModel,
-                isDarkTheme = isDarkTheme,
-                onToggleTheme = onToggleTheme,
+                onOpenDrawer = { rootScope.launch { rootDrawerState.open() } },
                 pendingScrollToTop = pendingFeedScrollToTop,
                 onScrollToTopConsumed = { pendingFeedScrollToTop = false },
-                closeDrawerNonce = closeDrawerNonce,
+                pendingFeedPicker = pendingFeedPicker,
+                onPendingFeedPickerConsumed = { pendingFeedPicker = null },
                 onCompose = if (signingMode == SigningMode.READ_ONLY) null else {
                     {
                         replyTarget = null
@@ -1005,20 +1198,8 @@ fun WispNavHost(
                     composeViewModel.clear()
                     navController.navigate(Routes.COMPOSE)
                 },
-                onRelays = {
-                    navController.navigate(Routes.RELAYS)
-                },
-                onProfileEdit = {
-                    val pubkey = feedViewModel.getUserPubkey()
-                    if (pubkey != null) {
-                        navController.navigate("profile/$pubkey")
-                    }
-                },
                 onProfileClick = { pubkey ->
                     navController.navigate("profile/$pubkey")
-                },
-                onDms = {
-                    navController.navigate(Routes.DM_LIST)
                 },
                 onReact = { event, emoji ->
                     feedViewModel.toggleReaction(event, emoji)
@@ -1029,75 +1210,8 @@ fun WispNavHost(
                 onQuotedNoteClick = { eventId ->
                     navController.navigate("thread/$eventId")
                 },
-                onLiveStreams = {
-                    navController.navigate(Routes.LIVE_STREAMS)
-                },
-                onScanResult = { route ->
-                    navController.navigate(route)
-                },
-                accounts = accounts,
-                onSwitchAccount = onSwitchAccount,
-                onAddAccount = onAddAccount,
-                onMoveAccount = { pubkeyHex, offset -> authViewModel.moveAccount(pubkeyHex, offset) },
-                // Mini-wallet widget state (wisp-ios #474). The balance is
-                // null whenever it's unknown so the stripe shows "…" rather
-                // than a bogus "0".
-                walletConfigured = walletViewModel.walletMode.collectAsState().value != com.wisp.app.repo.WalletMode.NONE,
-                walletBalanceMsats = (walletViewModel.walletState.collectAsState().value as? com.wisp.app.viewmodel.WalletState.Connected)?.balanceMsats,
-                onWalletRefresh = { walletViewModel.refreshState() },
-                onLogout = {
-                    if (!feedViewModel.accountSwitching.value) {
-                        val loggedOutPubkey = authViewModel.keyRepo.getPubkeyHex()
-                        val hasRemaining = authViewModel.logOut()
-                        groupListInitKey++
-                        activeTab = BottomTab.HOME
-                        savedHomeThreadRoute = null
-                        logoutInProgress = false
-                        feedViewModel.beginInstantLogout(
-                            loggedOutPubkey = loggedOutPubkey,
-                            clearConnectionAndCaches = {
-                                com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
-                                groupListViewModel.reset()
-                                walletViewModel.suspendForAccountSwitch()
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    com.wisp.app.relay.VideoCache.clear(context)
-                                    com.wisp.app.WispApp.clearImageAndMediaCaches(context)
-                                    walletViewModel.nwcRepo.clearConnection()
-                                    walletViewModel.walletModeRepo.setMode(com.wisp.app.repo.WalletMode.NONE)
-                                }
-                            },
-                            hasRemaining = hasRemaining
-                        ) {
-                            if (hasRemaining) {
-                                searchViewModel.reload()
-                                composeViewModel.reloadBlossomRepo()
-                                walletViewModel.refreshState()
-                            }
-                        }
-                        if (hasRemaining) {
-                            navController.navigate(Routes.LOADING) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        } else {
-                            com.wisp.app.repo.InterfacePreferences(context).reset()
-                            onInterfaceChanged()
-                            navController.navigate(Routes.SPLASH) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        }
-                    }
-                },
-                onMediaServers = {
-                    navController.navigate(Routes.BLOSSOM_SERVERS)
-                },
                 onWallet = {
                     navController.navigate(Routes.WALLET)
-                },
-                onLists = {
-                    navController.navigate(Routes.LISTS_HUB)
-                },
-                onSafety = {
-                    navController.navigate(Routes.SAFETY)
                 },
                 onSearch = {
                     navController.navigate(Routes.SEARCH) {
@@ -1105,18 +1219,6 @@ fun WispNavHost(
                         launchSingleTop = true
                         restoreState = true
                     }
-                },
-                onCustomEmojis = {
-                    navController.navigate(Routes.CUSTOM_EMOJIS)
-                },
-                onKeys = {
-                    navController.navigate(Routes.KEYS)
-                },
-                onPowSettings = {
-                    navController.navigate(Routes.POW_SETTINGS)
-                },
-                onInterfaceSettings = {
-                    navController.navigate(Routes.INTERFACE_SETTINGS)
                 },
                 onAddToList = { eventId -> addToListEventId = eventId },
                 onRelayDetail = { url ->
@@ -1337,6 +1439,13 @@ fun WispNavHost(
                 resolvedEmojis = profileResolvedEmojis,
                 unicodeEmojis = profileUnicodeEmojis,
                 onOpenEmojiLibrary = { showProfileEmojiLibrary = true },
+                onSearch = {
+                    navController.navigate(Routes.SEARCH) {
+                        popUpTo(Routes.FEED) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
                 onSearchAuthor = {
                     val authorProfile = userProfileViewModel.profile.value
                         ?: ProfileData(pubkey = pubkey, name = null, displayName = null, about = null, picture = null, nip05 = null, banner = null, lud16 = null, updatedAt = 0)
@@ -1516,9 +1625,18 @@ fun WispNavHost(
                 viewModel = dmListViewModel,
                 groupListViewModel = groupListViewModel,
                 eventRepo = feedViewModel.eventRepo,
+                pendingScrollToTop = pendingChatScrollToTop,
+                onScrollToTopConsumed = { pendingChatScrollToTop = false },
                 userPubkey = feedViewModel.getUserPubkey(),
                 signer = activeSigner,
-                onBack = null,
+                onOpenDrawer = { rootScope.launch { rootDrawerState.open() } },
+                onSearch = {
+                    navController.navigate(Routes.SEARCH) {
+                        popUpTo(Routes.FEED) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
                 onConversation = { convo ->
                     if (convo.isGroup) {
                         navController.navigate("dm/group/${convo.conversationKey.replace(",", "~")}")
@@ -2720,12 +2838,18 @@ fun WispNavHost(
 
         composable(Routes.LIVE_STREAMS) {
             val streams by feedViewModel.allLiveStreams.collectAsState()
+            val mobileDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(context).collectAsState()
             com.wisp.app.ui.screen.LiveStreamsScreen(
                 streams = streams,
                 eventRepo = feedViewModel.eventRepo,
-                mobileDataSaving = feedViewModel.interfacePrefs.isMobileDataSaving(),
-                onRefresh = { feedViewModel.refreshLiveStreams() },
-                onBack = { navController.popBackStack() },
+                mobileDataSaving = mobileDataSaving,
+                probeResults = liveProbeResults,
+                pendingScrollToTop = pendingLiveScrollToTop,
+                onScrollToTopConsumed = { pendingLiveScrollToTop = false },
+                onRefresh = {
+                    liveProbeResults = emptyMap()
+                    feedViewModel.refreshLiveStreams()
+                },
                 onStreamClick = { hostPubkey, dTag, relayHint ->
                     val route = buildString {
                         append("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
@@ -2891,7 +3015,6 @@ fun WispNavHost(
                 eventRepo = feedViewModel.eventRepo,
                 signer = activeSigner,
                 myPubkey = feedViewModel.getUserPubkey(),
-                onBack = { navController.popBackStack() },
                 onProfileClick = { pubkey -> navController.navigate("profile/$pubkey") },
                 onFullScreenVideo = { url, positionMs ->
                     FullScreenVideoState.enter(
@@ -2977,12 +3100,29 @@ fun WispNavHost(
             val app = context.applicationContext as android.app.Application
             val interfacePrefs = remember { com.wisp.app.repo.InterfacePreferences(context) }
             val connectedRelayCount by feedViewModel.relayPool.connectedCount.collectAsState()
+            val allLiveStreams by feedViewModel.allLiveStreams.collectAsState()
             InterfaceScreen(
                 application = app,
                 interfacePrefs = interfacePrefs,
                 translationRepo = feedViewModel.translationRepo,
+                notificationsViewModel = notificationsViewModel,
+                notifSoundEnabled = notifSoundEnabled,
+                onToggleNotifSound = {
+                    notifSoundEnabled = !notifSoundEnabled
+                    notifPrefs.edit().putBoolean("notif_sound_enabled", notifSoundEnabled).apply()
+                },
+                nip46Signer = activeSigner as? com.wisp.app.nostr.Nip46Signer,
+                liveStreams = allLiveStreams,
+                onRefreshLiveStreams = { feedViewModel.refreshLiveStreams() },
+                onLiveProbeResultsUpdated = { liveProbeResults = it },
                 connectedRelayCount = connectedRelayCount,
                 onRelays = { navController.navigate(Routes.RELAYS) },
+                onMediaServers = { navController.navigate(Routes.BLOSSOM_SERVERS) },
+                onWallet = { navController.navigate(Routes.WALLET) },
+                onPowSettings = { navController.navigate(Routes.POW_SETTINGS) },
+                onSafety = { navController.navigate(Routes.SAFETY) },
+                onKeys = { navController.navigate(Routes.KEYS) },
+                onCustomEmojis = { navController.navigate(Routes.CUSTOM_EMOJIS) },
                 onBack = { navController.popBackStack() },
                 onChanged = onInterfaceChanged
             )
@@ -3459,12 +3599,14 @@ fun WispNavHost(
                 pendingScrollToTop = pendingNotifScrollToTop,
                 onScrollToTopConsumed = { pendingNotifScrollToTop = false },
                 userPubkey = feedViewModel.getUserPubkey(),
-                notifSoundEnabled = notifSoundEnabled,
-                onToggleNotifSound = {
-                    notifSoundEnabled = !notifSoundEnabled
-                    notifPrefs.edit().putBoolean("notif_sound_enabled", notifSoundEnabled).apply()
+                onOpenDrawer = { rootScope.launch { rootDrawerState.open() } },
+                onSearch = {
+                    navController.navigate(Routes.SEARCH) {
+                        popUpTo(Routes.FEED) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
                 },
-                onBack = { navController.popBackStack() },
                 onNoteClick = { eventId ->
                     navController.navigate("thread/$eventId")
                 },
@@ -3851,4 +3993,5 @@ fun WispNavHost(
     } // Box
 
     } // Scaffold
+    } // ModalNavigationDrawer
 }

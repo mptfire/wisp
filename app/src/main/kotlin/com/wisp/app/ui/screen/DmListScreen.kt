@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Notifications
@@ -37,15 +40,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import com.wisp.app.ui.component.NonPillDropdownTrigger
+import com.wisp.app.ui.component.SearchActionButton
+import com.wisp.app.ui.component.TopBarLogoButton
+import com.wisp.app.ui.component.WispDropdownOption
+import com.wisp.app.ui.component.WispTextDropdownMenu
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -80,17 +85,34 @@ fun DmListScreen(
     viewModel: DmListViewModel,
     groupListViewModel: GroupListViewModel,
     eventRepo: EventRepository,
+    pendingScrollToTop: Boolean = false,
+    onScrollToTopConsumed: () -> Unit = {},
     userPubkey: String? = null,
     signer: NostrSigner? = null,
-    onBack: (() -> Unit)? = null,
+    onOpenDrawer: () -> Unit = {},
+    onSearch: () -> Unit = {},
     onConversation: (DmConversation) -> Unit,
     onNewGroupDm: () -> Unit = {},
     onGroupRoom: (relayUrl: String, groupId: String) -> Unit = { _, _ -> }
 ) {
     val conversations by viewModel.conversationList.collectAsState()
     val groups by groupListViewModel.groups.collectAsState()
+    val dmListState = rememberLazyListState()
+    val groupListState = rememberLazyListState()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showChatModeDropdown by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingScrollToTop) {
+        if (pendingScrollToTop) {
+            onScrollToTopConsumed()
+            if (selectedTab == 0) {
+                dmListState.animateScrollToItem(0)
+            } else {
+                groupListState.animateScrollToItem(0)
+            }
+        }
+    }
     var showJoinDialog by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showDiscoverSheet by remember { mutableStateOf(false) }
@@ -111,19 +133,48 @@ fun DmListScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.title_chat)) },
-                navigationIcon = {
-                    if (onBack != null) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.cd_back))
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .height(64.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TopBarLogoButton(onClick = onOpenDrawer)
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box {
+                            NonPillDropdownTrigger(
+                                label = if (selectedTab == 0) {
+                                    stringResource(R.string.tab_direct_messages)
+                                } else {
+                                    stringResource(R.string.tab_chat_rooms)
+                                },
+                                onClick = { showChatModeDropdown = true }
+                            )
+                            WispTextDropdownMenu(
+                                expanded = showChatModeDropdown,
+                                options = listOf(
+                                    WispDropdownOption(0, stringResource(R.string.tab_direct_messages)),
+                                    WispDropdownOption(1, stringResource(R.string.tab_chat_rooms))
+                                ),
+                                selectedValue = selectedTab,
+                                onDismiss = { showChatModeDropdown = false },
+                                onSelect = { selectedTab = it }
+                            )
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
+                    SearchActionButton(onClick = onSearch)
+                }
+            }
         },
         floatingActionButton = {
             Box {
@@ -167,27 +218,15 @@ fun DmListScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = { Text(stringResource(R.string.tab_direct_messages)) }
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = { Text(stringResource(R.string.tab_chat_rooms)) }
-                )
-            }
-
             val unreadGroups by groupListViewModel.unreadGroups.collectAsState()
             val notifiedGroups by groupListViewModel.notifiedGroups.collectAsState()
 
             when (selectedTab) {
-                0 -> DmListContent(conversations, eventRepo, onConversation)
+                0 -> DmListContent(conversations, eventRepo, dmListState, onConversation)
                 1 -> GroupListContent(
                     groups = groups,
                     eventRepo = eventRepo,
+                    listState = groupListState,
                     onGroupRoom = onGroupRoom,
                     unreadGroups = unreadGroups,
                     notifiedGroups = notifiedGroups,
@@ -302,6 +341,7 @@ fun DmListScreen(
 private fun DmListContent(
     conversations: List<DmConversation>,
     eventRepo: EventRepository,
+    listState: LazyListState,
     onConversation: (DmConversation) -> Unit
 ) {
     if (conversations.isEmpty()) {
@@ -324,7 +364,7 @@ private fun DmListContent(
             )
         }
     } else {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             items(items = conversations, key = { it.conversationKey }, contentType = { "conversation" }) { convo ->
                 ConversationRow(
                     convo = convo,
@@ -341,6 +381,7 @@ private fun DmListContent(
 private fun GroupListContent(
     groups: List<GroupRoom>,
     eventRepo: EventRepository,
+    listState: LazyListState,
     onGroupRoom: (relayUrl: String, groupId: String) -> Unit,
     unreadGroups: Set<String> = emptySet(),
     notifiedGroups: Set<String> = emptySet(),
@@ -366,7 +407,7 @@ private fun GroupListContent(
             )
         }
     } else {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             items(items = groups, key = { "${it.relayUrl}|${it.groupId}" }) { room ->
                 val key = "${room.relayUrl}|${room.groupId}"
                 GroupRoomRow(

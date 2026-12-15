@@ -15,6 +15,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -54,6 +55,15 @@ class Nip46Signer(
     val session: Nip46.BunkerSession
 ) : NostrSigner {
 
+    data class BunkerStatus(
+        val connectedRelays: Int = 0,
+        val totalRelays: Int = 0,
+        val relayUrls: List<String> = emptyList(),
+        val lastPingOk: Boolean? = null,
+        val lastPingLatencyMs: Long? = null,
+        val lastCheckedAtMs: Long? = null
+    )
+
     override val pubkeyHex: String = session.userPubkeyHex.lowercase()
 
     private val clientPrivkey: ByteArray = session.clientPrivkeyBytes()
@@ -62,6 +72,14 @@ class Nip46Signer(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val relays = mutableListOf<Relay>()
+    private val _statusFlow = MutableStateFlow(
+        BunkerStatus(
+            connectedRelays = 0,
+            totalRelays = session.relays.size,
+            relayUrls = session.relays.toList()
+        )
+    )
+    val statusFlow: StateFlow<BunkerStatus> = _statusFlow.asStateFlow()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Nip46.RpcResponse>>()
     private val inFlightPayloads = ConcurrentHashMap<String, String>()
     private val authTriggeredIds = ConcurrentHashMap.newKeySet<String>()
@@ -90,6 +108,18 @@ class Nip46Signer(
             attachRelay(relay)
             relay.connect()
         }
+        refreshConnectionStatus()
+    }
+
+    private fun refreshConnectionStatus() {
+        val snapshot = synchronized(this) { relays.toList() }
+        val connected = snapshot.count { it.isConnected }
+        val total = if (snapshot.isNotEmpty()) snapshot.size else session.relays.size
+        _statusFlow.value = _statusFlow.value.copy(
+            connectedRelays = connected,
+            totalRelays = total,
+            relayUrls = session.relays.toList()
+        )
     }
 
     private fun safeLogD(msg: String) {
@@ -129,6 +159,7 @@ class Nip46Signer(
             } else {
                 relay.clearPendingMessages()
             }
+            refreshConnectionStatus()
         }
         scope.launch {
             relay.authChallenges.collect {
@@ -403,9 +434,39 @@ class Nip46Signer(
             val res = sendRpc("ping", emptyList(), timeoutMs = timeoutMs)
             res.equals("pong", ignoreCase = true) || res.isNotBlank()
         } catch (e: Exception) {
-            Log.w(TAG, "Bunker ping failed: ${e.message}")
+            safeLogW("Bunker ping failed: ${e.message}")
             false
         }
+    }
+
+    /**
+     * Reconnects any disconnected bunker relay, probes RPC liveness with `ping`,
+     * and publishes the updated latency and connection state onto [statusFlow].
+     */
+    suspend fun pingAndReconnect(timeoutMs: Long = 10_000L): Pair<Boolean, Long> {
+        ensureConnected()
+        val snapshot = synchronized(this) { relays.toList() }
+        for (relay in snapshot) {
+            if (!relay.isConnected) {
+                relay.resetBackoff()
+                relay.disconnect()
+                relay.connect()
+            }
+        }
+        refreshConnectionStatus()
+        val startMs = System.currentTimeMillis()
+        val ok = ping(timeoutMs = timeoutMs)
+        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val connected = synchronized(this) { relays.count { it.isConnected } }
+        val total = synchronized(this) { if (relays.isNotEmpty()) relays.size else session.relays.size }
+        _statusFlow.value = _statusFlow.value.copy(
+            connectedRelays = connected,
+            totalRelays = total,
+            lastPingOk = ok,
+            lastPingLatencyMs = elapsedMs,
+            lastCheckedAtMs = System.currentTimeMillis()
+        )
+        return ok to elapsedMs
     }
 
     fun isConnected(): Boolean = relays.any { it.isConnected }
@@ -423,6 +484,7 @@ class Nip46Signer(
             it.forceDisconnect()
         }
         relays.clear()
+        _statusFlow.value = _statusFlow.value.copy(connectedRelays = 0)
         clientPrivkey.fill(0)
         scope.cancel()
     }

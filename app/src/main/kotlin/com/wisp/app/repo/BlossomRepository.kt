@@ -268,9 +268,10 @@ class BlossomRepository(
 
     /**
      * Returns the served HTTPS URL after verifying the server's descriptor.
-     * BUD-05 `/media` uses `t=media` auth; if unsupported (404/405/501), falls
-     * back to BUD-02 `/upload` with its own `t=upload` auth and verifies that
-     * the descriptor's `sha256` matches [expectedSha256Hex] (fail-closed).
+     * BUD-05 `/media` uses `t=media` auth; if unsupported or rejected
+     * (400/401/404/405/501), falls back to BUD-02 `/upload` with its own
+     * `t=upload` auth and verifies that the descriptor's `sha256` matches
+     * [expectedSha256Hex] (fail-closed).
      */
     private suspend fun uploadToServer(
         server: String,
@@ -282,6 +283,7 @@ class BlossomRepository(
     ): String {
         val normalizedServer = validateHttpsServer(server)
         val serverKey = normalizedServer.lowercase()
+        var mediaRejectedWithFallback = false
         if (!mediaEndpointUnsupported.contains(serverKey)) {
             val mediaUrl = "$normalizedServer/media"
             val mediaResult = uploadToEndpoint(
@@ -290,20 +292,24 @@ class BlossomRepository(
                 authHeader = getMediaAuthHeader(normalizedServer),
                 mimeType = mimeType,
                 expectedSha256Hex = null,
-                unsupportedStatusCodes = setOf(404, 405, 501)
+                unsupportedStatusCodes = setOf(400, 401, 404, 405, 501)
             )
             if (mediaResult != null) return mediaResult
-            mediaEndpointUnsupported.add(serverKey)
+            mediaRejectedWithFallback = true
         }
 
         val uploadUrl = "$normalizedServer/upload"
-        return uploadToEndpoint(
+        val uploadedUrl = uploadToEndpoint(
             url = uploadUrl,
             body = body,
             authHeader = getUploadAuthHeader(normalizedServer),
             mimeType = mimeType,
             expectedSha256Hex = expectedSha256Hex
         ) ?: throw Exception("Upload failed: unsupported /upload endpoint")
+        if (mediaRejectedWithFallback) {
+            mediaEndpointUnsupported.add(serverKey)
+        }
+        return uploadedUrl
     }
 
     private fun uploadToEndpoint(

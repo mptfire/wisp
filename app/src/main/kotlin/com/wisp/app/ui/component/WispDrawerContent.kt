@@ -27,28 +27,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.EmojiEmotions
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.ui.res.painterResource
 import com.wisp.app.R
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
@@ -102,20 +94,11 @@ fun WispDrawerContent(
     onMoveAccount: (pubkeyHex: String, offset: Int) -> Unit = { _, _ -> },
     onProfile: () -> Unit,
     onHome: () -> Unit = {},
-    onFeed: () -> Unit,
     onLiveStreams: () -> Unit = {},
     liveStreamCount: Int = 0,
-    onSearch: () -> Unit,
     onMessages: () -> Unit,
     onWallet: () -> Unit,
     onLists: () -> Unit = {},
-    onMediaServers: () -> Unit,
-    onKeys: () -> Unit = {},
-    onSafety: () -> Unit = {},
-    onPowSettings: () -> Unit = {},
-    onCustomEmojis: () -> Unit = {},
-    onRelaySettings: () -> Unit,
-    connectedRelayCount: Int = 0,
     onInterfaceSettings: () -> Unit = {},
     onLogout: () -> Unit,
     torState: TorManager.State = TorManager.State.Off,
@@ -364,15 +347,8 @@ fun WispDrawerContent(
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
         NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.DynamicFeed, contentDescription = null) },
-            label = { Text(stringResource(R.string.drawer_feeds)) },
-            selected = false,
-            onClick = onFeed,
-            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
-        )
-        NavigationDrawerItem(
             icon = { Icon(Icons.Outlined.LiveTv, contentDescription = null) },
-            label = { Text("Live Streams") },
+            label = { Text(stringResource(R.string.nav_live_streams)) },
             badge = {
                 if (liveStreamCount > 0) {
                     androidx.compose.material3.Surface(
@@ -390,13 +366,6 @@ fun WispDrawerContent(
             },
             selected = false,
             onClick = onLiveStreams,
-            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
-        )
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            label = { Text(stringResource(R.string.title_search)) },
-            selected = false,
-            onClick = onSearch,
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
         if (canSign) {
@@ -485,89 +454,19 @@ fun WispDrawerContent(
             }
             Spacer(modifier = Modifier.height(4.dp))
         }
-        var settingsExpanded by remember { mutableStateOf(false) }
-        LaunchedEffect(settingsExpanded) {
-            if (settingsExpanded) {
-                delay(300) // wait for AnimatedVisibility expansion
-                scrollState.animateScrollTo(scrollState.maxValue)
-            }
-        }
         NavigationDrawerItem(
             icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
             label = { Text(stringResource(R.string.drawer_settings)) },
             badge = {
                 Icon(
-                    if (settingsExpanded) Icons.Outlined.KeyboardArrowDown
-                    else Icons.Outlined.KeyboardArrowRight,
+                    Icons.Outlined.KeyboardArrowRight,
                     contentDescription = null
                 )
             },
             selected = false,
-            onClick = { settingsExpanded = !settingsExpanded },
+            onClick = onInterfaceSettings,
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
-        AnimatedVisibility(visible = settingsExpanded) {
-            Column {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Palette, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_interface)) },
-                    selected = false,
-                    onClick = onInterfaceSettings,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_relays)) },
-                    badge = {
-                        if (connectedRelayCount > 0) {
-                            Text(
-                                text = connectedRelayCount.toString(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = com.wisp.app.ui.theme.WispThemeColors.repostColor
-                            )
-                        }
-                    },
-                    selected = false,
-                    onClick = onRelaySettings,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Cloud, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_media_servers)) },
-                    selected = false,
-                    onClick = onMediaServers,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Key, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_keys)) },
-                    selected = false,
-                    onClick = onKeys,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Block, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_safety)) },
-                    selected = false,
-                    onClick = onSafety,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.Shield, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_proof_of_work)) },
-                    selected = false,
-                    onClick = onPowSettings,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Outlined.EmojiEmotions, contentDescription = null) },
-                    label = { Text(stringResource(R.string.drawer_custom_emojis)) },
-                    selected = false,
-                    onClick = onCustomEmojis,
-                    modifier = Modifier.height(48.dp).padding(start = 36.dp, end = 12.dp)
-                )
-            }
-        }
 
         Spacer(modifier = Modifier.height(16.dp))
 

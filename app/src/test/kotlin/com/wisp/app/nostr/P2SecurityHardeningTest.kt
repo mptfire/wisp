@@ -214,8 +214,8 @@ class P2SecurityHardeningTest {
                 runCatching { repo.uploadMedia("abc".toByteArray(), "image/jpeg", "jpg", LocalSigner(keys.privkey, keys.pubkey)) }
                 assertEquals(
                     listOf(
-                        "https://s1.example/media" to "https://s1.example",
-                        "https://s2.example/media" to "https://s2.example"
+                        "https://s1.example/media" to "s1.example",
+                        "https://s2.example/media" to "s2.example"
                     ),
                     seenAuthServers
                 )

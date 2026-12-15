@@ -39,11 +39,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.outlined.FormatListBulleted
+import com.wisp.app.ui.component.SearchActionButton
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Surface
 
@@ -201,6 +202,7 @@ fun UserProfileScreen(
     resolvedEmojis: Map<String, String> = emptyMap(),
     unicodeEmojis: List<String> = emptyList(),
     onOpenEmojiLibrary: (() -> Unit)? = null,
+    onSearch: (() -> Unit)? = null,
     onSearchAuthor: (() -> Unit)? = null,
     onPayInvoice: (suspend (String) -> Boolean)? = null,
     onGroupRoom: ((String, String) -> Unit)? = null,
@@ -499,61 +501,8 @@ fun UserProfileScreen(
                     }
                 },
                 actions = {
-                    val context = LocalContext.current
-                    var menuExpanded by remember { mutableStateOf(false) }
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Default.MoreVert, stringResource(R.string.cd_more_options))
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.profile_copy_json)) },
-                            onClick = {
-                                menuExpanded = false
-                                profile?.let { p ->
-                                    val json = buildJsonObject {
-                                        p.name?.let { put("name", it) }
-                                        p.displayName?.let { put("display_name", it) }
-                                        p.about?.let { put("about", it) }
-                                        p.picture?.let { put("picture", it) }
-                                        p.banner?.let { put("banner", it) }
-                                        p.nip05?.let { put("nip05", it) }
-                                        p.lud16?.let { put("lud16", it) }
-                                    }.toString()
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Profile JSON", json))
-                                    Toast.makeText(context, context.getString(R.string.profile_json_copied), Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        )
-                        if (!isOwnProfile) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.profile_add_to_list)) },
-                                onClick = {
-                                    menuExpanded = false
-                                    showAddToListDialog = true
-                                }
-                            )
-                            if (isBlocked) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.profile_unblock)) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onUnblockUser?.invoke()
-                                    }
-                                )
-                            } else {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.profile_block), color = MaterialTheme.colorScheme.error) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onBlockUser?.invoke()
-                                    }
-                                )
-                            }
-                        }
+                    if (onSearch != null) {
+                        SearchActionButton(onClick = onSearch)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -737,6 +686,7 @@ fun UserProfileScreen(
                     isBlocked = isBlocked,
                     onMuteUser = onMuteUser,
                     onUnmuteUser = onUnblockUser,
+                    onAddToListClick = if (!isOwnProfile && onAddToList != null) { { showAddToListDialog = true } } else null,
                     sortContent = sortButtonContent
                 )
                 if (activeLiveActivity != null) {
@@ -1712,6 +1662,7 @@ private fun ProfileHeader(
     isBlocked: Boolean = false,
     onMuteUser: (() -> Unit)? = null,
     onUnmuteUser: (() -> Unit)? = null,
+    onAddToListClick: (() -> Unit)? = null,
     sortContent: (@Composable RowScope.() -> Unit)? = null
 ) {
     var fullScreenImageUrl by remember { mutableStateOf<String?>(null) }
@@ -1832,7 +1783,23 @@ private fun ProfileHeader(
                             )
                         }
                     }
-                    // Mute circle button
+                    // Add to list button
+                    if (onAddToListClick != null) {
+                        Surface(
+                            onClick = onAddToListClick,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FormatListBulleted,
+                                contentDescription = stringResource(R.string.profile_add_to_list),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(9.dp)
+                            )
+                        }
+                    }
+                    // Mute / Block circle button
                     if (onMuteUser != null || onUnmuteUser != null) {
                         Surface(
                             onClick = { if (isBlocked) onUnmuteUser?.invoke() else onMuteUser?.invoke() },

@@ -133,8 +133,11 @@ object Blossom {
             raw.toHttpUrlOrNull()?.let { u ->
                 val defaultPort = (u.isHttps && u.port == 443) || (!u.isHttps && u.port == 80)
                 val portSuffix = if (defaultPort) "" else ":${u.port}"
-                "${u.scheme}://${u.host}$portSuffix"
-            } ?: raw.trimEnd('/')
+                "${u.host.lowercase()}$portSuffix"
+            } ?: raw.replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                .substringBefore('/')
+                .trimEnd('/')
+                .lowercase()
         }
         return buildList {
             add(listOf("t", action.tagValue))

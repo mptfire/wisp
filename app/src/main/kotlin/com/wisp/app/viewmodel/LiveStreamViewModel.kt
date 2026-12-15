@@ -17,8 +17,10 @@ import com.wisp.app.relay.RelayPool
 import com.wisp.app.relay.SubscriptionManager
 import com.wisp.app.db.EventPersistence
 import com.wisp.app.repo.ContactRepository
+import com.wisp.app.repo.HlsLivenessProbe
 import com.wisp.app.repo.KeyRepository
 import com.wisp.app.repo.LiveChatMessage
+import com.wisp.app.repo.LiveProbeResult
 import com.wisp.app.repo.LiveStreamRepository
 import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.repo.MentionSearchRepository
@@ -73,6 +75,58 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _replyTarget = MutableStateFlow<LiveChatMessage?>(null)
     val replyTarget: StateFlow<LiveChatMessage?> = _replyTarget
+
+    private val hlsProbe = HlsLivenessProbe()
+    private val _verifying = MutableStateFlow(false)
+    val verifying: StateFlow<Boolean> = _verifying
+    private val _probeResult = MutableStateFlow<LiveProbeResult?>(null)
+    val probeResult: StateFlow<LiveProbeResult?> = _probeResult
+
+    fun refreshAndVerifyStream() {
+        if (_verifying.value) return
+        val pool = relayPool ?: return
+        val repo = liveStreamRepo ?: return
+        _verifying.value = true
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val metaRelays = (
+                    initialNaddrHints +
+                        (_activity.value?.relayHints ?: emptyList()) +
+                        Nip53.LIVE_DISCOVERY_RELAYS +
+                        pool.getReadRelayUrls().take(4)
+                    ).distinct()
+                var newestActivity = 0L
+                val actFilter = Filter(
+                    kinds = listOf(Nip53.KIND_LIVE_ACTIVITY),
+                    authors = listOf(hostPubkey),
+                    dTags = listOf(dTag),
+                    limit = 1
+                )
+                pool.queryRelays(
+                    urls = metaRelays,
+                    subId = "live-refresh-${hostPubkey.take(8)}",
+                    filters = listOf(actFilter),
+                    timeoutMs = if (HttpClientFactory.isTorActive()) 6_000L else 2_500L
+                ) { re ->
+                    if (re.event.kind == Nip53.KIND_LIVE_ACTIVITY && re.event.created_at > newestActivity) {
+                        newestActivity = re.event.created_at
+                        repo.addActivity(re.event)
+                        Nip53.parseLiveActivity(re.event)?.let { _activity.value = it }
+                    }
+                }
+                if (chatRelays.isNotEmpty()) {
+                    sendStreamSubscriptions(pool, chatRelays, _activity.value?.eventId)
+                }
+                val streamUrl = _activity.value?.streamingUrl
+                if (!streamUrl.isNullOrBlank()) {
+                    hlsProbe.clearCache()
+                    _probeResult.value = hlsProbe.probe(streamUrl)
+                }
+            } finally {
+                _verifying.value = false
+            }
+        }
+    }
 
     private var mentionSearchRepo: MentionSearchRepository? = null
     private val _mentionCandidates = MutableStateFlow<List<MentionCandidate>>(emptyList())

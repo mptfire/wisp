@@ -4,7 +4,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,8 +19,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,10 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -45,18 +48,32 @@ import androidx.compose.material.icons.outlined.AddReaction
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Repeat
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.UnfoldLess
-import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import com.wisp.app.ui.component.EmojiReactionPopup
 import com.wisp.app.ui.component.EmojiShortcodePopup
 import com.wisp.app.ui.component.BlockHeightClock
+import com.wisp.app.ui.component.NonPillDropdownTrigger
+import com.wisp.app.ui.component.SearchActionButton
+import com.wisp.app.ui.component.TopBarLogoButton
+import com.wisp.app.ui.component.WispDropdownOption
+import com.wisp.app.ui.component.WispTextDropdownMenu
 import com.wisp.app.ui.component.detectEmojiAutocomplete
 import com.wisp.app.ui.component.insertEmojiShortcode
 import com.wisp.app.ui.component.LightningAnimation
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.HorizontalDivider
@@ -67,8 +84,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -133,12 +148,15 @@ import com.wisp.app.nostr.Nip19
 import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.ui.component.ProfilePicture
 import com.wisp.app.ui.theme.WispThemeColors
+import com.wisp.app.viewmodel.NotificationAudienceFilter
+import com.wisp.app.viewmodel.NotificationChartPoint
 import com.wisp.app.viewmodel.NotificationFilter
+import com.wisp.app.viewmodel.NotificationTimeframe
 import com.wisp.app.viewmodel.NotificationsViewModel
-import com.wisp.app.ui.theme.wispSwitchColors
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import com.wisp.app.R
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -152,9 +170,8 @@ fun NotificationsScreen(
     pendingScrollToTop: Boolean = false,
     onScrollToTopConsumed: () -> Unit = {},
     userPubkey: String? = null,
-    notifSoundEnabled: Boolean = true,
-    onToggleNotifSound: () -> Unit = {},
-    onBack: () -> Unit = {},
+    onOpenDrawer: () -> Unit = {},
+    onSearch: () -> Unit = {},
     onNoteClick: (String) -> Unit,
     onProfileClick: (String) -> Unit,
     onRefresh: () -> Unit = {},
@@ -202,14 +219,28 @@ fun NotificationsScreen(
     val notifications by viewModel.filteredFlatNotifications.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val enabledTypes by viewModel.enabledTypes.collectAsState()
-    val chatRoomsEnabled by viewModel.chatRoomsEnabled.collectAsState()
-    val summary by viewModel.summary24h.collectAsState()
+    val summary by viewModel.summary.collectAsState()
+    val timeframe by viewModel.timeframe.collectAsState()
+    val audienceFilter by viewModel.audienceFilter.collectAsState()
+    val selectedList by viewModel.selectedList.collectAsState()
+    val ownLists by viewModel.ownLists.collectAsState()
     val eventRepo = viewModel.eventRepository
     val listState = rememberLazyListState()
-    var showFilterSheet by remember { mutableStateOf(false) }
+    var showAudienceDropdown by remember { mutableStateOf(false) }
+    var showListPickerDialog by remember { mutableStateOf(false) }
+    var selectedChartFilter by rememberSaveable { mutableStateOf<NotificationFilter?>(null) }
     val blockHeight by com.wisp.app.repo.BlockClockRepository.blockHeightFlow.collectAsState()
+    var showBlockClock by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         com.wisp.app.repo.BlockClockRepository.refreshIfStale()
+        delay(10_000L)
+        showBlockClock = false
+    }
+    LaunchedEffect(enabledTypes) {
+        val active = selectedChartFilter
+        if (active != null && active !in enabledTypes) {
+            selectedChartFilter = null
+        }
     }
 
     // Row expansion lives on the view model, which resolves each row against
@@ -319,65 +350,110 @@ fun NotificationsScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            stringResource(R.string.nav_notifications),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = " · 24h",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            maxLines = 1,
-                            softWrap = false
-                        )
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .height(64.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TopBarLogoButton(onClick = onOpenDrawer)
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val activeAudienceLabel = when (audienceFilter) {
+                            NotificationAudienceFilter.HOME -> stringResource(R.string.nav_home)
+                            NotificationAudienceFilter.FOLLOWS -> stringResource(R.string.tab_follows)
+                            NotificationAudienceFilter.EXTENDED -> stringResource(R.string.tab_extended)
+                            NotificationAudienceFilter.LIST -> selectedList?.name ?: stringResource(R.string.tab_list)
+                        }
+                        val audienceOptions = buildList {
+                            add(WispDropdownOption(NotificationAudienceFilter.HOME, stringResource(R.string.nav_home)))
+                            add(WispDropdownOption(NotificationAudienceFilter.FOLLOWS, stringResource(R.string.tab_follows)))
+                            add(WispDropdownOption(NotificationAudienceFilter.EXTENDED, stringResource(R.string.tab_extended)))
+                            if (ownLists.isNotEmpty()) {
+                                add(WispDropdownOption(NotificationAudienceFilter.LIST, stringResource(R.string.tab_list)))
+                            }
+                        }
+                        Box {
+                            NonPillDropdownTrigger(
+                                label = activeAudienceLabel,
+                                onClick = { showAudienceDropdown = true }
+                            )
+                            WispTextDropdownMenu(
+                                expanded = showAudienceDropdown,
+                                options = audienceOptions,
+                                selectedValue = audienceFilter,
+                                onDismiss = { showAudienceDropdown = false },
+                                onSelect = { selected ->
+                                    if (selected == NotificationAudienceFilter.LIST) {
+                                        showListPickerDialog = true
+                                    } else {
+                                        viewModel.setAudienceFilter(selected)
+                                    }
+                                }
+                            )
+                        }
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
-                    }
-                },
-                actions = {
-                    val isExpandedFeed = feedStyle == InterfacePreferences.NotificationFeedStyle.EXPANDED
-                    IconButton(onClick = {
-                        viewModel.setFeedStyle(
-                            if (isExpandedFeed) InterfacePreferences.NotificationFeedStyle.COMPACT
-                            else InterfacePreferences.NotificationFeedStyle.EXPANDED
-                        )
-                    }) {
-                        Icon(
-                            if (isExpandedFeed) Icons.Outlined.UnfoldLess else Icons.Outlined.UnfoldMore,
-                            contentDescription = if (isExpandedFeed) stringResource(R.string.cd_notif_style_compact)
-                                                 else stringResource(R.string.cd_notif_style_expanded)
-                        )
-                    }
-                    val allEnabled = enabledTypes.size == NotificationFilter.entries.size && chatRoomsEnabled
-                    IconButton(onClick = { showFilterSheet = true }) {
-                        Icon(
-                            Icons.Outlined.Tune,
-                            contentDescription = stringResource(R.string.cd_filter_notifications),
-                            tint = if (allEnabled) MaterialTheme.colorScheme.onSurface
-                                   else MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(onClick = onToggleNotifSound) {
-                        Icon(
-                            if (notifSoundEnabled) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
-                            contentDescription = if (notifSoundEnabled) stringResource(R.string.cd_mute_notifications)
-                                                 else stringResource(R.string.cd_unmute_notifications)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
+                    SearchActionButton(onClick = onSearch)
+                }
+            }
         }
     ) { padding ->
+        if (showListPickerDialog) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showListPickerDialog = false },
+                title = { Text(stringResource(R.string.tab_list)) },
+                text = {
+                    Column {
+                        ownLists.forEach { followSet ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.setSelectedList(followSet)
+                                        showListPickerDialog = false
+                                    }
+                                    .padding(vertical = 12.dp, horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = followSet.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showListPickerDialog = false }) {
+                        Text(stringResource(R.string.btn_cancel))
+                    }
+                }
+            )
+        }
+        val rawFlat by viewModel.flatNotifications.collectAsState()
+        val chartPoints = remember(selectedChartFilter, timeframe, audienceFilter, selectedList, rawFlat, notifications.size) {
+            selectedChartFilter?.let { viewModel.computeChartData(it, timeframe) } ?: emptyList()
+        }
+        val onSummaryFilterSelect: (NotificationFilter) -> Unit = { filter ->
+            if (enabledTypes == setOf(filter) && selectedChartFilter == filter) {
+                selectedChartFilter = null
+                viewModel.enableAll()
+            } else {
+                selectedChartFilter = filter
+                viewModel.isolateType(filter)
+            }
+        }
+
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = { viewModel.refresh(onRefresh) },
@@ -390,7 +466,36 @@ fun NotificationsScreen(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (blockHeight != null) {
+                DailySummaryBar(
+                    summary = summary,
+                    timeframe = timeframe,
+                    onTimeframeSelect = { viewModel.setTimeframe(it) },
+                    enabledTypes = enabledTypes,
+                    selectedChartFilter = selectedChartFilter,
+                    onFilterSelect = onSummaryFilterSelect
+                )
+                AnimatedVisibility(
+                    visible = selectedChartFilter != null,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    selectedChartFilter?.let { activeFilter ->
+                        NotificationActivityChartCard(
+                            filter = activeFilter,
+                            timeframe = timeframe,
+                            points = chartPoints,
+                            onDismiss = {
+                                selectedChartFilter = null
+                                viewModel.enableAll()
+                            }
+                        )
+                    }
+                }
+                AnimatedVisibility(
+                    visible = showBlockClock && blockHeight != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -414,21 +519,41 @@ fun NotificationsScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize()
             ) {
-                item(key = "summary_24h", contentType = "summary") {
+                item(key = "summary_bar", contentType = "summary") {
                     DailySummaryBar(
                         summary = summary,
+                        timeframe = timeframe,
+                        onTimeframeSelect = { viewModel.setTimeframe(it) },
                         enabledTypes = enabledTypes,
-                        onFilterSelect = { filter ->
-                            if (enabledTypes == setOf(filter)) {
-                                viewModel.enableAll()
-                            } else {
-                                viewModel.isolateType(filter)
-                            }
-                        }
+                        selectedChartFilter = selectedChartFilter,
+                        onFilterSelect = onSummaryFilterSelect
                     )
                 }
+                item(key = "summary_chart", contentType = "summary_chart") {
+                    AnimatedVisibility(
+                        visible = selectedChartFilter != null,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        selectedChartFilter?.let { activeFilter ->
+                            NotificationActivityChartCard(
+                                filter = activeFilter,
+                                timeframe = timeframe,
+                                points = chartPoints,
+                                onDismiss = {
+                                    selectedChartFilter = null
+                                    viewModel.enableAll()
+                                }
+                            )
+                        }
+                    }
+                }
                 item(key = "block_clock_header", contentType = "block_clock") {
-                    if (blockHeight != null) {
+                    AnimatedVisibility(
+                        visible = showBlockClock && blockHeight != null,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -442,7 +567,7 @@ fun NotificationsScreen(
                 }
                 itemsIndexed(items = notifications, key = { _, it -> it.id }, contentType = { _, _ -> "notification" }) { index, item ->
                     val isExpanded = viewModel.isRowExpanded(item, feedStyle, collapsedIds, expandedId)
-                    val itemIndex = index + 2 // +1 for summary header, +1 for block clock header
+                    val itemIndex = index + 3 // +1 summary, +1 chart, +1 block clock header
                     val coroutineScope = rememberCoroutineScope()
                     ZenNotificationRow(
                         item = item,
@@ -509,21 +634,9 @@ fun NotificationsScreen(
         }
         } // PullToRefreshBox
     }
-
-    if (showFilterSheet) {
-        NotificationFilterSheet(
-            enabledTypes = enabledTypes,
-            chatRoomsEnabled = chatRoomsEnabled,
-            onToggleType = { viewModel.toggleType(it) },
-            onToggleChatRooms = { viewModel.toggleChatRooms() },
-            onEnableAll = { viewModel.enableAll() },
-            onDisableAll = { viewModel.disableAll() },
-            onDismiss = { showFilterSheet = false }
-        )
-    }
 }
 
-// ── Filter Bottom Sheet ─────────────────────────────────────────────────
+// ── Filter Icons ────────────────────────────────────────────────────────
 
 private fun NotificationFilter.icon(): androidx.compose.ui.graphics.vector.ImageVector = when (this) {
     NotificationFilter.REPLIES -> Icons.Outlined.ChatBubbleOutline
@@ -533,127 +646,6 @@ private fun NotificationFilter.icon(): androidx.compose.ui.graphics.vector.Image
     NotificationFilter.MENTIONS -> Icons.Outlined.AlternateEmail
     NotificationFilter.VOTES -> Icons.Outlined.BarChart
     NotificationFilter.DMS -> Icons.Outlined.MailOutline
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NotificationFilterSheet(
-    enabledTypes: Set<NotificationFilter>,
-    chatRoomsEnabled: Boolean,
-    onToggleType: (NotificationFilter) -> Unit,
-    onToggleChatRooms: () -> Unit,
-    onEnableAll: () -> Unit,
-    onDisableAll: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    androidx.compose.material3.ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(modifier = Modifier.padding(bottom = 32.dp)) {
-            Text(
-                stringResource(R.string.notif_filter_title),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-
-            NotificationFilter.entries.forEach { filter ->
-                val enabled = filter in enabledTypes
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleType(filter) }
-                        .padding(horizontal = 24.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val iconTint = if (enabled) MaterialTheme.colorScheme.primary
-                                   else MaterialTheme.colorScheme.outline
-                    if (filter == NotificationFilter.ZAPS) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_bolt),
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    } else {
-                        Icon(filter.icon(), contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Text(
-                        stringResource(filter.labelResId),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (enabled) MaterialTheme.colorScheme.onSurface
-                               else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.weight(1f))
-                    androidx.compose.material3.Switch(
-                        checked = enabled,
-                        onCheckedChange = { onToggleType(filter) },
-                        colors = wispSwitchColors()
-                    )
-                }
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-
-            // Chat rooms toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onToggleChatRooms() }
-                    .padding(horizontal = 24.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Outlined.Forum,
-                    contentDescription = null,
-                    tint = if (chatRoomsEnabled) MaterialTheme.colorScheme.primary
-                           else MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(14.dp))
-                Text(
-                    stringResource(R.string.notif_chat_rooms),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (chatRoomsEnabled) MaterialTheme.colorScheme.onSurface
-                           else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.weight(1f))
-                androidx.compose.material3.Switch(
-                    checked = chatRoomsEnabled,
-                    onCheckedChange = { onToggleChatRooms() },
-                    colors = wispSwitchColors()
-                )
-            }
-
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-
-            // Enable All / Disable All
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                TextButton(onClick = onEnableAll) {
-                    Text(stringResource(R.string.notif_enable_all))
-                }
-                TextButton(onClick = onDisableAll) {
-                    Text(stringResource(R.string.notif_disable_all))
-                }
-            }
-        }
-    }
 }
 
 // ── Zen Notification Row ────────────────────────────────────────────────
@@ -2270,101 +2262,378 @@ private fun actionText(item: FlatNotificationItem): String = when (item.type) {
 
 // ── Daily Summary Bar ──────────────────────────────────────────────────
 
+private fun metricAccentColor(filter: NotificationFilter): Color = when (filter) {
+    NotificationFilter.REPLIES -> Color(0xFF38BDF8)
+    NotificationFilter.REACTIONS -> Color(0xFFFB7185)
+    NotificationFilter.ZAPS -> Color(0xFFFF9800)
+    NotificationFilter.REPOSTS -> Color(0xFF34D399)
+    NotificationFilter.MENTIONS -> Color(0xFFA78BFA)
+    NotificationFilter.DMS -> Color(0xFF2DD4BF)
+    NotificationFilter.VOTES -> Color(0xFFFBBF24)
+}
+
+private fun metricDrawableRes(filter: NotificationFilter): Int = when (filter) {
+    NotificationFilter.REPLIES -> R.drawable.ic_notif_reply
+    NotificationFilter.REACTIONS -> R.drawable.ic_notif_reaction
+    NotificationFilter.ZAPS -> R.drawable.ic_notif_zap
+    NotificationFilter.REPOSTS -> R.drawable.ic_notif_repost
+    NotificationFilter.MENTIONS -> R.drawable.ic_notif_mention
+    NotificationFilter.DMS -> R.drawable.ic_notif_dm
+    NotificationFilter.VOTES -> R.drawable.ic_notif_reply
+}
+
 @Composable
 private fun DailySummaryBar(
     summary: NotificationSummary,
+    timeframe: NotificationTimeframe,
+    onTimeframeSelect: (NotificationTimeframe) -> Unit,
     enabledTypes: Set<NotificationFilter> = emptySet(),
+    selectedChartFilter: NotificationFilter? = null,
     onFilterSelect: (NotificationFilter) -> Unit = {}
 ) {
     val isFiltered = enabledTypes.size == 1
+    var showTimeframeMenu by remember { mutableStateOf(false) }
+
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.fillMaxWidth()
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SummaryStat(Icons.Outlined.ChatBubbleOutline, summary.replyCount.toString(),
-                active = isFiltered && NotificationFilter.REPLIES in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.REPLIES) })
-            SummaryStat(Icons.Outlined.FavoriteBorder, summary.reactionCount.toString(),
-                active = isFiltered && NotificationFilter.REACTIONS in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.REACTIONS) })
-            run {
-                val zapActive = isFiltered && NotificationFilter.ZAPS in enabledTypes
-                val zapCtx = LocalContext.current
-                val zapLabel = com.wisp.app.ui.util.AmountFormatter.formatShort(summary.zapSats, zapCtx)
-                SummaryStatPainter(painterResource(R.drawable.ic_bolt), zapLabel,
-                    active = zapActive, onClick = { onFilterSelect(NotificationFilter.ZAPS) })
+            Box {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { showTimeframeMenu = true }
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = timeframe.label,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "Select timeframe",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showTimeframeMenu,
+                    onDismissRequest = { showTimeframeMenu = false },
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    NotificationTimeframe.entries.forEach { tf ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    tf.label,
+                                    fontWeight = if (tf == timeframe) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (tf == timeframe) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            onClick = {
+                                showTimeframeMenu = false
+                                onTimeframeSelect(tf)
+                            }
+                        )
+                    }
+                }
             }
-            SummaryStat(Icons.Outlined.Repeat, summary.repostCount.toString(),
-                active = isFiltered && NotificationFilter.REPOSTS in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.REPOSTS) })
-            SummaryStat(Icons.Outlined.AlternateEmail, (summary.mentionCount + summary.quoteCount).toString(),
-                active = isFiltered && NotificationFilter.MENTIONS in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.MENTIONS) })
-            SummaryStat(Icons.Outlined.MailOutline, summary.dmCount.toString(),
-                active = isFiltered && NotificationFilter.DMS in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.DMS) })
+
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(34.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+            )
+            Spacer(Modifier.width(4.dp))
+
+            val zapCtx = LocalContext.current
+            val zapLabel = com.wisp.app.ui.util.AmountFormatter.formatShort(summary.zapSats, zapCtx)
+
+            SummaryMetricCell(
+                iconRes = R.drawable.ic_notif_reply,
+                value = summary.replyCount.toString(),
+                accent = metricAccentColor(NotificationFilter.REPLIES),
+                active = (isFiltered && NotificationFilter.REPLIES in enabledTypes) || selectedChartFilter == NotificationFilter.REPLIES,
+                dimmed = (isFiltered && NotificationFilter.REPLIES !in enabledTypes),
+                onClick = { onFilterSelect(NotificationFilter.REPLIES) },
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricCell(
+                iconRes = R.drawable.ic_notif_reaction,
+                value = summary.reactionCount.toString(),
+                accent = metricAccentColor(NotificationFilter.REACTIONS),
+                active = (isFiltered && NotificationFilter.REACTIONS in enabledTypes) || selectedChartFilter == NotificationFilter.REACTIONS,
+                dimmed = (isFiltered && NotificationFilter.REACTIONS !in enabledTypes),
+                onClick = { onFilterSelect(NotificationFilter.REACTIONS) },
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricCell(
+                iconRes = R.drawable.ic_notif_zap,
+                value = zapLabel,
+                accent = metricAccentColor(NotificationFilter.ZAPS),
+                active = (isFiltered && NotificationFilter.ZAPS in enabledTypes) || selectedChartFilter == NotificationFilter.ZAPS,
+                dimmed = (isFiltered && NotificationFilter.ZAPS !in enabledTypes),
+                onClick = { onFilterSelect(NotificationFilter.ZAPS) },
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricCell(
+                iconRes = R.drawable.ic_notif_repost,
+                value = summary.repostCount.toString(),
+                accent = metricAccentColor(NotificationFilter.REPOSTS),
+                active = (isFiltered && NotificationFilter.REPOSTS in enabledTypes) || selectedChartFilter == NotificationFilter.REPOSTS,
+                dimmed = (isFiltered && NotificationFilter.REPOSTS !in enabledTypes),
+                onClick = { onFilterSelect(NotificationFilter.REPOSTS) },
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricCell(
+                iconRes = R.drawable.ic_notif_mention,
+                value = (summary.mentionCount + summary.quoteCount).toString(),
+                accent = metricAccentColor(NotificationFilter.MENTIONS),
+                active = (isFiltered && NotificationFilter.MENTIONS in enabledTypes) || selectedChartFilter == NotificationFilter.MENTIONS,
+                dimmed = (isFiltered && NotificationFilter.MENTIONS !in enabledTypes),
+                onClick = { onFilterSelect(NotificationFilter.MENTIONS) },
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricCell(
+                iconRes = R.drawable.ic_notif_dm,
+                value = summary.dmCount.toString(),
+                accent = metricAccentColor(NotificationFilter.DMS),
+                active = (isFiltered && NotificationFilter.DMS in enabledTypes) || selectedChartFilter == NotificationFilter.DMS,
+                dimmed = (isFiltered && NotificationFilter.DMS !in enabledTypes),
+                onClick = { onFilterSelect(NotificationFilter.DMS) },
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
 
 @Composable
-private fun SummaryStat(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun SummaryMetricCell(
+    iconRes: Int,
     value: String,
-    active: Boolean = false,
-    onClick: () -> Unit = {}
+    accent: Color,
+    active: Boolean,
+    dimmed: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
             .clickable(onClick = onClick)
             .then(
-                if (active) Modifier.background(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    RoundedCornerShape(8.dp)
-                ) else Modifier
+                if (active) Modifier
+                    .background(accent.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
+                    .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                else Modifier
             )
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .alpha(if (dimmed && !active) 0.42f else 1f)
+            .padding(vertical = 5.dp, horizontal = 2.dp)
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = tint)
-        Spacer(Modifier.width(4.dp))
-        Text(text = value, style = MaterialTheme.typography.bodyLarge, color = tint)
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = Color.Unspecified,
+            modifier = Modifier.size(24.dp)
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = value,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+            color = if (active) accent else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
+        )
     }
 }
 
 @Composable
-private fun SummaryStatPainter(
-    icon: androidx.compose.ui.graphics.painter.Painter,
-    value: String,
-    active: Boolean = false,
-    onClick: () -> Unit = {}
+private fun NotificationActivityChartCard(
+    filter: NotificationFilter,
+    timeframe: NotificationTimeframe,
+    points: List<NotificationChartPoint>,
+    onDismiss: () -> Unit
 ) {
-    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    val accent = metricAccentColor(filter)
+    val total = points.sumOf { it.value }
+    val peak = points.maxOfOrNull { it.value } ?: 0L
+    val ctx = LocalContext.current
+    val unitSuffix = if (filter == NotificationFilter.ZAPS) " sats" else ""
+    val totalStr = if (filter == NotificationFilter.ZAPS) {
+        com.wisp.app.ui.util.AmountFormatter.formatShort(total, ctx)
+    } else total.toString()
+    val peakStr = if (filter == NotificationFilter.ZAPS) {
+        com.wisp.app.ui.util.AmountFormatter.formatShort(peak, ctx)
+    } else peak.toString()
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .then(
-                if (active) Modifier.background(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    RoundedCornerShape(8.dp)
-                ) else Modifier
-            )
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = tint)
-        Spacer(Modifier.width(4.dp))
-        Text(text = value, style = MaterialTheme.typography.bodyLarge, color = tint)
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(metricDrawableRes(filter)),
+                    contentDescription = null,
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "${stringResource(filter.labelResId)} · ${timeframe.label}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = accent
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "($totalStr$unitSuffix · peak $peakStr$unitSuffix)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.btn_cancel),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f || points.isEmpty()) return@Canvas
+
+                // Subtle 3 horizontal guide lines
+                listOf(0.25f, 0.55f, 0.88f).forEach { frac ->
+                    val y = h * frac
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(0f, y),
+                        end = Offset(w, y),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+
+                val maxVal = peak.coerceAtLeast(1L).toFloat()
+                val slotW = w / points.size
+                val barW = (slotW * 0.56f).coerceAtLeast(3.dp.toPx())
+                val baseline = h - 4.dp.toPx()
+                val usableH = (baseline - 8.dp.toPx()).coerceAtLeast(4f)
+                val linePath = Path()
+                val fillPath = Path()
+
+                points.forEachIndexed { i, pt ->
+                    val frac = pt.value.toFloat() / maxVal
+                    val barH = if (pt.value > 0L) (frac * usableH).coerceAtLeast(3.dp.toPx()) else 0f
+                    val cx = slotW * i + slotW / 2f
+                    val topY = baseline - barH
+                    if (barH > 0f) {
+                        drawRoundRect(
+                            color = accent.copy(alpha = 0.28f),
+                            topLeft = Offset(cx - barW / 2f, topY),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        )
+                    }
+                    if (i == 0) {
+                        linePath.moveTo(cx, topY)
+                        fillPath.moveTo(cx, baseline)
+                        fillPath.lineTo(cx, topY)
+                    } else {
+                        linePath.lineTo(cx, topY)
+                        fillPath.lineTo(cx, topY)
+                    }
+                    if (i == points.lastIndex) {
+                        fillPath.lineTo(cx, baseline)
+                        fillPath.close()
+                    }
+                }
+
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0.01f))
+                    )
+                )
+                drawPath(
+                    path = linePath,
+                    color = accent,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                )
+
+                points.forEachIndexed { i, pt ->
+                    if (pt.value > 0L) {
+                        val cx = slotW * i + slotW / 2f
+                        val topY = baseline - (pt.value.toFloat() / maxVal) * usableH
+                        drawCircle(
+                            color = accent,
+                            radius = if (pt.value == peak) 3.5.dp.toPx() else 2.2.dp.toPx(),
+                            center = Offset(cx, topY)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                points.filter { it.label.isNotEmpty() }.forEach { pt ->
+                    Text(
+                        text = pt.label,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 

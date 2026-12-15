@@ -10,6 +10,7 @@ import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.DmMessage
 import com.wisp.app.nostr.Filter
 import com.wisp.app.nostr.FlatNotificationItem
+import com.wisp.app.nostr.FollowSet
 import com.wisp.app.nostr.Nip17
 import com.wisp.app.nostr.Nip51
 import com.wisp.app.nostr.NostrSigner
@@ -25,8 +26,10 @@ import com.wisp.app.relay.RelayPool
 import com.wisp.app.repo.ContactRepository
 import com.wisp.app.repo.DmRepository
 import com.wisp.app.repo.EventRepository
+import com.wisp.app.repo.ExtendedNetworkRepository
 import com.wisp.app.repo.InterfacePreferences
 import com.wisp.app.repo.KeyRepository
+import com.wisp.app.repo.ListRepository
 import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.repo.MentionSearchRepository
 import com.wisp.app.repo.NotificationRepository
@@ -58,6 +61,25 @@ enum class NotificationFilter(val labelResId: Int) {
     DMS(R.string.filter_dms)
 }
 
+enum class NotificationTimeframe(val label: String, val durationSeconds: Long?) {
+    H24("24h", 86_400L),
+    D7("7d", 7L * 86_400L),
+    D30("30d", 30L * 86_400L),
+    ALL("All", null)
+}
+
+enum class NotificationAudienceFilter(val labelResId: Int) {
+    HOME(R.string.nav_home),
+    FOLLOWS(R.string.tab_follows),
+    EXTENDED(R.string.tab_extended),
+    LIST(R.string.tab_list)
+}
+
+data class NotificationChartPoint(
+    val label: String,
+    val value: Long
+)
+
 class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settingsPrefs = app.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
@@ -67,6 +89,126 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         private const val PREF_ENABLED_NOTIF_TYPES = "enabled_notif_types"
         private const val PREF_CHAT_ROOMS_NOTIF_ENABLED = "chat_rooms_notif_enabled"
         private val ALL_TYPES = NotificationFilter.entries.toSet()
+
+        fun filterForType(type: NotificationType): NotificationFilter = when (type) {
+            NotificationType.REPLY -> NotificationFilter.REPLIES
+            NotificationType.REACTION, NotificationType.DM_REACTION -> NotificationFilter.REACTIONS
+            NotificationType.ZAP, NotificationType.DM_ZAP, NotificationType.PROFILE_ZAP -> NotificationFilter.ZAPS
+            NotificationType.REPOST -> NotificationFilter.REPOSTS
+            NotificationType.MENTION, NotificationType.QUOTE -> NotificationFilter.MENTIONS
+            NotificationType.VOTE -> NotificationFilter.VOTES
+            NotificationType.DM -> NotificationFilter.DMS
+        }
+
+        fun filterByAudience(
+            items: List<FlatNotificationItem>,
+            audience: NotificationAudienceFilter,
+            isFollowing: (String) -> Boolean,
+            isInExtended: (String) -> Boolean,
+            listMembers: Set<String> = emptySet(),
+            selfPubkey: String? = null
+        ): List<FlatNotificationItem> = when (audience) {
+            NotificationAudienceFilter.HOME -> items
+            NotificationAudienceFilter.FOLLOWS -> items.filter {
+                (selfPubkey != null && it.actorPubkey == selfPubkey) || isFollowing(it.actorPubkey)
+            }
+            NotificationAudienceFilter.EXTENDED -> items.filter {
+                (selfPubkey != null && it.actorPubkey == selfPubkey) ||
+                    isFollowing(it.actorPubkey) ||
+                    isInExtended(it.actorPubkey)
+            }
+            NotificationAudienceFilter.LIST -> if (listMembers.isEmpty()) {
+                emptyList()
+            } else {
+                items.filter { it.actorPubkey in listMembers }
+            }
+        }
+
+        fun computeSummaryForItems(
+            items: List<FlatNotificationItem>,
+            timeframe: NotificationTimeframe,
+            nowSec: Long = System.currentTimeMillis() / 1000L
+        ): NotificationSummary {
+            val cutoff = timeframe.durationSeconds?.let { nowSec - it } ?: Long.MIN_VALUE
+            var replyCount = 0
+            var reactionCount = 0
+            var zapCount = 0
+            var zapSats = 0L
+            var repostCount = 0
+            var mentionCount = 0
+            var quoteCount = 0
+            var dmCount = 0
+            for (item in items) {
+                if (item.timestamp < cutoff) continue
+                when (item.type) {
+                    NotificationType.REPLY -> replyCount++
+                    NotificationType.REACTION, NotificationType.DM_REACTION -> reactionCount++
+                    NotificationType.ZAP, NotificationType.DM_ZAP, NotificationType.PROFILE_ZAP -> {
+                        zapCount++
+                        zapSats += item.zapSats
+                    }
+                    NotificationType.REPOST -> repostCount++
+                    NotificationType.MENTION -> mentionCount++
+                    NotificationType.QUOTE -> quoteCount++
+                    NotificationType.DM -> dmCount++
+                    NotificationType.VOTE -> Unit
+                }
+            }
+            return NotificationSummary(
+                replyCount = replyCount,
+                reactionCount = reactionCount,
+                zapCount = zapCount,
+                zapSats = zapSats,
+                repostCount = repostCount,
+                mentionCount = mentionCount,
+                quoteCount = quoteCount,
+                dmCount = dmCount
+            )
+        }
+
+        fun computeChartBuckets(
+            items: List<FlatNotificationItem>,
+            filter: NotificationFilter,
+            timeframe: NotificationTimeframe,
+            nowSec: Long = System.currentTimeMillis() / 1000L
+        ): List<NotificationChartPoint> {
+            val matching = items.filter { filterForType(it.type) == filter }
+            val startSec = when (val dur = timeframe.durationSeconds) {
+                null -> {
+                    val oldest = matching.minOfOrNull { it.timestamp } ?: (nowSec - 7L * 86_400L)
+                    minOf(oldest, nowSec - 86_400L)
+                }
+                else -> nowSec - dur
+            }
+            val spanSec = (nowSec - startSec).coerceAtLeast(1L)
+            val bucketCount = when (timeframe) {
+                NotificationTimeframe.H24 -> 12
+                NotificationTimeframe.D7 -> 7
+                NotificationTimeframe.D30 -> 15
+                NotificationTimeframe.ALL -> 12
+            }
+            val totals = LongArray(bucketCount)
+            for (item in matching) {
+                if (item.timestamp < startSec || item.timestamp > nowSec) continue
+                val rel = (item.timestamp - startSec).toDouble() / spanSec.toDouble()
+                val idx = (rel * bucketCount).toInt().coerceIn(0, bucketCount - 1)
+                totals[idx] += if (filter == NotificationFilter.ZAPS) item.zapSats.coerceAtLeast(0L) else 1L
+            }
+            return List(bucketCount) { i ->
+                val label = when {
+                    i == bucketCount - 1 -> "now"
+                    timeframe == NotificationTimeframe.H24 && i % 3 == 0 -> "-${24 - i * 2}h"
+                    timeframe == NotificationTimeframe.D7 && i % 2 == 0 -> "-${7 - i}d"
+                    timeframe == NotificationTimeframe.D30 && i % 5 == 0 -> "-${30 - i * 2}d"
+                    timeframe == NotificationTimeframe.ALL && i == 0 -> {
+                        val days = (spanSec / 86_400L).coerceAtLeast(1L)
+                        "-${days}d"
+                    }
+                    else -> ""
+                }
+                NotificationChartPoint(label = label, value = totals[i])
+            }
+        }
     }
 
     val notifications: StateFlow<List<NotificationGroup>>
@@ -96,7 +238,20 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     val contactRepository: ContactRepository?
         get() = contactRepo
 
+    private val _timeframe = MutableStateFlow(NotificationTimeframe.H24)
+    val timeframe: StateFlow<NotificationTimeframe> = _timeframe
+
+    private val _audienceFilter = MutableStateFlow(NotificationAudienceFilter.HOME)
+    val audienceFilter: StateFlow<NotificationAudienceFilter> = _audienceFilter
+
+    private val _selectedList = MutableStateFlow<FollowSet?>(null)
+    val selectedList: StateFlow<FollowSet?> = _selectedList
+
+    val ownLists: StateFlow<List<FollowSet>>
+        get() = listRepo?.ownLists ?: MutableStateFlow(emptyList())
+
     private val _combinedSummary = MutableStateFlow(NotificationSummary())
+    val summary: StateFlow<NotificationSummary> = _combinedSummary
     val summary24h: StateFlow<NotificationSummary> = _combinedSummary
 
     private val _isRefreshing = MutableStateFlow(false)
@@ -121,6 +276,8 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     private var relayPool: RelayPool? = null
     private var relayListRepo: RelayListRepository? = null
     private var powPrefs: PowPreferences? = null
+    private var extendedNetworkRepo: ExtendedNetworkRepository? = null
+    private var listRepo: ListRepository? = null
     private val keyRepo = KeyRepository(getApplication())
 
     // ── Mention search ──────────────────────────────────────────────────
@@ -245,7 +402,9 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         relayListRepository: RelayListRepository? = null,
         powPreferences: PowPreferences? = null,
         profileRepository: ProfileRepository? = null,
-        eventPersistence: com.wisp.app.db.EventPersistence? = null
+        eventPersistence: com.wisp.app.db.EventPersistence? = null,
+        extendedNetworkRepository: ExtendedNetworkRepository? = null,
+        listRepository: ListRepository? = null
     ) {
         notifRepo = notificationRepository
         eventRepo = eventRepository
@@ -254,6 +413,8 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         this.relayPool = relayPool
         relayListRepo = relayListRepository
         powPrefs = powPreferences
+        extendedNetworkRepo = extendedNetworkRepository
+        listRepo = listRepository
         if (profileRepository != null && relayPool != null) {
             mentionSearchRepo = MentionSearchRepository(profileRepository, contactRepository, relayPool, keyRepo).also {
                 it.eventPersistence = eventPersistence
@@ -296,7 +457,25 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    private data class AudienceCriteria(
+        val audience: NotificationAudienceFilter,
+        val selectedList: FollowSet?
+    )
+
+    private fun applyAudienceFilter(items: List<FlatNotificationItem>): List<FlatNotificationItem> =
+        filterByAudience(
+            items = items,
+            audience = _audienceFilter.value,
+            isFollowing = { isFollowing(it) },
+            isInExtended = { extendedNetworkRepo?.isInQualifiedNetwork(it) == true },
+            listMembers = _selectedList.value?.members ?: emptySet(),
+            selfPubkey = keyRepo.getPubkeyHex()
+        )
+
     private fun startFilterCombine() {
+        val audienceCriteriaFlow = combine(_audienceFilter, _selectedList) { audience, list ->
+            AudienceCriteria(audience, list)
+        }
         viewModelScope.launch {
             combine(
                 notifications,
@@ -324,26 +503,24 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
             combine(
                 flatNotifications,
                 dmNotifications,
-                _enabledTypes
-            ) { items: List<FlatNotificationItem>, dmItems: List<FlatNotificationItem>, enabled: Set<NotificationFilter> ->
-                val chatEnabled = _chatRoomsEnabled.value
+                _enabledTypes,
+                _chatRoomsEnabled,
+                audienceCriteriaFlow
+            ) { items, dmItems, enabled, chatEnabled, criteria ->
+                val scoped = filterByAudience(
+                    items = items + dmItems,
+                    audience = criteria.audience,
+                    isFollowing = { isFollowing(it) },
+                    isInExtended = { extendedNetworkRepo?.isInQualifiedNetwork(it) == true },
+                    listMembers = criteria.selectedList?.members ?: emptySet(),
+                    selfPubkey = keyRepo.getPubkeyHex()
+                )
                 collapseSameActorZapSpam(
-                    (items + dmItems)
+                    scoped
                         .filter { isItemEnabled(it, enabled, chatEnabled) }
                         .sortedByDescending { it.timestamp }
                 )
             }.collect { filtered -> _filteredFlatNotifications.value = filtered }
-        }
-        // Re-filter when chat rooms toggle changes
-        viewModelScope.launch {
-            _chatRoomsEnabled.collect { chatEnabled ->
-                val enabled = _enabledTypes.value
-                _filteredFlatNotifications.value = collapseSameActorZapSpam(
-                    (flatNotifications.value + dmNotifications.value)
-                        .filter { isItemEnabled(it, enabled, chatEnabled) }
-                        .sortedByDescending { it.timestamp }
-                )
-            }
         }
     }
 
@@ -381,15 +558,42 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startSummaryCombine() {
-        val baseSummary = notifRepo?.summary24h ?: return
         viewModelScope.launch {
-            combine(baseSummary, dmNotifications) { summary, dmItems ->
-                val cutoff = System.currentTimeMillis() / 1000 - 86400L
-                val dmCount = dmItems.count { it.timestamp >= cutoff }
-                summary.copy(dmCount = dmCount)
+            combine(flatNotifications, dmNotifications, _timeframe, _audienceFilter, _selectedList) { flatItems, dmItems, tf, audience, list ->
+                val scoped = filterByAudience(
+                    items = flatItems + dmItems,
+                    audience = audience,
+                    isFollowing = { isFollowing(it) },
+                    isInExtended = { extendedNetworkRepo?.isInQualifiedNetwork(it) == true },
+                    listMembers = list?.members ?: emptySet(),
+                    selfPubkey = keyRepo.getPubkeyHex()
+                )
+                computeSummaryForItems(scoped, tf)
             }.collect { _combinedSummary.value = it }
         }
     }
+
+    fun setAudienceFilter(filter: NotificationAudienceFilter) {
+        _audienceFilter.value = filter
+        if (filter != NotificationAudienceFilter.LIST) {
+            _selectedList.value = null
+        }
+    }
+
+    fun setSelectedList(followSet: FollowSet) {
+        _selectedList.value = followSet
+        _audienceFilter.value = NotificationAudienceFilter.LIST
+    }
+
+    fun setTimeframe(tf: NotificationTimeframe) {
+        _timeframe.value = tf
+    }
+
+    fun computeChartData(
+        filter: NotificationFilter,
+        tf: NotificationTimeframe = _timeframe.value
+    ): List<NotificationChartPoint> =
+        computeChartBuckets(applyAudienceFilter(flatNotifications.value + dmNotifications.value), filter, tf)
 
     fun toggleType(type: NotificationFilter) {
         val current = _enabledTypes.value.toMutableSet()

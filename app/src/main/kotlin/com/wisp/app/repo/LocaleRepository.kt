@@ -1,10 +1,10 @@
 package com.wisp.app.repo
 
-import android.app.Application
 import android.os.Build
 import android.app.LocaleManager
 import android.os.LocaleList
 import android.content.Context
+import android.content.res.Configuration
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import java.util.Locale
@@ -23,6 +23,7 @@ object LocaleRepository {
         Language("ko", "한국어"),
         Language("nl", "Nederlands"),
         Language("pt", "Português"),
+        Language("ro", "Română"),
         Language("ru", "Русский"),
         Language("zh", "中文")
     )
@@ -61,11 +62,11 @@ object LocaleRepository {
         
         val locale = Locale.forLanguageTag(targetLanguage)
         Locale.setDefault(locale)
-        
-        val config = context.resources.configuration
+
+        val config = Configuration(context.resources.configuration)
         config.setLocale(locale)
         config.setLocales(LocaleList(locale))
-        
+
         return context.createConfigurationContext(config)
     }
 
@@ -92,11 +93,11 @@ object LocaleRepository {
         }
     }
 
-    fun getCurrentLocale(): String {
+    fun getCurrentLocale(context: Context): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val localeManager = android.app.Application().getSystemService(LocaleManager::class.java)
-            val locales = localeManager.applicationLocales
-            return if (locales.isEmpty) "system" else locales[0]?.language ?: "system"
+            val localeManager = context.getSystemService(LocaleManager::class.java)
+            val locales = localeManager?.applicationLocales
+            return if (locales == null || locales.isEmpty) "system" else locales[0]?.language ?: "system"
         } else {
             val locales = AppCompatDelegate.getApplicationLocales()
             return if (locales.isEmpty) "system" else locales[0]?.language ?: "system"
