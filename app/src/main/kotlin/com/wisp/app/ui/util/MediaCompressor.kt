@@ -25,6 +25,37 @@ object MediaCompressor {
     private const val CONTENT_MAX_DIM = 1920
     private const val CONTENT_QUALITY = 82
 
+    fun sniffImageMime(bytes: ByteArray): String? {
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        ) return "image/jpeg"
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        ) return "image/png"
+        if (bytes.size >= 6 &&
+            bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == '8'.code.toByte()
+        ) return "image/gif"
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) return "image/webp"
+        return null
+    }
+
     suspend fun compressForProfile(bytes: ByteArray, sourceMime: String): Result =
         compressImage(bytes, sourceMime, PROFILE_MAX_DIM, PROFILE_QUALITY)
 
@@ -37,16 +68,22 @@ object MediaCompressor {
         maxDim: Int,
         quality: Int,
     ): Result = withContext(Dispatchers.Default) {
-        if (!sourceMime.startsWith("image/")) {
-            return@withContext Result(bytes, sourceMime, extensionFor(sourceMime))
+        val effectiveMime = if (sourceMime.isBlank() || sourceMime == "application/octet-stream") {
+            sniffImageMime(bytes) ?: sourceMime
+        } else {
+            sourceMime
+        }
+        if (!effectiveMime.startsWith("image/")) {
+            return@withContext Result(bytes, effectiveMime, extensionFor(effectiveMime))
         }
         // GIFs are handled separately by GifToMp4Converter; if one slips through, pass through raw
         // so animation isn't silently dropped.
-        if (sourceMime == "image/gif") {
-            return@withContext Result(bytes, sourceMime, "gif")
+        if (effectiveMime == "image/gif") {
+            return@withContext Result(bytes, effectiveMime, "gif")
         }
 
-        val decoded = decode(bytes, maxDim) ?: return@withContext Result(bytes, sourceMime, extensionFor(sourceMime))
+        val decoded = decode(bytes, maxDim)
+            ?: throw IllegalArgumentException("Could not decode image safely to strip metadata")
 
         // ImageDecoder (API 28+) already applies EXIF orientation. BitmapFactory does not — rotate manually.
         val oriented = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {

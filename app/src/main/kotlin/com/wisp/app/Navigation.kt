@@ -227,7 +227,8 @@ fun WispNavHost(
                     feedViewModel.eventRepo,
                     feedViewModel.relayPool,
                     feedViewModel.keyRepo,
-                    appContext.contentResolver
+                    appContext.contentResolver,
+                    appContext.packageManager
                 ) as T
             }
         }
@@ -248,7 +249,7 @@ fun WispNavHost(
             SigningMode.REMOTE -> {
                 val pubkey = authViewModel.keyRepo.getPubkeyHex() ?: ""
                 val pkg = authViewModel.keyRepo.getSignerPackage() ?: ""
-                RemoteSigner(pubkey, context.contentResolver, pkg)
+                RemoteSigner(pubkey, context.contentResolver, pkg, context.packageManager)
             }
             SigningMode.BUNKER -> {
                 authViewModel.keyRepo.getBunkerSession()?.let { session ->
@@ -316,8 +317,10 @@ fun WispNavHost(
     val onSwitchAccount: (String) -> Unit = { pubkeyHex ->
         val started = feedViewModel.beginAccountSwitch(
             beforeKeySwap = {
+                com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     com.wisp.app.relay.VideoCache.clear(context)
+                    com.wisp.app.WispApp.clearImageAndMediaCaches(context)
                 }
                 groupListViewModel.reset()
                 walletViewModel.suspendForAccountSwitch()
@@ -344,6 +347,11 @@ fun WispNavHost(
         authViewModel.isAddingAccount = true
         feedViewModel.beginAccountSwitch(
             beforeKeySwap = {
+                com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.wisp.app.relay.VideoCache.clear(context)
+                    com.wisp.app.WispApp.clearImageAndMediaCaches(context)
+                }
                 groupListViewModel.reset()
                 walletViewModel.suspendForAccountSwitch()
             },
@@ -670,27 +678,41 @@ fun WispNavHost(
         feedViewModel.refreshDmsAndNotifications()
     }
 
-    // Crash report dialog — check on launch if a crash log exists
-    var showCrashDialog by remember { mutableStateOf(CrashHandler.hasCrashLog(context)) }
-    if (showCrashDialog) {
-        val crashLog = remember { CrashHandler.getCrashLog(context) }
+    // Crash report dialog — check asynchronously on launch if a crash log exists
+    var pendingCrashLog by remember { mutableStateOf<String?>(null) }
+    val crashScope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (CrashHandler.hasCrashLog(context)) {
+                runCatching { CrashHandler.getCrashLog(context) }.getOrNull()
+            } else {
+                null
+            }
+        }
+        pendingCrashLog = loaded
+    }
+    pendingCrashLog?.let { crashLog ->
         CrashReportDialog(
             crashLog = crashLog,
             onSend = {
-                showCrashDialog = false
-                CrashHandler.clearCrashLog(context)
-                kotlinx.coroutines.MainScope().launch(kotlinx.coroutines.Dispatchers.Default) {
-                    CrashHandler.sendCrashDm(
+                pendingCrashLog = null
+                crashScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val sent = CrashHandler.sendCrashDm(
                         authViewModel.keyRepo,
                         feedViewModel.relayPool,
                         crashLog,
                         feedViewModel.relayListRepo
                     )
+                    if (sent) {
+                        CrashHandler.clearCrashLog(context)
+                    }
                 }
             },
             onDismiss = {
-                showCrashDialog = false
-                CrashHandler.clearCrashLog(context)
+                pendingCrashLog = null
+                crashScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    CrashHandler.clearCrashLog(context)
+                }
             }
         )
     }
@@ -1034,10 +1056,12 @@ fun WispNavHost(
                         feedViewModel.beginInstantLogout(
                             loggedOutPubkey = loggedOutPubkey,
                             clearConnectionAndCaches = {
+                                com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
                                 groupListViewModel.reset()
                                 walletViewModel.suspendForAccountSwitch()
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     com.wisp.app.relay.VideoCache.clear(context)
+                                    com.wisp.app.WispApp.clearImageAndMediaCaches(context)
                                     walletViewModel.nwcRepo.clearConnection()
                                     walletViewModel.walletModeRepo.setMode(com.wisp.app.repo.WalletMode.NONE)
                                 }

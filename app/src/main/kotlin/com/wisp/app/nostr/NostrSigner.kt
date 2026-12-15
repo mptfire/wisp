@@ -3,6 +3,7 @@ package com.wisp.app.nostr
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -101,7 +102,8 @@ class SignerCancelledException(message: String) : Exception(message)
 class RemoteSigner(
     override val pubkeyHex: String,
     private val contentResolver: ContentResolver,
-    private val signerPackage: String
+    private val signerPackage: String,
+    private val packageManager: PackageManager? = null
 ) : NostrSigner {
 
     private val npub: String = Nip19.npubEncode(pubkeyHex.hexToByteArray())
@@ -132,6 +134,13 @@ class RemoteSigner(
         return tryContentResolver("NIP04_DECRYPT", ciphertext, peerPubkeyHex)
     }
 
+    private fun isProviderOwnedBySigner(authority: String): Boolean {
+        if (signerPackage.isBlank()) return false
+        val pm = packageManager ?: return false
+        val info = pm.resolveContentProvider(authority, 0) ?: return false
+        return info.packageName == signerPackage
+    }
+
     // --- ContentResolver (silent mode) ---
 
     private suspend fun tryContentResolverSign(
@@ -139,7 +148,12 @@ class RemoteSigner(
         unsigned: NostrEvent
     ): NostrEvent? = withContext(Dispatchers.IO) {
         if (signerPackage.isBlank()) return@withContext null
-        val uri = Uri.parse("content://${signerPackage}.SIGN_EVENT")
+        val authority = "${signerPackage}.SIGN_EVENT"
+        if (!isProviderOwnedBySigner(authority)) {
+            android.util.Log.w("RemoteSigner", "Refusing ContentResolver query: provider '$authority' is not owned by '$signerPackage'")
+            return@withContext null
+        }
+        val uri = Uri.parse("content://$authority")
         val projection = arrayOf(eventJson, "", npub)
         android.util.Log.d("RemoteSigner", "tryContentResolverSign: uri=$uri, npub=$npub, kind=${unsigned.kind}")
         val cursor = try {
@@ -187,7 +201,12 @@ class RemoteSigner(
         peerPubkey: String = ""
     ): String? = withContext(Dispatchers.IO) {
         if (signerPackage.isBlank()) return@withContext null
-        val uri = Uri.parse("content://${signerPackage}.$method")
+        val authority = "${signerPackage}.$method"
+        if (!isProviderOwnedBySigner(authority)) {
+            android.util.Log.w("RemoteSigner", "Refusing ContentResolver query: provider '$authority' is not owned by '$signerPackage'")
+            return@withContext null
+        }
+        val uri = Uri.parse("content://$authority")
         val projection = arrayOf(data, peerPubkey, npub)
         android.util.Log.d("RemoteSigner", "tryContentResolver: uri=$uri, method=$method")
         val cursor = try {
@@ -271,10 +290,11 @@ class RemoteSigner(
         type: String,
         extras: Intent.() -> Unit = {}
     ): Intent {
+        if (signerPackage.isBlank()) {
+            throw SignerRejectedException("No remote signer package pinned")
+        }
         return Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
-            if (signerPackage.isNotBlank()) {
-                `package` = signerPackage
-            }
+            `package` = signerPackage
             putExtra("type", type)
             putExtra("current_user", npub)
             extras()

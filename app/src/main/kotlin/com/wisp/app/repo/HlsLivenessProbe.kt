@@ -94,16 +94,9 @@ class HlsLivenessProbe(
             }
         }
 
-        private val probeClient: OkHttpClient by lazy {
-            HttpClientFactory.createHttpClient(
-                connectTimeoutSeconds = 4,
-                readTimeoutSeconds = 5
-            )
-        }
-
         private suspend fun defaultFetch(url: String): HttpProbeResponse? = withContext(Dispatchers.IO) {
             val request = Request.Builder().url(url).get().build()
-            probeClient.newCall(request).execute().use { resp ->
+            HttpClientFactory.getShortTimeoutClient().newCall(request).execute().use { resp ->
                 val text = resp.body?.string()?.take(64 * 1024).orEmpty()
                 HttpProbeResponse(code = resp.code, body = text)
             }

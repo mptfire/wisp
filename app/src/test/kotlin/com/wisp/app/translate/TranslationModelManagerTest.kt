@@ -288,13 +288,18 @@ class TranslationModelManagerTest {
         assertNotNull("Bundled translation_models_manifest.json not found", manifestFile)
 
         val parsed = TranslationModelManifest.parse(manifestFile!!.readText())
-        assertEquals(40, parsed.pairs.size)
+        assertEquals(75, parsed.pairs.size)
         assertEquals("https://firewisp.de/models", parsed.baseUrl)
         assertNotNull(parsed.findPair("esen"))
         assertNotNull(parsed.findPair("hren"))
         assertNotNull(parsed.findPair("enhr"))
         assertNotNull(parsed.findPair("jaen"))
         assertNotNull(parsed.findPair("zhen"))
+        assertNotNull(parsed.findPair("roen"))
+        assertNotNull(parsed.findPair("enro"))
+        val roenPlan = parsed.resolvePlan("ro", "en")
+        assertTrue(roenPlan is TranslationPairPlan.Direct)
+        assertEquals(listOf("roen"), roenPlan!!.entries.map { it.pair })
         assertTrue(parsed.pairs.all { pair ->
             pair.files.all { f ->
                 f.name.endsWith(".gz") &&

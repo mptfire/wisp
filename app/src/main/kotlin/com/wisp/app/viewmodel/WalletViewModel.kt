@@ -1,6 +1,7 @@
 package com.wisp.app.viewmodel
 
 import android.content.ContentResolver
+import android.content.pm.PackageManager
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -88,7 +89,8 @@ class WalletViewModel(
     val eventRepo: EventRepository,
     val relayPool: RelayPool,
     val keyRepo: KeyRepository,
-    private val contentResolver: ContentResolver? = null
+    private val contentResolver: ContentResolver? = null,
+    private val packageManager: PackageManager? = null
 ) : ViewModel() {
     private val accountScope = AccountSessionScope(viewModelScope)
     private var accountSuspended = false
@@ -173,7 +175,7 @@ class WalletViewModel(
     private var connectJob: Job? = null
     private var statusCollectJob: Job? = null
     private var connectionMonitorJob: Job? = null
-    private val httpClient get() = HttpClientFactory.createRelayClient()
+    private val httpClient get() = HttpClientFactory.getGeneralClient()
 
     init {
         relayPool.registerDedupBypass("nwc-restore-")
@@ -260,8 +262,13 @@ class WalletViewModel(
                 var eoseCount = 0
                 val collectJob = launch {
                     relayPool.relayEvents.collect { relayEvent: RelayEvent ->
-                        if (relayEvent.subscriptionId == subId && seenIds.add(relayEvent.event.id)) {
-                            events.add(relayEvent.event)
+                        val ev = relayEvent.event
+                        if (relayEvent.subscriptionId == subId &&
+                            ev.kind == Nip78.KIND &&
+                            ev.pubkey.equals(pubkey, ignoreCase = true) &&
+                            seenIds.add(ev.id)
+                        ) {
+                            events.add(ev)
                         }
                     }
                 }
@@ -862,7 +869,7 @@ class WalletViewModel(
                 val pubkey = keyRepo.getPubkeyHex() ?: return null
                 val pkg = keyRepo.getSignerPackage() ?: ""
                 val cr = contentResolver ?: return null
-                RemoteSigner(pubkey, cr, pkg)
+                RemoteSigner(pubkey, cr, pkg, packageManager)
             }
             SigningMode.BUNKER -> {
                 val pubkey = keyRepo.getPubkeyHex() ?: return null

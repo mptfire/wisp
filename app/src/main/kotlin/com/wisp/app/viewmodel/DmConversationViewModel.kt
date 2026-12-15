@@ -306,17 +306,23 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun uploadMedia(uris: List<Uri>, contentResolver: ContentResolver, relayPool: RelayPool, signer: NostrSigner? = null) {
-        viewModelScope.launch(Dispatchers.Default) {
+        viewModelScope.launch(Dispatchers.IO) {
             val total = uris.size
+            val app = getApplication<Application>()
             for ((index, uri) in uris.withIndex()) {
                 try {
                     _uploadProgress.value = if (total > 1) "Encrypting & uploading ${index + 1}/$total..." else "Encrypting & uploading..."
-                    val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw Exception("Cannot read file")
-                    val srcMime = contentResolver.getType(uri) ?: "application/octet-stream"
+                    com.wisp.app.ui.util.MediaUploadHelper.validateReadableUri(app, uri)
+                    val rawBytes = com.wisp.app.ui.util.MediaUploadHelper.openUriBytes(app, uri)
+                    val reportedMime = contentResolver.getType(uri) ?: "application/octet-stream"
+                    val srcMime = if (reportedMime == "application/octet-stream") {
+                        MediaCompressor.sniffImageMime(rawBytes) ?: reportedMime
+                    } else {
+                        reportedMime
+                    }
 
                     val (bytes, mimeType, _) = when {
-                        srcMime == "image/gif" -> GifToMp4Converter.convert(rawBytes, getApplication())
+                        srcMime == "image/gif" -> GifToMp4Converter.convert(rawBytes, app)
                         srcMime.startsWith("image/") -> MediaCompressor.compressForContent(rawBytes, srcMime).asTriple()
                         else -> Triple(rawBytes, srcMime, "")
                     }

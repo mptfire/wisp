@@ -34,11 +34,16 @@ object CrashHandler {
         }
     }
 
+    private const val MAX_CRASH_LOG_CHARS = 65_536
+
     private val secretPatterns = listOf(
         Regex("nsec1[a-z0-9]{58}", RegexOption.IGNORE_CASE) to "nsec1[REDACTED]",
-        Regex("nostr\\+walletconnect://\\S+", RegexOption.IGNORE_CASE) to "nostr+walletconnect://[REDACTED]",
+        Regex("ncryptsec1[a-z0-9]{50,}", RegexOption.IGNORE_CASE) to "ncryptsec1[REDACTED]",
+        Regex("(?:nostr\\+walletconnect|nwc)://\\S+", RegexOption.IGNORE_CASE) to "nostr+walletconnect://[REDACTED]",
+        Regex("Authorization\\s*:\\s*(?:Nostr|Bearer)\\s+[A-Za-z0-9._~+/=-]+", RegexOption.IGNORE_CASE) to "Authorization: [REDACTED]",
         Regex("Bearer\\s+[A-Za-z0-9._~+/=-]+", RegexOption.IGNORE_CASE) to "Bearer [REDACTED]",
-        Regex("(secret|privkey|mnemonic)\\s*[=:]\\s*[^\\s,&\"']+", RegexOption.IGNORE_CASE) to "$1=[REDACTED]"
+        Regex("Nostr\\s+[A-Za-z0-9._~+/=-]{20,}", RegexOption.IGNORE_CASE) to "Nostr [REDACTED]",
+        Regex("(secret|privkey|mnemonic|passphrase|password|pin|token|authorization)\\s*[=:]\\s*[^\\s,&\"']+", RegexOption.IGNORE_CASE) to "$1=[REDACTED]"
     )
 
     internal fun redactSecrets(text: String): String {
@@ -69,7 +74,7 @@ object CrashHandler {
                 appendLine()
                 appendLine("Stack trace:")
                 appendLine(redactSecrets(throwable.stackTraceToString()))
-            }
+            }.take(MAX_CRASH_LOG_CHARS)
 
             File(context.filesDir, CRASH_LOG_FILE).writeText(log)
         } catch (_: Exception) {
@@ -152,16 +157,21 @@ object CrashHandler {
         relayPool: RelayPool,
         crashLog: String,
         relayListRepo: RelayListRepository? = null
-    ) {
-        try {
+    ): Boolean {
+        return try {
             val wrap = createCrashReportWrap(keyRepo, crashLog)
             val msg = ClientMessage.event(wrap)
             val targetRelays = resolveDeveloperDmRelays(relayPool, relayListRepo)
+            var sent = 0
             for (url in targetRelays) {
-                relayPool.sendToRelayOrEphemeral(url, msg, skipBadCheck = true, write = true)
+                if (relayPool.sendToRelayOrEphemeral(url, msg, skipBadCheck = true, write = true)) {
+                    sent++
+                }
             }
+            sent > 0
         } catch (e: Exception) {
             Log.w(TAG, "Failed to send crash report DM", e)
+            false
         }
     }
 }

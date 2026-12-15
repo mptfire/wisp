@@ -27,4 +27,23 @@ class BlossomAuthTest {
         assertEquals("expiration", tags[2][0])
         assertTrue(tags[2][1].toLong() > System.currentTimeMillis() / 1000)
     }
+
+    @Test
+    fun serverTagIncludedWhenProvidedAndParseServerListDropsCleartextHttp() {
+        val tags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "https://blossom.example/upload")
+        assertTrue(tags.any { it == listOf("server", "https://blossom.example") })
+
+        val kp = Keys.generate()
+        val ev = NostrEvent.create(
+            privkey = kp.privkey,
+            pubkey = kp.pubkey,
+            kind = Blossom.KIND_SERVER_LIST,
+            content = "",
+            tags = listOf(
+                listOf("server", "http://insecure.example"),
+                listOf("server", "https://safe.example")
+            )
+        )
+        assertEquals(listOf("https://safe.example/"), Blossom.parseServerList(ev))
+    }
 }

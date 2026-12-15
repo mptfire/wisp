@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "commitSha": "firewisp-top20-1788296824409",
+  "commitSha": "firewisp-eu19-1797105070921",
   "baseUrl": "https://firewisp.de/models",
   "pairs": [
     {
@@ -30,6 +30,96 @@
           "compressedSha256": "281a0c5440e2ad133bdd00481ff74027d9c9931a6f986d03fb811f4a492ed102",
           "compressedBytes": 434580,
           "location": "aren/vocab.aren.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "been",
+      "source": "be",
+      "target": "en",
+      "tier": "next26-distil-bt",
+      "totalCompressedBytes": 25282266,
+      "files": [
+        {
+          "name": "lex.50.50.been.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "536b0b7aed18dee1879c449c35d626b8fdba738f11a4380971d76afa9cfa8359",
+          "compressedBytes": 2182133,
+          "location": "been/lex.50.50.been.s2t.bin.gz"
+        },
+        {
+          "name": "model.been.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "4c67c2497ae726e32400e8c2dd92f17fac92e15aac8515562352fd2454667fcd",
+          "compressedBytes": 22664530,
+          "location": "been/model.been.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.been.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "5b34ef9ff5f6fd0321d72a08a1e84c9127c6373711f646ec68df451ea1e543ae",
+          "compressedBytes": 435603,
+          "location": "been/vocab.been.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "bgen",
+      "source": "bg",
+      "target": "en",
+      "tier": "retrain",
+      "totalCompressedBytes": 25021262,
+      "files": [
+        {
+          "name": "lex.50.50.bgen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "54e5f362ad9d24aa33e928cf388cc7f26269304ae86f862204ae755449cc8e61",
+          "compressedBytes": 2187053,
+          "location": "bgen/lex.50.50.bgen.s2t.bin.gz"
+        },
+        {
+          "name": "model.bgen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "7a16f2855a4d046f77deaa16105338bc29ed42d6eebd8a26908ea7e1da60b736",
+          "compressedBytes": 22399269,
+          "location": "bgen/model.bgen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.bgen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "405926c43e22c5eaaef6316c545dfbcf4017f492366a09b2c029921c6651b05d",
+          "compressedBytes": 434940,
+          "location": "bgen/vocab.bgen.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "caen",
+      "source": "ca",
+      "target": "en",
+      "tier": "target-side-dedup",
+      "totalCompressedBytes": 25454995,
+      "files": [
+        {
+          "name": "lex.50.50.caen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "3f8c8c81ab110e3dd77bca0c1b39e66e352cdf3da95e5275a148478cf81942f4",
+          "compressedBytes": 2257590,
+          "location": "caen/lex.50.50.caen.s2t.bin.gz"
+        },
+        {
+          "name": "model.caen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "7b27f998a05917ca3f854d1ac45e70f8b23119d3b132114b57cbaaafe6cc63d0",
+          "compressedBytes": 22787743,
+          "location": "caen/model.caen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.caen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "93398a42647c0af477281e9c2156f494641c18191800204b2516360ca1abb111",
+          "compressedBytes": 409662,
+          "location": "caen/vocab.caen.spm.gz"
         }
       ]
     },
@@ -64,6 +154,36 @@
       ]
     },
     {
+      "pair": "daen",
+      "source": "da",
+      "target": "en",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 15096083,
+      "files": [
+        {
+          "name": "lex.50.50.daen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "ab1656c067409541b3bdffd2878f3201ba51de70a42520da870de687ed37c0b8",
+          "compressedBytes": 2170970,
+          "location": "daen/lex.50.50.daen.s2t.bin.gz"
+        },
+        {
+          "name": "model.daen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "483abf1ae01a79f3231f22b5c0aa44b8696fa0d5527801c7588a07ae2700836e",
+          "compressedBytes": 12525769,
+          "location": "daen/model.daen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.daen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "b0055ebdf5291b666c33f15ef41abba6820c09703fff7f6b1fc2726fa10ede73",
+          "compressedBytes": 399344,
+          "location": "daen/vocab.daen.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "deen",
       "source": "de",
       "target": "en",
@@ -90,6 +210,36 @@
           "compressedSha256": "542375a01b3709808f3afc406b1a1995c37c3efb254b526e1f7446c912213584",
           "compressedBytes": 431657,
           "location": "deen/vocab.deen.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "elen",
+      "source": "el",
+      "target": "en",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 14966961,
+      "files": [
+        {
+          "name": "lex.50.50.elen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "eef43a7471758df2a43f505e5670f3509093ab6a0742a3110d873047cc0913af",
+          "compressedBytes": 1851246,
+          "location": "elen/lex.50.50.elen.s2t.bin.gz"
+        },
+        {
+          "name": "model.elen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "3a1d8af5cdf9ab4ace92dc988f496eb5d4e5c905834aa254b688c95a0fd5863f",
+          "compressedBytes": 12696541,
+          "location": "elen/model.elen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.elen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "076f2f01f855b08870083c569bd264d22e5bee3c35d30a1d16f7c42ae0bfc50f",
+          "compressedBytes": 419174,
+          "location": "elen/vocab.elen.spm.gz"
         }
       ]
     },
@@ -124,6 +274,156 @@
       ]
     },
     {
+      "pair": "enaz",
+      "source": "en",
+      "target": "az",
+      "tier": "next26",
+      "totalCompressedBytes": 25128598,
+      "files": [
+        {
+          "name": "lex.50.50.enaz.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "0549d1da8a27ec001ccdf0a23222b2d473a8c79201780b72ef4050f58ff5ddaa",
+          "compressedBytes": 1673403,
+          "location": "enaz/lex.50.50.enaz.s2t.bin.gz"
+        },
+        {
+          "name": "model.enaz.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "62e4fb429410269722bdb173dcae806498729283c74f57b9b8581da2de86554c",
+          "compressedBytes": 23035063,
+          "location": "enaz/model.enaz.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enaz.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "4e38edb28396535c8632677ae4f6d7b7ded62d982a695440ef6b9bf16334a9e4",
+          "compressedBytes": 420132,
+          "location": "enaz/vocab.enaz.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enbe",
+      "source": "en",
+      "target": "be",
+      "tier": "next26-beam4",
+      "totalCompressedBytes": 24631937,
+      "files": [
+        {
+          "name": "lex.50.50.enbe.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "efb5cf5599c41a2d7734c3021fd0c6be5281e4b4e960e2da552cbda8b4620288",
+          "compressedBytes": 1342392,
+          "location": "enbe/lex.50.50.enbe.s2t.bin.gz"
+        },
+        {
+          "name": "model.enbe.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "9e9e5666212faa538dfc81bb06032851243c4250f3807d37db35c9ddd5905b83",
+          "compressedBytes": 22851751,
+          "location": "enbe/model.enbe.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enbe.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "a53745ded24566724ae91a0e67e9a89df209e359ec50304d1b3ec775d3c62f98",
+          "compressedBytes": 437794,
+          "location": "enbe/vocab.enbe.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enbg",
+      "source": "en",
+      "target": "bg",
+      "tier": "retrain",
+      "totalCompressedBytes": 25415532,
+      "files": [
+        {
+          "name": "lex.50.50.enbg.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "622efe6dd21c6b142d87457be6d045fb18625b14dedc0ce7e875fe9ee3d5d05c",
+          "compressedBytes": 1548577,
+          "location": "enbg/lex.50.50.enbg.s2t.bin.gz"
+        },
+        {
+          "name": "model.enbg.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "ae4b41190c7a0ff662fcda88a2c22fb2f0e09a8f9f5bc28632b23236e1d3ac0b",
+          "compressedBytes": 23432015,
+          "location": "enbg/model.enbg.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enbg.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "6647c72913621a7edbf04923573a7967092f29d3f3b35f570b7edd076e2437c2",
+          "compressedBytes": 434940,
+          "location": "enbg/vocab.enbg.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enbs",
+      "source": "en",
+      "target": "bs",
+      "tier": "hbs-topk10",
+      "totalCompressedBytes": 25027895,
+      "files": [
+        {
+          "name": "lex.50.50.enbs.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "c7b27ab1102a5a6cf1ec24a0fe14c3f46e0e0910fd5a5e48507d79b1f11d112a",
+          "compressedBytes": 1682912,
+          "location": "enbs/lex.50.50.enbs.s2t.bin.gz"
+        },
+        {
+          "name": "model.enbs.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "b52aeed2c3e86a2278304fa2269d9904ed3feb51522c3b5997099c173650f098",
+          "compressedBytes": 22932779,
+          "location": "enbs/model.enbs.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enbs.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "b633dcfcedd4b6c5990159ec17eb127b601a5eeddc6f85ec744b4c394276ddf4",
+          "compressedBytes": 412204,
+          "location": "enbs/vocab.enbs.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enca",
+      "source": "en",
+      "target": "ca",
+      "tier": "short-sentences",
+      "totalCompressedBytes": 25670249,
+      "files": [
+        {
+          "name": "lex.50.50.enca.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "ee1445b2517bb5fc13312890d0154e847279e0a780d72ee5f3b5b13867ab84ce",
+          "compressedBytes": 2085904,
+          "location": "enca/lex.50.50.enca.s2t.bin.gz"
+        },
+        {
+          "name": "model.enca.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "78c40c9f71e3456021d7aadd4cfd4e0b3665bd202e31eb0da09d1b835503b28d",
+          "compressedBytes": 23174479,
+          "location": "enca/model.enca.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enca.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "873d5c52e9ff336a8dd24695de1ef4293c82f71e8e8a1c5370791292192c35d9",
+          "compressedBytes": 409866,
+          "location": "enca/vocab.enca.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "encs",
       "source": "en",
       "target": "cs",
@@ -150,6 +450,36 @@
           "compressedSha256": "3c516b08f5fc64b502a4bd2638b07d19b31f8e8247e5961a720f38bd4a1058cf",
           "compressedBytes": 430566,
           "location": "encs/vocab.encs.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enda",
+      "source": "en",
+      "target": "da",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 14705475,
+      "files": [
+        {
+          "name": "lex.50.50.enda.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "c3d79a2ba450f92ec7cb4f38a39d7b3e157417f6fb60d060fa6f3f2c05d31de9",
+          "compressedBytes": 1582768,
+          "location": "enda/lex.50.50.enda.s2t.bin.gz"
+        },
+        {
+          "name": "model.enda.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "5afaea5545cfc759ad1d2c320d17606e95efcfb0c6e4d9019903ee4c00b8091f",
+          "compressedBytes": 12723889,
+          "location": "enda/model.enda.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enda.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "2d9ff33c0adfc4a137ba0cc51f64e7886ae92dbd53fd718cce30fb6ec9aa33c2",
+          "compressedBytes": 398818,
+          "location": "enda/vocab.enda.spm.gz"
         }
       ]
     },
@@ -184,6 +514,36 @@
       ]
     },
     {
+      "pair": "enel",
+      "source": "en",
+      "target": "el",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 14579945,
+      "files": [
+        {
+          "name": "lex.50.50.enel.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "e03309c345e05bf23956a9e3d637d65cea1e75f323dbcb958c51cfb58397306a",
+          "compressedBytes": 1352643,
+          "location": "enel/lex.50.50.enel.s2t.bin.gz"
+        },
+        {
+          "name": "model.enel.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "cfe3af93ed24be241638ff246b716855bfcb7273b7a57c4fb6ac73bbe660479a",
+          "compressedBytes": 12808027,
+          "location": "enel/model.enel.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enel.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "bfbab13d4ff67e08e98e9203ab0d7efd02fa143614b3244da1902baf47793b26",
+          "compressedBytes": 419275,
+          "location": "enel/vocab.enel.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "enes",
       "source": "en",
       "target": "es",
@@ -210,6 +570,66 @@
           "compressedSha256": "388c761c26642c2c58bdeea488e400387782c90ab116c514bfa1fc5c33713c57",
           "compressedBytes": 427489,
           "location": "enes/vocab.enes.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enet",
+      "source": "en",
+      "target": "et",
+      "tier": "retrain",
+      "totalCompressedBytes": 25231423,
+      "files": [
+        {
+          "name": "lex.50.50.enet.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "9b1fd077aa1b6f77193caef680dfbfb21a783750d6bc94903c0ae9e83bc8d683",
+          "compressedBytes": 1865410,
+          "location": "enet/lex.50.50.enet.s2t.bin.gz"
+        },
+        {
+          "name": "model.enet.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "f65765a60a5ad5e0db457ee7aca053bd50fc5653b3d1edf3e3d11282db026580",
+          "compressedBytes": 22951751,
+          "location": "enet/model.enet.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enet.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "4fb13bc455726ffb3434a68bd210a83231198c9a62a059debf804821428044c4",
+          "compressedBytes": 414262,
+          "location": "enet/vocab.enet.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enfi",
+      "source": "en",
+      "target": "fi",
+      "tier": "retrain",
+      "totalCompressedBytes": 24869864,
+      "files": [
+        {
+          "name": "lex.50.50.enfi.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "c6b670273bdac5e96c78a2dd50c70a3b93bde60af6ead06ffb9f852c9e44c023",
+          "compressedBytes": 1875557,
+          "location": "enfi/lex.50.50.enfi.s2t.bin.gz"
+        },
+        {
+          "name": "model.enfi.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "e75f0b5e86b03273ac1cca68184544913a0ff6483d6f9a01defd19bf973e49cf",
+          "compressedBytes": 22580027,
+          "location": "enfi/model.enfi.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enfi.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "607524d7b6b8460d823c6b0e90a6593be682bc334a6f9c2c0f0d3767be66bdf9",
+          "compressedBytes": 414280,
+          "location": "enfi/vocab.enfi.spm.gz"
         }
       ]
     },
@@ -304,6 +724,36 @@
       ]
     },
     {
+      "pair": "enhu",
+      "source": "en",
+      "target": "hu",
+      "tier": "next26",
+      "totalCompressedBytes": 25106135,
+      "files": [
+        {
+          "name": "lex.50.50.enhu.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "b504786f6e25eb788272d07cdaa331f9ff7e15728d272c2420319b2b172cf0ef",
+          "compressedBytes": 1794658,
+          "location": "enhu/lex.50.50.enhu.s2t.bin.gz"
+        },
+        {
+          "name": "model.enhu.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "3c0d834c5b4542b5af34c2fe97cab15bd13f41192b4b5f1269c43d8376f8d5d8",
+          "compressedBytes": 22889950,
+          "location": "enhu/model.enhu.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enhu.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "a3d762e07561ede58968703ed9dbcb0b281fbb1a58c99160dd2cb1fffa2feb04",
+          "compressedBytes": 421527,
+          "location": "enhu/vocab.enhu.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "enid",
       "source": "en",
       "target": "id",
@@ -330,6 +780,36 @@
           "compressedSha256": "907dedaf701e344d17116a37fa3cd23d63655683543bcad1a6dc2f104e0c944d",
           "compressedBytes": 396903,
           "location": "enid/vocab.enid.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enis",
+      "source": "en",
+      "target": "is",
+      "tier": "docmt-vocab",
+      "totalCompressedBytes": 24979335,
+      "files": [
+        {
+          "name": "lex.50.50.enis.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "ac58e32149fde7fc848312ff4eb2b41679d08d2244ee329085d147bd776457e9",
+          "compressedBytes": 1977789,
+          "location": "enis/lex.50.50.enis.s2t.bin.gz"
+        },
+        {
+          "name": "model.enis.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "2197e9070d9da37ad15cd9b71650006bc1703ef84b09e136d25dbda025a793df",
+          "compressedBytes": 22588003,
+          "location": "enis/model.enis.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enis.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "38d5822b0b6de5198d28c0c60fd87b3957d2b02b1bc9882778e6cc04dc8a79db",
+          "compressedBytes": 413543,
+          "location": "enis/vocab.enis.spm.gz"
         }
       ]
     },
@@ -438,6 +918,96 @@
       ]
     },
     {
+      "pair": "enlt",
+      "source": "en",
+      "target": "lt",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 25038750,
+      "files": [
+        {
+          "name": "lex.50.50.enlt.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "50fac179bb99a9cabbe3dea1f7d23df50b8342cad4fe8fe4ba93ad31e36a867b",
+          "compressedBytes": 1769752,
+          "location": "enlt/lex.50.50.enlt.s2t.bin.gz"
+        },
+        {
+          "name": "model.enlt.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "5ad6f4e62d3ef8cc63310bcce79c69ea59c2c25bb7b966bcc269ca32dcacc004",
+          "compressedBytes": 22865642,
+          "location": "enlt/model.enlt.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enlt.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "a337b0ec21968a4dbdb147e755f9b34f59ae438192f7148da607dbae9c839b87",
+          "compressedBytes": 403356,
+          "location": "enlt/vocab.enlt.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "enlv",
+      "source": "en",
+      "target": "lv",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 25861087,
+      "files": [
+        {
+          "name": "lex.50.50.enlv.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "f5cdd08a781f95aaa8473c0286d4878a7935aedd591b4ce00abc2a30a5a0c5d9",
+          "compressedBytes": 1725879,
+          "location": "enlv/lex.50.50.enlv.s2t.bin.gz"
+        },
+        {
+          "name": "model.enlv.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "559b5f51424888b10b1872e7348906e946ac702d62b1ef9872ecb49ea865537d",
+          "compressedBytes": 23727668,
+          "location": "enlv/model.enlv.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enlv.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "9a76e5785b64445762b1771ba9c15468e20794530e332880a25999362c7c7774",
+          "compressedBytes": 407540,
+          "location": "enlv/vocab.enlv.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "ennb",
+      "source": "en",
+      "target": "nb",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 15316161,
+      "files": [
+        {
+          "name": "lex.50.50.ennb.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "167cf6486244d0058495f7705ceda5635a2c58a605c4ad39357622080cf4e93d",
+          "compressedBytes": 2193397,
+          "location": "ennb/lex.50.50.ennb.s2t.bin.gz"
+        },
+        {
+          "name": "model.ennb.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "c543860054818a8a5f6bf0fa782c9c538658b35bcb01bf0f56f7f880e25f6b7e",
+          "compressedBytes": 12713727,
+          "location": "ennb/model.ennb.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.ennb.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "76e2cc7654d8282a8dc5b139a78d047aa2e71563cf671bd15f4dfc9bfdf75dad",
+          "compressedBytes": 409037,
+          "location": "ennb/vocab.ennb.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "ennl",
       "source": "en",
       "target": "nl",
@@ -528,6 +1098,36 @@
       ]
     },
     {
+      "pair": "enro",
+      "source": "en",
+      "target": "ro",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 14450698,
+      "files": [
+        {
+          "name": "lex.50.50.enro.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "a64099f219a6e4eee89085283ace66e8f0171d43b168ba155dffc2fa4dcdc9b1",
+          "compressedBytes": 1846074,
+          "location": "enro/lex.50.50.enro.s2t.bin.gz"
+        },
+        {
+          "name": "model.enro.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "3596ee3bc1461c96f28edf200f4235fdfd4e0cb8434fa86ad04762d4a10d7a66",
+          "compressedBytes": 12207487,
+          "location": "enro/model.enro.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.enro.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "61a75f040f035844ec5d54edf5f80831cd8ad58bfa539a7e707a7f6a5bd25c63",
+          "compressedBytes": 397137,
+          "location": "enro/vocab.enro.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "enru",
       "source": "en",
       "target": "ru",
@@ -554,6 +1154,126 @@
           "compressedSha256": "3c47cddb76d981e7e5c202830c65c6a934915fd965c24daf81ad4bfe9b94ddd3",
           "compressedBytes": 435487,
           "location": "enru/vocab.enru.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "ensk",
+      "source": "en",
+      "target": "sk",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 25017423,
+      "files": [
+        {
+          "name": "lex.50.50.ensk.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "a772fa9a45d574bfedeeb6d92c7e7f8b0a8e765d5f7517cc62f8a847517a29b9",
+          "compressedBytes": 1708788,
+          "location": "ensk/lex.50.50.ensk.s2t.bin.gz"
+        },
+        {
+          "name": "model.ensk.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "71cec9a790bb24e673d47f41f2778491f5a84d00663fc739f94f50bcf0f49940",
+          "compressedBytes": 22902983,
+          "location": "ensk/model.ensk.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.ensk.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "8fe4f76b56a8fa4aa48c60433306f536d19805116e104fc8230b3681ee99a8ed",
+          "compressedBytes": 405652,
+          "location": "ensk/vocab.ensk.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "ensl",
+      "source": "en",
+      "target": "sl",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 24809638,
+      "files": [
+        {
+          "name": "lex.50.50.ensl.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "c7b803feb615b1442e1caf4c3a4d34fd7660dc31ac1088146ad410e338a5391a",
+          "compressedBytes": 1741316,
+          "location": "ensl/lex.50.50.ensl.s2t.bin.gz"
+        },
+        {
+          "name": "model.ensl.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "851c720e75803a92dae757086345cf5a3cd25740cc9990d08c42b234533d7601",
+          "compressedBytes": 22669559,
+          "location": "ensl/model.ensl.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.ensl.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "07d9137c7e54457325d6b5220382b5f184d34903fa99cabc10f7b98869220124",
+          "compressedBytes": 398763,
+          "location": "ensl/vocab.ensl.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "ensq",
+      "source": "en",
+      "target": "sq",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 15376815,
+      "files": [
+        {
+          "name": "lex.50.50.ensq.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "5574cfe5535581928b3bd7a84a064ae99e454662a28c8b25552de2aed2c8b685",
+          "compressedBytes": 1599959,
+          "location": "ensq/lex.50.50.ensq.s2t.bin.gz"
+        },
+        {
+          "name": "model.ensq.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "d4e05ecf916e215e0d94e411217100ddfe61a1ea8057d47b5aa6e0296fa32f19",
+          "compressedBytes": 13366206,
+          "location": "ensq/model.ensq.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.ensq.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "ad4bf4db75d99c491f6ab972deec4e9af3777b1721666c55f71bb01c7d92025d",
+          "compressedBytes": 410650,
+          "location": "ensq/vocab.ensq.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "ensr",
+      "source": "en",
+      "target": "sr",
+      "tier": "hbs-topk10",
+      "totalCompressedBytes": 24737527,
+      "files": [
+        {
+          "name": "lex.50.50.ensr.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "70f341b44df4810a74610acc8da8e2ccfb952ae429ce30bcc3eb1cfc88c6f44a",
+          "compressedBytes": 1289317,
+          "location": "ensr/lex.50.50.ensr.s2t.bin.gz"
+        },
+        {
+          "name": "model.ensr.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "ba59dc385a47f64260a19509e3710d32170abab0f2b89cfa5b74f5a6243ffc4c",
+          "compressedBytes": 23014587,
+          "location": "ensr/model.ensr.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.ensr.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "b4b18fbaea393097804f1bd2ea068a43700a5500569ec3499a27a98cd2aac328",
+          "compressedBytes": 433623,
+          "location": "ensr/vocab.ensr.spm.gz"
         }
       ]
     },
@@ -745,6 +1465,66 @@
       ]
     },
     {
+      "pair": "eten",
+      "source": "et",
+      "target": "en",
+      "tier": "retrain",
+      "totalCompressedBytes": 25520665,
+      "files": [
+        {
+          "name": "lex.50.50.eten.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "7e4df142ad4f27d18e3e7f38efb9f39ec1f8c110e6ef7633f6b284f00ecb1337",
+          "compressedBytes": 2321326,
+          "location": "eten/lex.50.50.eten.s2t.bin.gz"
+        },
+        {
+          "name": "model.eten.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "66d74dbc32b4ed8fe867fb466a7c4b8aaf7b13f66e4a8b7180b27b931fcb69b4",
+          "compressedBytes": 22785077,
+          "location": "eten/model.eten.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.eten.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "ae1edb16d6c7c7b9591f128038a98c4555ea3dfb9c0abfd80ee3bb4caebf8cae",
+          "compressedBytes": 414262,
+          "location": "eten/vocab.eten.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "fien",
+      "source": "fi",
+      "target": "en",
+      "tier": "retrain",
+      "totalCompressedBytes": 25930043,
+      "files": [
+        {
+          "name": "lex.50.50.fien.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "cfc9a2b2feeb41593e23291962bf274ba4d5400f395cbcfa1ed1c5b6eaa098a7",
+          "compressedBytes": 2580517,
+          "location": "fien/lex.50.50.fien.s2t.bin.gz"
+        },
+        {
+          "name": "model.fien.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "76a66ef31861fa6d3abf55f960165cb6b3dbffad8fc6371e1965dd4ec33a7bf5",
+          "compressedBytes": 22935246,
+          "location": "fien/model.fien.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.fien.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "520424fc428c6465d64a9d48c0d14cc7bc6565a172bf9edf9220f6c62219e479",
+          "compressedBytes": 414280,
+          "location": "fien/vocab.fien.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "fren",
       "source": "fr",
       "target": "en",
@@ -835,6 +1615,36 @@
       ]
     },
     {
+      "pair": "huen",
+      "source": "hu",
+      "target": "en",
+      "tier": "next26",
+      "totalCompressedBytes": 25438130,
+      "files": [
+        {
+          "name": "lex.50.50.huen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "1c3183ac06603c24bc591eb68f96bc8d7398a3e962ae406799b7fee064e2d35d",
+          "compressedBytes": 2433968,
+          "location": "huen/lex.50.50.huen.s2t.bin.gz"
+        },
+        {
+          "name": "model.huen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "d864f7fbac38f7c0e3d9472d5a66776130440f7505126dcbe2238b9ffe897e8f",
+          "compressedBytes": 22582446,
+          "location": "huen/model.huen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.huen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "60fee5e35a452369e2920f6e2377d0da59df673945137af90040bfd46b3d5f6a",
+          "compressedBytes": 421716,
+          "location": "huen/vocab.huen.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "iden",
       "source": "id",
       "target": "en",
@@ -861,6 +1671,36 @@
           "compressedSha256": "1dc26de63c151dd91f3bcaebe794044d1a37d5a7030097e35a148cbd0d1ef7b6",
           "compressedBytes": 397144,
           "location": "iden/vocab.iden.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "isen",
+      "source": "is",
+      "target": "en",
+      "tier": "docmt-vocab",
+      "totalCompressedBytes": 25654535,
+      "files": [
+        {
+          "name": "lex.50.50.isen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "a6a84f722b707da7684a47088ee569ebf8703ac210fa7655a871fa8fc4d0be95",
+          "compressedBytes": 2012853,
+          "location": "isen/lex.50.50.isen.s2t.bin.gz"
+        },
+        {
+          "name": "model.isen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "b718b397b3c5cd1227bdfff61f5103a63991f73ecd47d462cccafbdbda4647b2",
+          "compressedBytes": 23229378,
+          "location": "isen/model.isen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.isen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "410332d7d2821eda3697d7b69748fe11510eedcd8a62a4aa5b014fc5be16b728",
+          "compressedBytes": 412304,
+          "location": "isen/vocab.isen.spm.gz"
         }
       ]
     },
@@ -955,6 +1795,96 @@
       ]
     },
     {
+      "pair": "lten",
+      "source": "lt",
+      "target": "en",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 15284093,
+      "files": [
+        {
+          "name": "lex.50.50.lten.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "1851b00216bd8f6bac64223757fd547bb79e0b99b3a032078dab12f5f27a195e",
+          "compressedBytes": 2308876,
+          "location": "lten/lex.50.50.lten.s2t.bin.gz"
+        },
+        {
+          "name": "model.lten.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "88fa4bb09798d0f52d67f4f45a8540fdd4727bc1481cedc153dec4dc70ab892b",
+          "compressedBytes": 12571257,
+          "location": "lten/model.lten.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.lten.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "3be489b994ec61caa9ab9a0bd5cd6d5253daacf45f0cf7dcbc2bb56a8c25391c",
+          "compressedBytes": 403960,
+          "location": "lten/vocab.lten.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "lven",
+      "source": "lv",
+      "target": "en",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 15228176,
+      "files": [
+        {
+          "name": "lex.50.50.lven.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "720f6d513f64275daf17b7a9bf78835a442819fbf2d24ba199a3a1088349cfc0",
+          "compressedBytes": 2131786,
+          "location": "lven/lex.50.50.lven.s2t.bin.gz"
+        },
+        {
+          "name": "model.lven.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "81d5f3b41f22c1759ce1398769e7732d8eb59b6056d6c46ad915e6ace05c6e01",
+          "compressedBytes": 12689153,
+          "location": "lven/model.lven.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.lven.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "8d4e565e5f39f6e0d5033c4b2fdfc5c1e85a5857f28859765f98ced0366a4a8d",
+          "compressedBytes": 407237,
+          "location": "lven/vocab.lven.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "nben",
+      "source": "nb",
+      "target": "en",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 15911406,
+      "files": [
+        {
+          "name": "lex.50.50.nben.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "0b80d2283d85c453f02e5ec63488359247f3e47669ff2a5d01c9bebf54df20eb",
+          "compressedBytes": 2308582,
+          "location": "nben/lex.50.50.nben.s2t.bin.gz"
+        },
+        {
+          "name": "model.nben.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "61d94f5f3a514f6b54fa488f0de97ca8edea40509eab8bbfd3f25ba565353874",
+          "compressedBytes": 13193689,
+          "location": "nben/model.nben.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.nben.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "0801a124577a9f303084ac70c25513bbecf9e478d81493b97c0a8186a769e196",
+          "compressedBytes": 409135,
+          "location": "nben/vocab.nben.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "nlen",
       "source": "nl",
       "target": "en",
@@ -1045,6 +1975,36 @@
       ]
     },
     {
+      "pair": "roen",
+      "source": "ro",
+      "target": "en",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 15278473,
+      "files": [
+        {
+          "name": "lex.50.50.roen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "3b3fdee9bb65fe9053c4a1a5ae2bdfe6a4c251a329bd49b45ea9af8864baf7ea",
+          "compressedBytes": 2159556,
+          "location": "roen/lex.50.50.roen.s2t.bin.gz"
+        },
+        {
+          "name": "model.roen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "217b5a3bf0aed1a2c9c47259159a4ec09fa673bf10049d23fe15902147e66785",
+          "compressedBytes": 12722200,
+          "location": "roen/model.roen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.roen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "0f7ce73533f0c8549d8498c67e2db7502654a462ed81de687ba666dc4cf64706",
+          "compressedBytes": 396717,
+          "location": "roen/vocab.roen.spm.gz"
+        }
+      ]
+    },
+    {
       "pair": "ruen",
       "source": "ru",
       "target": "en",
@@ -1071,6 +2031,96 @@
           "compressedSha256": "9a5837d98337c4509ee67264f28819aeaaacc6de8e7b8b82a17fd7e700136d8e",
           "compressedBytes": 459307,
           "location": "ruen/vocab.ruen.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "sken",
+      "source": "sk",
+      "target": "en",
+      "tier": "spring-2024",
+      "totalCompressedBytes": 15574825,
+      "files": [
+        {
+          "name": "lex.50.50.sken.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "08fceba612fbf6f833ab188e1f7125c091656cdca2c886c84fca29e3960ddb16",
+          "compressedBytes": 2348184,
+          "location": "sken/lex.50.50.sken.s2t.bin.gz"
+        },
+        {
+          "name": "model.sken.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "5825c97bfc80435071da744ef05444119cac81f6bf80eeecd80098c741a04a4b",
+          "compressedBytes": 12821519,
+          "location": "sken/model.sken.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.sken.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "3954450491e4470532267c6af9ae05fc9dfc1a739c7fbea0dc0ea83cc3e1eba4",
+          "compressedBytes": 405122,
+          "location": "sken/vocab.sken.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "slen",
+      "source": "sl",
+      "target": "en",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 26267497,
+      "files": [
+        {
+          "name": "lex.50.50.slen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "09724499bd2a9abf5e2869642438adfc4a6e300069d0e0ec8ef18320441b58e6",
+          "compressedBytes": 2138548,
+          "location": "slen/lex.50.50.slen.s2t.bin.gz"
+        },
+        {
+          "name": "model.slen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "ea4929781045086ea37e689fda03dfb75e77e5abaa10a43ae0f8ea252c248040",
+          "compressedBytes": 23730414,
+          "location": "slen/model.slen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.slen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "2887bddbbd49efc3a26b1e787cb3fe2d343db05ec9f209413bd735e505144105",
+          "compressedBytes": 398535,
+          "location": "slen/vocab.slen.spm.gz"
+        }
+      ]
+    },
+    {
+      "pair": "sqen",
+      "source": "sq",
+      "target": "en",
+      "tier": "h1-2025",
+      "totalCompressedBytes": 15170001,
+      "files": [
+        {
+          "name": "lex.50.50.sqen.s2t.bin.gz",
+          "role": "shortlist",
+          "compressedSha256": "db1ffea7c7373f4e54074d08e4748f5d539c1e978cb26c3fc8dcdebeb1b5a4bd",
+          "compressedBytes": 2165940,
+          "location": "sqen/lex.50.50.sqen.s2t.bin.gz"
+        },
+        {
+          "name": "model.sqen.intgemm.alphas.bin.gz",
+          "role": "model",
+          "compressedSha256": "5cf0ca779d09e2c8af5a4b11c496db6cfcc86b059e762d8925a5d6cc33e2826a",
+          "compressedBytes": 12593638,
+          "location": "sqen/model.sqen.intgemm.alphas.bin.gz"
+        },
+        {
+          "name": "vocab.sqen.spm.gz",
+          "role": "vocab",
+          "compressedSha256": "b1d9e45bac3271e919939ca18688ccbf52d0e5d2bf901e4c55a2f17ecf9b00bd",
+          "compressedBytes": 410423,
+          "location": "sqen/vocab.sqen.spm.gz"
         }
       ]
     },

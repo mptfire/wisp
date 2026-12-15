@@ -73,9 +73,29 @@ class BlossomRepository(
     }
 
     fun saveBlossomServers(urls: List<String>) {
-        val list = urls.ifEmpty { listOf(Blossom.DEFAULT_SERVER) }
+        val sanitized = urls.mapNotNull { raw ->
+            val trimmed = raw.trim()
+            val parsed = trimmed.toHttpUrlOrNull()
+            if (parsed != null && parsed.isHttps) trimmed else null
+        }.distinct()
+        val list = sanitized.ifEmpty { listOf(Blossom.DEFAULT_SERVER) }
         prefs.edit().putString("blossom_servers", json.encodeToString(list)).apply()
         _servers.value = list
+    }
+
+    private fun validateHttpsServer(server: String): String {
+        val trimmed = server.trim().trimEnd('/')
+        val normalized = if (trimmed.equals("https://nostr.build", ignoreCase = true)) {
+            "https://blossom.band"
+        } else {
+            trimmed
+        }
+        val parsed = normalized.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("Invalid Blossom server URL")
+        if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+            throw IllegalArgumentException("Blossom server must use HTTPS")
+        }
+        return normalized
     }
 
     // In-memory reset only. `prefs` is shared with KeyRepository
@@ -108,29 +128,17 @@ class BlossomRepository(
         signer: NostrSigner? = null
     ): String = withContext(Dispatchers.IO) {
         val sha256Hex = Blossom.sha256Hex(fileBytes)
-        var mediaAuthHeader: String? = null
-        suspend fun getMediaAuthHeader(): String {
-            mediaAuthHeader?.let { return it }
-            val header = if (signer != null) {
-                Blossom.createMediaAuth(signer, sha256Hex)
-            } else {
-                val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
-                Blossom.createMediaAuth(keypair.privkey, keypair.pubkey, sha256Hex)
-            }
-            mediaAuthHeader = header
-            return header
+        suspend fun getMediaAuthHeader(server: String): String = if (signer != null) {
+            Blossom.createMediaAuth(signer, sha256Hex, server)
+        } else {
+            val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
+            Blossom.createMediaAuth(keypair.privkey, keypair.pubkey, sha256Hex, server)
         }
-        var uploadAuthHeader: String? = null
-        suspend fun getUploadAuthHeader(): String {
-            uploadAuthHeader?.let { return it }
-            val header = if (signer != null) {
-                Blossom.createUploadAuth(signer, sha256Hex)
-            } else {
-                val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
-                Blossom.createUploadAuth(keypair.privkey, keypair.pubkey, sha256Hex)
-            }
-            uploadAuthHeader = header
-            return header
+        suspend fun getUploadAuthHeader(server: String): String = if (signer != null) {
+            Blossom.createUploadAuth(signer, sha256Hex, server)
+        } else {
+            val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
+            Blossom.createUploadAuth(keypair.privkey, keypair.pubkey, sha256Hex, server)
         }
         val mediaType = mimeType.toMediaType()
         val body = fileBytes.toRequestBody(mediaType)
@@ -169,29 +177,17 @@ class BlossomRepository(
         signer: NostrSigner? = null
     ): String = withContext(Dispatchers.IO) {
         val sha256Hex = sha256HexFile(file)
-        var mediaAuthHeader: String? = null
-        suspend fun getMediaAuthHeader(): String {
-            mediaAuthHeader?.let { return it }
-            val header = if (signer != null) {
-                Blossom.createMediaAuth(signer, sha256Hex)
-            } else {
-                val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
-                Blossom.createMediaAuth(keypair.privkey, keypair.pubkey, sha256Hex)
-            }
-            mediaAuthHeader = header
-            return header
+        suspend fun getMediaAuthHeader(server: String): String = if (signer != null) {
+            Blossom.createMediaAuth(signer, sha256Hex, server)
+        } else {
+            val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
+            Blossom.createMediaAuth(keypair.privkey, keypair.pubkey, sha256Hex, server)
         }
-        var uploadAuthHeader: String? = null
-        suspend fun getUploadAuthHeader(): String {
-            uploadAuthHeader?.let { return it }
-            val header = if (signer != null) {
-                Blossom.createUploadAuth(signer, sha256Hex)
-            } else {
-                val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
-                Blossom.createUploadAuth(keypair.privkey, keypair.pubkey, sha256Hex)
-            }
-            uploadAuthHeader = header
-            return header
+        suspend fun getUploadAuthHeader(server: String): String = if (signer != null) {
+            Blossom.createUploadAuth(signer, sha256Hex, server)
+        } else {
+            val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
+            Blossom.createUploadAuth(keypair.privkey, keypair.pubkey, sha256Hex, server)
         }
         val body = file.asRequestBody(mimeType.toMediaType())
 
@@ -237,9 +233,9 @@ class BlossomRepository(
         val listUrl = "$normalizedServer/list/${pubkeyHex.lowercase()}"
         val authHeader = runCatching {
             if (signer != null) {
-                Blossom.createListAuth(signer)
+                Blossom.createListAuth(signer, normalizedServer)
             } else {
-                keyRepo.getKeypair()?.let { kp -> Blossom.createListAuth(kp.privkey, kp.pubkey) }
+                keyRepo.getKeypair()?.let { kp -> Blossom.createListAuth(kp.privkey, kp.pubkey, normalizedServer) }
             }
         }.getOrNull()
 
@@ -279,18 +275,19 @@ class BlossomRepository(
     private suspend fun uploadToServer(
         server: String,
         body: okhttp3.RequestBody,
-        getMediaAuthHeader: suspend () -> String,
+        getMediaAuthHeader: suspend (String) -> String,
         mimeType: String,
         expectedSha256Hex: String,
-        getUploadAuthHeader: suspend () -> String
+        getUploadAuthHeader: suspend (String) -> String
     ): String {
-        val serverKey = server.trimEnd('/').lowercase()
+        val normalizedServer = validateHttpsServer(server)
+        val serverKey = normalizedServer.lowercase()
         if (!mediaEndpointUnsupported.contains(serverKey)) {
-            val mediaUrl = server.trimEnd('/') + "/media"
+            val mediaUrl = "$normalizedServer/media"
             val mediaResult = uploadToEndpoint(
                 url = mediaUrl,
                 body = body,
-                authHeader = getMediaAuthHeader(),
+                authHeader = getMediaAuthHeader(normalizedServer),
                 mimeType = mimeType,
                 expectedSha256Hex = null,
                 unsupportedStatusCodes = setOf(404, 405, 501)
@@ -299,11 +296,11 @@ class BlossomRepository(
             mediaEndpointUnsupported.add(serverKey)
         }
 
-        val uploadUrl = server.trimEnd('/') + "/upload"
+        val uploadUrl = "$normalizedServer/upload"
         return uploadToEndpoint(
             url = uploadUrl,
             body = body,
-            authHeader = getUploadAuthHeader(),
+            authHeader = getUploadAuthHeader(normalizedServer),
             mimeType = mimeType,
             expectedSha256Hex = expectedSha256Hex
         ) ?: throw Exception("Upload failed: unsupported /upload endpoint")
@@ -373,12 +370,6 @@ class BlossomRepository(
     ): EncryptedUploadResult = withContext(Dispatchers.IO) {
         val encrypted = EncryptedMedia.encryptFile(fileBytes)
         val sha256Hex = encrypted.encryptedSha256Hex
-        val authHeader = if (signer != null) {
-            Blossom.createUploadAuth(signer, sha256Hex)
-        } else {
-            val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
-            Blossom.createUploadAuth(keypair.privkey, keypair.pubkey, sha256Hex)
-        }
         val body = encrypted.encryptedBytes.toRequestBody("application/octet-stream".toMediaType())
 
         val candidates = loadServers().map { url ->
@@ -390,7 +381,14 @@ class BlossomRepository(
         var lastException: Exception? = null
         for (server in candidates) {
             try {
-                val url = uploadToServerRaw(server, body, authHeader, sha256Hex)
+                val normalizedServer = validateHttpsServer(server)
+                val authHeader = if (signer != null) {
+                    Blossom.createUploadAuth(signer, sha256Hex, normalizedServer)
+                } else {
+                    val keypair = keyRepo.getKeypair() ?: throw IllegalStateException("Not logged in")
+                    Blossom.createUploadAuth(keypair.privkey, keypair.pubkey, sha256Hex, normalizedServer)
+                }
+                val url = uploadToServerRaw(normalizedServer, body, authHeader, sha256Hex)
                 return@withContext EncryptedUploadResult(
                     url = url,
                     keyHex = encrypted.keyHex,
@@ -418,7 +416,7 @@ class BlossomRepository(
         authHeader: String,
         expectedSha256Hex: String
     ): String {
-        val url = server.trimEnd('/') + "/upload"
+        val url = validateHttpsServer(server) + "/upload"
         val request = Request.Builder()
             .url(url)
             .put(body)

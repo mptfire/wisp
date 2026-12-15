@@ -167,6 +167,9 @@ fun DmConversationScreen(
     val totalRelayCount = (allParticipantRelays.values.sumOf { it.urls.size } + userDmRelays.size)
         .coerceAtLeast(peerDelivery.urls.size + userDmRelays.size)
     val context = LocalContext.current
+    val asciiEmoticonsEnabled = remember(context) {
+        com.wisp.app.repo.InterfacePreferences(context).isAsciiEmoticonsEnabled()
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia()
@@ -583,8 +586,13 @@ fun DmConversationScreen(
                                 value = dmTfv,
                                 onValueChange = { new ->
                                     if (!com.wisp.app.ui.component.NsecPasteGuard.blockIfNsec(dmTfv.text, new.text)) {
-                                        dmTfv = new
-                                        viewModel.updateMessageText(new.text)
+                                        val processed = if (asciiEmoticonsEnabled) {
+                                            com.wisp.app.ui.component.convertAsciiEmoticonOnSpace(new)
+                                        } else {
+                                            new
+                                        }
+                                        dmTfv = processed
+                                        viewModel.updateMessageText(processed.text)
                                     }
                                 },
                                 modifier = Modifier.weight(1f).heightIn(min = 28.dp).padding(top = 4.dp),
@@ -624,7 +632,16 @@ fun DmConversationScreen(
                                 }
                             } else {
                                 IconButton(
-                                    onClick = { viewModel.sendMessage(relayPool, signer, resolvedEmojis) },
+                                    onClick = {
+                                        if (asciiEmoticonsEnabled) {
+                                            val converted = com.wisp.app.ui.component.convertTrailingAsciiEmoticons(dmTfv.text)
+                                            if (converted != dmTfv.text) {
+                                                dmTfv = TextFieldValue(converted, TextRange(converted.length))
+                                                viewModel.updateMessageText(converted)
+                                            }
+                                        }
+                                        viewModel.sendMessage(relayPool, signer, resolvedEmojis)
+                                    },
                                     enabled = messageText.isNotBlank(),
                                     modifier = Modifier.size(32.dp)
                                 ) {

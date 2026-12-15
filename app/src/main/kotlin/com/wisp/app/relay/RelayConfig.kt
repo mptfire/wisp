@@ -69,7 +69,6 @@ data class RelayConfig(
             "wss://relay.snort.social",
             "wss://relay.ditto.pub",
             "wss://search.nos.today",
-            "wss://relay.nostr.wine",
             "wss://antiprimal.net"
         )
 
@@ -97,12 +96,23 @@ data class RelayConfig(
          */
         fun isValidUrl(url: String): Boolean {
             if (!url.startsWith("wss://")) return false
-            val afterScheme = url.removePrefix("wss://")
-            val hostPort = afterScheme.split("/", limit = 2)[0]
-            if (":" in hostPort) return false // has a port
-            val host = hostPort.lowercase()
-            if (host == "localhost" || host.endsWith(".localhost")) return false
+            if (url.any { it.isWhitespace() || it == '\\' }) return false
+            val authority = url.removePrefix("wss://")
+                .substringBefore('/')
+                .substringBefore('?')
+                .substringBefore('#')
+            if (authority.isEmpty() || ":" in authority || "@" in authority) return false
+            val parsed = ("https://" + url.removePrefix("wss://")).toHttpUrlOrNull() ?: return false
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+            val host = parsed.host.trim().lowercase().removeSuffix(".")
+            if (host.isEmpty() || host.length > 253) return false
+            if (host == "localhost" || host.endsWith(".localhost") ||
+                host.endsWith(".local") || host.endsWith(".internal")
+            ) return false
             if (IP_HOST_REGEX.matches(host)) return false
+            val labels = host.split('.')
+            if (labels.size < 2 || labels.any { it.isEmpty() }) return false
+            if (labels.all { it.all { ch -> ch.isDigit() } || it.startsWith("0x") }) return false
             return true
         }
 

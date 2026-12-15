@@ -383,8 +383,12 @@ private fun NsecQrDialog(nsec: String, avatarUrl: String? = null, onDismiss: () 
         bmp
     }
 
+    com.wisp.app.ui.component.SecureWhileVisible()
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+        ),
         title = { Text("Private key QR") },
         text = {
             Column(

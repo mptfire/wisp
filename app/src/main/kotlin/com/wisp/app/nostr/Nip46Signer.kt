@@ -143,7 +143,8 @@ class Nip46Signer(
                             val parsed = Nip46.parseResponseEvent(
                                 event = msg.event,
                                 clientPrivkey = clientPrivkey,
-                                expectedSignerPubkeyHex = session.remoteSignerPubkeyHex
+                                expectedSignerPubkeyHex = session.remoteSignerPubkeyHex,
+                                allowNip04 = session.useNip04
                             )
                             if (parsed == null) {
                                 Log.w(
@@ -154,7 +155,7 @@ class Nip46Signer(
                                 return@collect
                             }
                             val (resp, respondedNip04) = parsed
-                            if (respondedNip04) useNip04 = true
+                            if (session.useNip04 && respondedNip04) useNip04 = true
 
                             val authUrl = Nip46.extractSafeAuthUrl(resp)
                             if (authUrl != null) {

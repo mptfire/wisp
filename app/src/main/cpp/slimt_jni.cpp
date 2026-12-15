@@ -162,7 +162,7 @@ Java_com_wisp_app_translate_SlimtNative_nativeTranslate(
     }
     try {
         auto* service = reinterpret_cast<Async*>(servicePtr);
-        auto& model = *reinterpret_cast<std::shared_ptr<Model>*>(modelPtr);
+        auto model = *reinterpret_cast<std::shared_ptr<Model>*>(modelPtr);
         std::string source = byteArrayToStdString(env, textUtf8);
         Options options;
         Response resp = service->translate(model, std::move(source), options).future().get();
@@ -190,8 +190,8 @@ Java_com_wisp_app_translate_SlimtNative_nativePivotTranslate(
     }
     try {
         auto* service = reinterpret_cast<Async*>(servicePtr);
-        auto& first = *reinterpret_cast<std::shared_ptr<Model>*>(firstModelPtr);
-        auto& second = *reinterpret_cast<std::shared_ptr<Model>*>(secondModelPtr);
+        auto first = *reinterpret_cast<std::shared_ptr<Model>*>(firstModelPtr);
+        auto second = *reinterpret_cast<std::shared_ptr<Model>*>(secondModelPtr);
         std::string source = byteArrayToStdString(env, textUtf8);
         Options options;
         Response resp = service->pivot(first, second, std::move(source), options).future().get();

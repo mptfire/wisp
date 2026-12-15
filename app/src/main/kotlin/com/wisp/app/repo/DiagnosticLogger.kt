@@ -35,11 +35,25 @@ object DiagnosticLogger {
         if (isEnabled) openWriter(context)
     }
 
+    internal fun sanitizeLogSegment(value: String): String = buildString(value.length) {
+        for (ch in value) {
+            when {
+                ch == '\n' -> append("\\n")
+                ch == '\r' -> append("\\r")
+                ch == '\t' -> append("\\t")
+                ch.code < 0x20 || ch.code == 0x7F -> append('?')
+                else -> append(ch)
+            }
+        }
+    }
+
     fun log(tag: String, msg: String) {
         if (!isEnabled) return
+        val safeTag = sanitizeLogSegment(tag)
+        val safeMsg = com.wisp.app.CrashHandler.redactSecrets(sanitizeLogSegment(msg))
         synchronized(lock) {
             try {
-                writer?.appendLine("[${dateFormat.format(Date())}] $tag: $msg")
+                writer?.appendLine("[${dateFormat.format(Date())}] $safeTag: $safeMsg")
                 writer?.flush()
             } catch (e: Exception) {
                 Log.w("DiagLogger", "Write failed: ${e.message}")

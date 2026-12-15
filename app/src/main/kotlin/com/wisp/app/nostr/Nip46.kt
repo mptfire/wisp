@@ -252,14 +252,17 @@ object Nip46 {
     fun parseResponseEvent(
         event: NostrEvent,
         clientPrivkey: ByteArray,
-        expectedSignerPubkeyHex: String? = null
+        expectedSignerPubkeyHex: String? = null,
+        allowNip04: Boolean = true
     ): Pair<RpcResponse, Boolean>? {
         if (event.kind != KIND_NOSTR_CONNECT) return null
         if (expectedSignerPubkeyHex != null && !event.pubkey.equals(expectedSignerPubkeyHex, ignoreCase = true)) {
             return null
         }
+        if (!event.verifySignature()) return null
         return try {
             val (plaintext, usedNip04) = decryptPayload(event.content, clientPrivkey, event.pubkey)
+            if (usedNip04 && !allowNip04) return null
             val obj = json.parseToJsonElement(plaintext).jsonObject
             val id = obj["id"]?.jsonPrimitive?.content ?: return null
             val result = obj["result"]?.let { el ->
@@ -290,11 +293,14 @@ object Nip46 {
     fun parseNostrConnectHandshake(
         event: NostrEvent,
         clientPrivkey: ByteArray,
-        expectedSecret: String
+        expectedSecret: String,
+        allowNip04: Boolean = true
     ): NostrConnectHandshake? {
         if (event.kind != KIND_NOSTR_CONNECT) return null
+        if (!event.verifySignature()) return null
         return try {
             val (plaintext, usedNip04) = decryptPayload(event.content, clientPrivkey, event.pubkey)
+            if (usedNip04 && !allowNip04) return null
             val obj = json.parseToJsonElement(plaintext).jsonObject
             val id = obj["id"]?.jsonPrimitive?.content ?: return null
             val method = obj["method"]?.let { el ->

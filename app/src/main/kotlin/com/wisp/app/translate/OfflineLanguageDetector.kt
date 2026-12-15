@@ -442,13 +442,16 @@ object OfflineLanguageDetector {
 
         if (cyrillic >= 2 && (cyrillic * 3 >= totalLetters || cyrillic >= 4)) {
             val lower = text.lowercase(Locale.ROOT)
-            if (lower.any { it in "їєіґ" }) return "uk"
             if (lower.any { it == 'ў' }) return "be"
+            if (lower.any { it in "їєґ" }) return "uk"
             if (lower.any { it in "ђјљњћџ" }) return "sr"
             val russianSpecific = lower.count { it in "ыэё" }
             val bulgarianHints = lower.count { it == 'ъ' || it == 'щ' }
             val bgWords = Regex("""\b(това|съм|който|какво)\b""").containsMatchIn(lower)
             if ((bulgarianHints > 0 || bgWords) && russianSpecific == 0) return "bg"
+            if ('і' in lower) {
+                return if ('ы' in lower && 'и' !in lower) "be" else "uk"
+            }
             return "ru"
         }
 

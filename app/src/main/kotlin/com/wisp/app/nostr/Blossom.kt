@@ -26,7 +26,7 @@ object Blossom {
         return event.tags.mapNotNull { tag ->
             if (tag.size >= 2 && tag[0] == "server") {
                 val url = tag[1].toHttpUrlOrNull()
-                url?.toString()
+                if (url != null && url.isHttps) url.toString() else null
             } else {
                 null
             }
@@ -58,66 +58,91 @@ object Blossom {
     fun createUploadAuth(
         privkey: ByteArray,
         pubkey: ByteArray,
-        sha256Hex: String
-    ): String = createAuthHeader(privkey, pubkey, sha256Hex, AuthAction.UPLOAD)
+        sha256Hex: String,
+        server: String? = null
+    ): String = createAuthHeader(privkey, pubkey, sha256Hex, AuthAction.UPLOAD, server)
 
     fun createMediaAuth(
         privkey: ByteArray,
         pubkey: ByteArray,
-        sha256Hex: String
-    ): String = createAuthHeader(privkey, pubkey, sha256Hex, AuthAction.MEDIA)
+        sha256Hex: String,
+        server: String? = null
+    ): String = createAuthHeader(privkey, pubkey, sha256Hex, AuthAction.MEDIA, server)
 
-    fun createListAuth(privkey: ByteArray, pubkey: ByteArray): String =
-        createAuthHeader(privkey, pubkey, sha256Hex = null, action = AuthAction.LIST)
+    fun createListAuth(
+        privkey: ByteArray,
+        pubkey: ByteArray,
+        server: String? = null
+    ): String = createAuthHeader(privkey, pubkey, sha256Hex = null, action = AuthAction.LIST, server = server)
 
     private fun createAuthHeader(
         privkey: ByteArray,
         pubkey: ByteArray,
         sha256Hex: String?,
-        action: AuthAction
+        action: AuthAction,
+        server: String? = null
     ): String {
         val event = NostrEvent.create(
             privkey = privkey,
             pubkey = pubkey,
             kind = KIND_AUTH,
             content = if (action == AuthAction.LIST) "List blobs" else "Upload",
-            tags = authTags(sha256Hex, action)
+            tags = authTags(sha256Hex, action, server)
         )
         return encodeAuthHeader(event)
     }
 
     suspend fun createUploadAuth(
         signer: NostrSigner,
-        sha256Hex: String
-    ): String = createAuthHeader(signer, sha256Hex, AuthAction.UPLOAD)
+        sha256Hex: String,
+        server: String? = null
+    ): String = createAuthHeader(signer, sha256Hex, AuthAction.UPLOAD, server)
 
     suspend fun createMediaAuth(
         signer: NostrSigner,
-        sha256Hex: String
-    ): String = createAuthHeader(signer, sha256Hex, AuthAction.MEDIA)
+        sha256Hex: String,
+        server: String? = null
+    ): String = createAuthHeader(signer, sha256Hex, AuthAction.MEDIA, server)
 
-    suspend fun createListAuth(signer: NostrSigner): String =
-        createAuthHeader(signer, sha256Hex = null, action = AuthAction.LIST)
+    suspend fun createListAuth(
+        signer: NostrSigner,
+        server: String? = null
+    ): String = createAuthHeader(signer, sha256Hex = null, action = AuthAction.LIST, server = server)
 
     private suspend fun createAuthHeader(
         signer: NostrSigner,
         sha256Hex: String?,
-        action: AuthAction
+        action: AuthAction,
+        server: String? = null
     ): String {
         val event = signer.signEvent(
             kind = KIND_AUTH,
             content = if (action == AuthAction.LIST) "List blobs" else "Upload",
-            tags = authTags(sha256Hex, action)
+            tags = authTags(sha256Hex, action, server)
         )
         return encodeAuthHeader(event)
     }
 
-    internal fun authTags(sha256Hex: String?, action: AuthAction): List<List<String>> {
+    internal fun authTags(
+        sha256Hex: String?,
+        action: AuthAction,
+        server: String? = null
+    ): List<List<String>> {
         val expiration = (System.currentTimeMillis() / 1000 + 300).toString()
+        val normalizedServer = server?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            raw.toHttpUrlOrNull()?.let { u ->
+                val defaultPort = (u.isHttps && u.port == 443) || (!u.isHttps && u.port == 80)
+                val portSuffix = if (defaultPort) "" else ":${u.port}"
+                "${u.scheme}://${u.host}$portSuffix"
+            } ?: raw.trimEnd('/')
+        }
         return buildList {
             add(listOf("t", action.tagValue))
             if (!sha256Hex.isNullOrBlank()) {
                 add(listOf("x", sha256Hex))
+            }
+            if (!normalizedServer.isNullOrBlank()) {
+                add(listOf("server", normalizedServer))
             }
             add(listOf("expiration", expiration))
         }

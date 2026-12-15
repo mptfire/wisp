@@ -96,7 +96,7 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
             "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d", // fiatjaf
             "e2ccf7cf20403f3f2a4a55b328f0de3be38558a7d5f33632fdaaefc726c1c8eb"  // utxo
         )
-        private val ACTIVE_RELAYS = listOf("wss://premium.primal.net", "wss://nostr.wine", "wss://relay.wisp.talk", "wss://pyramid.fiatjaf.com")
+        private val ACTIVE_RELAYS = listOf("wss://premium.primal.net", "wss://relay.wisp.talk", "wss://pyramid.fiatjaf.com")
         private const val NEWS_RELAY = "wss://news.utxo.one"
     }
 
@@ -107,11 +107,25 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 _uploading.value = "Uploading..."
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw Exception("Cannot read file")
-                val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
-                val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
-                val url = blossomRepo.uploadMedia(bytes, mimeType, ext, signer)
+                val app = getApplication<Application>()
+                val (url, _, _) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.wisp.app.ui.util.MediaUploadHelper.validateReadableUri(app, uri)
+                    val raw = com.wisp.app.ui.util.MediaUploadHelper.openUriBytes(app, uri)
+                    val reportedMime = contentResolver.getType(uri) ?: "application/octet-stream"
+                    val srcMime = if (reportedMime == "application/octet-stream") {
+                        com.wisp.app.ui.util.MediaCompressor.sniffImageMime(raw) ?: reportedMime
+                    } else {
+                        reportedMime
+                    }
+                    if (!srcMime.startsWith("image/")) {
+                        throw IllegalArgumentException("Unsupported avatar format")
+                    }
+                    val (bytes, mime, ext) = when (srcMime) {
+                        "image/gif" -> com.wisp.app.ui.util.GifToMp4Converter.convert(raw, app)
+                        else -> com.wisp.app.ui.util.MediaCompressor.compressForProfile(raw, srcMime).asTriple()
+                    }
+                    Triple(blossomRepo.uploadMedia(bytes, mime, ext, signer), mime, ext)
+                }
                 _picture.value = url
                 _uploading.value = null
             } catch (e: Exception) {

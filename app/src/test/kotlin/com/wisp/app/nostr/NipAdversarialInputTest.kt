@@ -60,8 +60,23 @@ class NipAdversarialInputTest {
         assertFalse(RelayConfig.isValidUrl("ws://relay.example.com"))
         assertFalse(RelayConfig.isValidUrl("wss://[::1]"))
         assertFalse(RelayConfig.isValidUrl("WSS://RELAY.EXAMPLE.COM"))
-        // a normal host still passes
+        assertFalse(RelayConfig.isValidUrl("wss://127.0.0.1?x"))
+        assertFalse(RelayConfig.isValidUrl("wss://127.0.0.1#frag"))
+        assertFalse(RelayConfig.isValidUrl("wss://localhost?foo"))
+        assertFalse(RelayConfig.isValidUrl("wss://localhost."))
+        assertFalse(RelayConfig.isValidUrl("wss://relay.example.com@127.0.0.1"))
+        assertFalse(RelayConfig.isValidUrl("wss://user:pass@relay.example.com"))
+        assertFalse(RelayConfig.isValidUrl("wss://2130706433"))
+        assertFalse(RelayConfig.isValidUrl("wss://0x7f000001"))
+        assertFalse(RelayConfig.isValidUrl("wss://127.1"))
+        assertFalse(RelayConfig.isValidUrl("wss://evil.example\\@127.0.0.1"))
+        assertFalse(RelayConfig.isValidUrl("wss://nas.local"))
+        assertFalse(RelayConfig.isValidUrl("wss://metadata.internal"))
+        assertFalse(RelayConfig.isValidUrl("wss://intranet"))
+        // a normal host and onion still pass
         assertTrue(RelayConfig.isValidUrl("wss://relay.example.com"))
+        assertTrue(RelayConfig.isValidUrl("wss://abcdef123456.onion"))
+        assertFalse("wss://relay.nostr.wine" in RelayConfig.DEFAULT_SEARCH_RELAYS)
     }
 
     @Test fun safeHttpRejectsPrivateHosts() {

@@ -32,6 +32,7 @@ class WispApp : Application(), SingletonImageLoader.Factory {
 
     @Volatile private var cachedBlossomBaseClient: OkHttpClient? = null
     @Volatile private var cachedBlossomResolverClient: OkHttpClient? = null
+    @Volatile private var blossomResolver: BlossomUriResolver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -92,7 +93,8 @@ class WispApp : Application(), SingletonImageLoader.Factory {
             accountServers = {
                 BlossomRepository.readServersFromPrefs(context, keyRepo.getPubkeyHex())
             },
-        )
+            cacheDir = context.cacheDir.resolve("blossom_verified"),
+        ).also { blossomResolver = it }
         return ImageLoader.Builder(context)
             .components {
                 add(AnimatedImageDecoder.Factory())
@@ -114,17 +116,31 @@ class WispApp : Application(), SingletonImageLoader.Factory {
             .build()
     }
 
-    /** Rewrites `blossom:` model strings to their resolved https URL; every other request passes through. */
+    companion object {
+        fun clearImageAndMediaCaches(context: android.content.Context) {
+            runCatching {
+                val loader = SingletonImageLoader.get(context)
+                loader.memoryCache?.clear()
+                loader.diskCache?.clear()
+            }
+            (context.applicationContext as? WispApp)?.blossomResolver?.clearCache()
+            runCatching {
+                context.cacheDir.resolve("blossom_verified").deleteRecursively()
+            }
+        }
+    }
+
+    /** Rewrites `blossom:` model strings to their locally verified cached File; every other request passes through. */
     private class BlossomUriInterceptor(private val resolver: BlossomUriResolver) : Interceptor {
         override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
             val data = chain.request.data as? String
             if (data == null || !data.startsWith(BlossomUri.SCHEME, ignoreCase = true)) {
                 return chain.proceed()
             }
-            val resolved = resolver.resolve(data)
+            val verifiedFile = resolver.resolve(data)
                 // No server answered — proceed and let the fetch fail as a normal image error.
                 ?: return chain.proceed()
-            return chain.withRequest(chain.request.newBuilder().data(resolved).build()).proceed()
+            return chain.withRequest(chain.request.newBuilder().data(verifiedFile).build()).proceed()
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.wisp.app.nostr
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 /**
  * A BUD-10 `blossom:` media reference — `blossom:<sha256>[.<ext>][?params]`.
  * Content-addressed, so it names no server: resolution hints ride in the
@@ -17,11 +19,16 @@ data class BlossomUri(
     /**
      * The BUD-01 blob route on [server] — `https://<host>/<sha256>`, without
      * the extension: the bare hash is the canonical GET, and some servers 404
-     * the extended path. A hint that already carries a scheme is used as-is.
+     * the extended path. Cleartext `http://`, credentialed, or malformed server
+     * hints are rejected with `null`.
      */
-    fun candidateUrls(server: String): String {
-        val base = if ("://" in server) server.trimEnd('/') else "https://$server".trimEnd('/')
-        return "$base/$sha256"
+    fun candidateUrls(server: String): String? {
+        val trimmed = server.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it == '\\' }) return null
+        val withScheme = if ("://" in trimmed) trimmed else "https://$trimmed"
+        val parsed = withScheme.toHttpUrlOrNull() ?: return null
+        if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+        return "${parsed.toString().trimEnd('/')}/$sha256"
     }
 
     companion object {

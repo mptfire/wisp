@@ -1226,7 +1226,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         }
     )
     private val zapOriginScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
-    private val zapHttpClient by lazy { HttpClientFactory.getGeneralClient() }
+    private val zapHttpClient get() = HttpClientFactory.getGeneralClient()
 
     private fun receiptRecipient(receipt: NostrEvent): String? =
         receipt.tags.firstOrNull { it.size >= 2 && it[0] == "p" }?.get(1)?.lowercase()

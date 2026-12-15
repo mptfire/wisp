@@ -51,6 +51,9 @@ fun NcryptsecBackupDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isEncrypting) onDismiss() },
+        properties = androidx.compose.ui.window.DialogProperties(
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+        ),
         title = { Text("Encrypted backup (ncryptsec)") },
         text = {
             Column {

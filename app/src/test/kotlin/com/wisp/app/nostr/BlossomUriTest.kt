@@ -62,5 +62,9 @@ class BlossomUriTest {
             "https://cdn.satellite.earth/d819b922fbbf3a47e606dab12a6c316b9a0445ff4aa69d749d638ce83884cf1c",
             uri.candidateUrls("https://cdn.satellite.earth/")
         )
+        // Cleartext http:// and userinfo hints are rejected
+        assertNull(uri.candidateUrls("http://cdn.satellite.earth"))
+        assertNull(uri.candidateUrls("https://user:pass@cdn.satellite.earth"))
+        assertNull(uri.candidateUrls("evil.example\\@127.0.0.1"))
     }
 }

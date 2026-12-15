@@ -301,8 +301,12 @@ fun BunkerLoginDialog(
         }
     }
 
+    com.wisp.app.ui.component.SecureWhileVisible()
     AlertDialog(
         onDismissRequest = { if (!isConnecting || selectedTab == 1) onDismiss() },
+        properties = androidx.compose.ui.window.DialogProperties(
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+        ),
         title = { Text(stringResource(R.string.auth_bunker_dialog_title)) },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {

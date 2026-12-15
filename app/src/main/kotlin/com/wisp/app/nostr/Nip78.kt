@@ -28,9 +28,13 @@ object Nip78 {
      * plaintext doesn't look like a `nostr+walletconnect://` URI.
      */
     suspend fun decryptNwcBackup(signer: NostrSigner, event: NostrEvent): String? {
+        if (event.kind != KIND) return null
+        if (!event.pubkey.equals(signer.pubkeyHex, ignoreCase = true)) return null
+        if (event.tags.none { it.size >= 2 && it[0] == "d" && it[1] == NWC_BACKUP_D_TAG }) return null
         if (event.content.isBlank()) return null
+        if (!event.verifySignature()) return null
         return try {
-            val decrypted = signer.nip44Decrypt(event.content, event.pubkey).trim()
+            val decrypted = signer.nip44Decrypt(event.content, signer.pubkeyHex).trim()
             if (decrypted.startsWith("nostr+walletconnect://", ignoreCase = true)) decrypted else null
         } catch (_: Exception) {
             null

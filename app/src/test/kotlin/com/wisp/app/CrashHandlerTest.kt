@@ -22,14 +22,34 @@ class CrashHandlerTest {
     }
 
     @Test
-    fun `redactSecrets strips nsec nwc bearer and privkey fields`() {
+    fun `redactSecrets strips nsec ncryptsec nwc bearer nostr auth and secret fields`() {
+        val fakeB64 = "A".repeat(48)
         val raw = "nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9v9v9v " +
-            "nostr+walletconnect://abc?secret=xyz Bearer tok_123 privkey=deadbeef"
+            "ncryptsec1" + "q".repeat(58) + " " +
+            "nostr+walletconnect://abc?secret=xyz nwc://def?secret=123 " +
+            "Authorization: Nostr $fakeB64 Bearer tok_123 passphrase=hunter2 privkey=deadbeef"
         val redacted = CrashHandler.redactSecrets(raw)
         assertFalse(redacted.contains("nsec1qqqqqq"))
+        assertFalse(redacted.contains("ncryptsec1qqqq"))
         assertFalse(redacted.contains("nostr+walletconnect://abc"))
+        assertFalse(redacted.contains("nwc://def"))
+        assertFalse(redacted.contains(fakeB64))
         assertFalse(redacted.contains("tok_123"))
+        assertFalse(redacted.contains("hunter2"))
         assertFalse(redacted.contains("deadbeef"))
+    }
+
+    @Test
+    fun `diagnosticLogger sanitizeLogSegment escapes newlines and control chars`() {
+        val sanitized = com.wisp.app.repo.DiagnosticLogger.sanitizeLogSegment(
+            "bad\n[FAKE] 12:00\r\t\u001b[31mred\u0007"
+        )
+        assertFalse(sanitized.contains('\n'))
+        assertFalse(sanitized.contains('\r'))
+        assertFalse(sanitized.contains('\t'))
+        assertFalse(sanitized.contains('\u001b'))
+        assertFalse(sanitized.contains('\u0007'))
+        assertTrue(sanitized.contains("\\n[FAKE]"))
     }
 
     @Test

@@ -123,13 +123,16 @@ class RelayHealthTracker(
     /**
      * Mark a relay bad immediately due to a 5xx server error.
      */
-    @Synchronized
     fun onServerError(url: String, httpCode: Int) {
         val now = System.currentTimeMillis()
-        if (badRelays.contains(url, now)) return
-        badRelays.add(url, "Server error HTTP $httpCode", now)
+        val added = synchronized(this) {
+            if (badRelays.contains(url, now)) return@synchronized false
+            badRelays.add(url, "Server error HTTP $httpCode", now)
+            saveToPrefs()
+            true
+        }
+        if (!added) return
         onBadRelaysChanged?.invoke()
-        saveToPrefs()
         Log.w(TAG, "Relay marked BAD: $url (HTTP $httpCode)")
     }
 

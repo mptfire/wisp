@@ -364,7 +364,7 @@ class FeedViewModel(
     val activeWalletProvider: WalletProvider
         get() = nwcRepo
 
-    val zapSender = ZapSender(keyRepo, { activeWalletProvider }, relayPool, relayListRepo, HttpClientFactory.createRelayClient(), interfacePrefs)
+    val zapSender = ZapSender(keyRepo, { activeWalletProvider }, relayPool, relayListRepo, { HttpClientFactory.getGeneralClient() }, interfacePrefs)
     val powManager = PowManager(powPrefs::getNoteDifficulty, { eventRepo.notePublisher })
 
     init { startPublications() }

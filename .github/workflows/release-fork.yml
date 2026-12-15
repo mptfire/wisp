@@ -18,13 +18,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   OBX_DISABLE_ANALYTICS: 'true'
 
 jobs:
   release:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -60,12 +62,31 @@ jobs:
         run: |
           DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/9-robolectric-4913185-2-i7"
           BASE="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/9-robolectric-4913185-2-i7"
+          JAR_FILE="android-all-instrumented-9-robolectric-4913185-2-i7.jar"
+          POM_FILE="android-all-instrumented-9-robolectric-4913185-2-i7.pom"
+          JAR_SHA="dbb1c88987b54cef3132695a1b4d2f4851ba06286a6fa7d15772f98fd1f0cdf7"
+          POM_SHA="2b53c723d90304666cc9c3332f260e58b40e13a25713de025783d46080128a66"
           mkdir -p "$DIR"
-          for f in android-all-instrumented-9-robolectric-4913185-2-i7.jar android-all-instrumented-9-robolectric-4913185-2-i7.pom; do
-            if [ ! -s "$DIR/$f" ]; then
-              curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$f" -o "$DIR/$f"
+          verify_and_fetch() {
+            local name="$1"
+            local expected_sha="$2"
+            local dest="$DIR/$name"
+            if [ -s "$dest" ]; then
+              if ! echo "$expected_sha  $dest" | sha256sum -c --status; then
+                echo "Cached $name checksum mismatch; purging" >&2
+                rm -f "$dest"
+              fi
             fi
-          done
+            if [ ! -s "$dest" ]; then
+              local tmp
+              tmp="$(mktemp "$DIR/.${name}.XXXXXX")"
+              curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$name" -o "$tmp"
+              echo "$expected_sha  $tmp" | sha256sum -c -
+              mv -f "$tmp" "$dest"
+            fi
+          }
+          verify_and_fetch "$JAR_FILE" "$JAR_SHA"
+          verify_and_fetch "$POM_FILE" "$POM_SHA"
 
       - name: Unit test gate
         timeout-minutes: 8

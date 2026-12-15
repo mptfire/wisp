@@ -1,10 +1,11 @@
 package com.wisp.app.translate
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Executors
 
 interface TranslationEngine {
     suspend fun translate(pairDir: File, pairId: String, text: String): String
@@ -19,13 +20,20 @@ interface TranslationEngine {
     fun close()
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class SlimtTranslationEngine(
     private val maxCachedModels: Int = 2,
     private val workers: Int = 2
 ) : TranslationEngine {
 
-    private val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
+    init {
+        require(maxCachedModels >= 2) { "Pivot translation requires at least 2 cached models" }
+    }
+
+    private val nativeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "wisp-slimt-native").apply { isDaemon = true }
+    }
+    private val dispatcher: CoroutineDispatcher = nativeExecutor.asCoroutineDispatcher()
+    @Volatile private var closed = false
     private var servicePtr: Long = 0L
 
     private val modelCache = object : LinkedHashMap<String, Long>(4, 0.75f, true) {
@@ -40,6 +48,7 @@ class SlimtTranslationEngine(
 
     override suspend fun translate(pairDir: File, pairId: String, text: String): String =
         withContext(dispatcher) {
+            if (closed) throw CancellationException("Translation engine closed")
             if (text.isBlank()) return@withContext text
             val svc = ensureService()
             val model = getOrLoadModel(pairDir, pairId)
@@ -54,6 +63,7 @@ class SlimtTranslationEngine(
         secondPairId: String,
         text: String
     ): String = withContext(dispatcher) {
+        if (closed) throw CancellationException("Translation engine closed")
         if (text.isBlank()) return@withContext text
         val svc = ensureService()
         val first = getOrLoadModel(firstPairDir, firstPairId)
@@ -63,26 +73,35 @@ class SlimtTranslationEngine(
     }
 
     override fun evictPair(pairId: String) {
-        val ptr = synchronized(modelCache) { modelCache.remove(pairId) }
-        if (ptr != null && ptr != 0L) {
-            SlimtNative.nativeDestroyModel(ptr)
+        if (closed || nativeExecutor.isShutdown) return
+        runCatching {
+            nativeExecutor.execute {
+                val ptr = modelCache.remove(pairId)
+                if (ptr != null && ptr != 0L) {
+                    SlimtNative.nativeDestroyModel(ptr)
+                }
+            }
         }
     }
 
     override fun close() {
-        val modelsToDestroy: List<Long>
-        val svcToDestroy: Long
-        synchronized(modelCache) {
-            modelsToDestroy = modelCache.values.toList()
-            modelCache.clear()
-            svcToDestroy = servicePtr
-            servicePtr = 0L
+        if (closed) return
+        closed = true
+        runCatching {
+            nativeExecutor.execute {
+                val modelsToDestroy = modelCache.values.toList()
+                modelCache.clear()
+                val svcToDestroy = servicePtr
+                servicePtr = 0L
+                modelsToDestroy.forEach { if (it != 0L) SlimtNative.nativeDestroyModel(it) }
+                if (svcToDestroy != 0L) SlimtNative.nativeDestroyService(svcToDestroy)
+            }
         }
-        modelsToDestroy.forEach { if (it != 0L) SlimtNative.nativeDestroyModel(it) }
-        if (svcToDestroy != 0L) SlimtNative.nativeDestroyService(svcToDestroy)
+        nativeExecutor.shutdown()
     }
 
     private fun ensureService(): Long {
+        if (closed) throw CancellationException("Translation engine closed")
         SlimtNative.ensureLoaded()
         if (servicePtr == 0L) {
             servicePtr = SlimtNative.nativeCreateService(workers)
@@ -92,9 +111,7 @@ class SlimtTranslationEngine(
     }
 
     private fun getOrLoadModel(pairDir: File, pairId: String): Long {
-        synchronized(modelCache) {
-            modelCache[pairId]?.let { return it }
-        }
+        modelCache[pairId]?.let { return it }
         val files = pairDir.listFiles()?.filter { it.isFile }.orEmpty()
         val modelFile = files.firstOrNull { it.name.startsWith("model.") && it.name.endsWith(".bin") }
             ?: error("Missing model binary in ${pairDir.name}")
@@ -115,9 +132,7 @@ class SlimtTranslationEngine(
             targetVocabPath = targetVocabPath
         )
         check(ptr != 0L) { "Failed to load translation model for $pairId" }
-        synchronized(modelCache) {
-            modelCache[pairId] = ptr
-        }
+        modelCache[pairId] = ptr
         return ptr
     }
 }

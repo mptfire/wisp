@@ -219,4 +219,61 @@ class Nip46HardeningTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun rejectsForgedSignatureAndRuntimeNip04Downgrade() {
+        val clientKeys = Keys.generate()
+        val signerKeys = Keys.generate()
+        val signerPubHex = signerKeys.pubkey.toHex()
+        val clientPubHex = clientKeys.pubkey.toHex()
+
+        val payload = """{"id":"rpc-1","result":"ok"}"""
+        val nip44Cipher = Nip46.encryptPayload(payload, signerKeys.privkey, clientPubHex, useNip04 = false)
+        val validEv = NostrEvent.create(
+            privkey = signerKeys.privkey,
+            pubkey = signerKeys.pubkey,
+            kind = Nip46.KIND_NOSTR_CONNECT,
+            content = nip44Cipher,
+            tags = listOf(listOf("p", clientPubHex))
+        )
+        org.junit.Assert.assertNotNull(
+            Nip46.parseResponseEvent(validEv, clientKeys.privkey, signerPubHex, allowNip04 = false)
+        )
+
+        // Tampered Schnorr signature on kind-24133 response must be rejected
+        val badSigEv = validEv.copy(sig = "0".repeat(128))
+        org.junit.Assert.assertNull(
+            Nip46.parseResponseEvent(badSigEv, clientKeys.privkey, signerPubHex, allowNip04 = true)
+        )
+
+        // Tampered Schnorr signature on kind-24133 nostrconnect handshake must be rejected
+        val hsPayload = """{"id":"hs-1","result":"mysecret"}"""
+        val hsCipher = Nip46.encryptPayload(hsPayload, signerKeys.privkey, clientPubHex, useNip04 = false)
+        val hsEv = NostrEvent.create(
+            privkey = signerKeys.privkey,
+            pubkey = signerKeys.pubkey,
+            kind = Nip46.KIND_NOSTR_CONNECT,
+            content = hsCipher,
+            tags = listOf(listOf("p", clientPubHex))
+        )
+        org.junit.Assert.assertNull(
+            Nip46.parseNostrConnectHandshake(hsEv.copy(sig = "0".repeat(128)), clientKeys.privkey, "mysecret")
+        )
+
+        // Legacy NIP-04 ?iv= response must be rejected when allowNip04 = false
+        val nip04Cipher = Nip46.encryptPayload(payload, signerKeys.privkey, clientPubHex, useNip04 = true)
+        val nip04Ev = NostrEvent.create(
+            privkey = signerKeys.privkey,
+            pubkey = signerKeys.pubkey,
+            kind = Nip46.KIND_NOSTR_CONNECT,
+            content = nip04Cipher,
+            tags = listOf(listOf("p", clientPubHex))
+        )
+        org.junit.Assert.assertNull(
+            Nip46.parseResponseEvent(nip04Ev, clientKeys.privkey, signerPubHex, allowNip04 = false)
+        )
+        org.junit.Assert.assertNotNull(
+            Nip46.parseResponseEvent(nip04Ev, clientKeys.privkey, signerPubHex, allowNip04 = true)
+        )
+    }
 }

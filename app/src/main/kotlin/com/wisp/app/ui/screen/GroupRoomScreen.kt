@@ -213,6 +213,10 @@ fun GroupRoomScreen(
     var searchCurrentIndex by remember { mutableIntStateOf(0) }
 
     // BasicTextField state for GIF keyboard support via contentReceiver
+    val composerContext = androidx.compose.ui.platform.LocalContext.current
+    val asciiEmoticonsEnabled = remember(composerContext) {
+        com.wisp.app.repo.InterfacePreferences(composerContext).isAsciiEmoticonsEnabled()
+    }
     val textFieldState = remember { TextFieldState() }
     val groupEmojiTransformation = remember(resolvedEmojis) {
         MentionOutputTransformation(resolveDisplayName = { null }, resolvedEmojis = resolvedEmojis)
@@ -235,13 +239,27 @@ fun GroupRoomScreen(
     }
 
     // Sync TextFieldState → ViewModel (user typing / GIF keyboard insertions)
-    LaunchedEffect(textFieldState) {
+    LaunchedEffect(textFieldState, asciiEmoticonsEnabled) {
         snapshotFlow {
             textFieldState.text.toString() to textFieldState.selection
         }.collect { (text, selection) ->
             if (text != messageText) {
-                viewModel.updateText(text)
-                tfv = TextFieldValue(text, selection)
+                val processed = if (asciiEmoticonsEnabled) {
+                    com.wisp.app.ui.component.convertAsciiEmoticonOnSpace(TextFieldValue(text, selection))
+                } else {
+                    TextFieldValue(text, selection)
+                }
+                if (processed.text != text) {
+                    textFieldState.edit {
+                        replace(0, length, processed.text)
+                        this.selection = processed.selection
+                    }
+                    viewModel.updateText(processed.text)
+                    tfv = processed
+                } else {
+                    viewModel.updateText(text)
+                    tfv = TextFieldValue(text, selection)
+                }
             }
         }
     }
@@ -837,6 +855,12 @@ fun GroupRoomScreen(
                                         } else {
                                             IconButton(
                                                 onClick = {
+                                                    if (asciiEmoticonsEnabled) {
+                                                        val converted = com.wisp.app.ui.component.convertTrailingAsciiEmoticons(messageText)
+                                                        if (converted != messageText) {
+                                                            viewModel.updateText(converted)
+                                                        }
+                                                    }
                                                     viewModel.sendMessage(relayPool, signer, resolvedEmojis)
                                                 },
                                                 enabled = sendEnabled,

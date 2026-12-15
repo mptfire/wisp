@@ -1,3 +1,20 @@
+## Fire Wisp 1.3.13 (versionCode 104)
+
+- **19 European Translation Languages (40 → 75 Offline Pairs)**:
+  - Updated the bundled offline translation manifest to `firewisp-eu19` (75 bidirectional pairs including Romanian, Bulgarian, Greek, Hungarian, Slovak, Slovenian, Finnish, Estonian, Latvian, Lithuanian, Danish, Norwegian Bokmål, Catalan, Basque/Albanian/Belarusian/Ukrainian parity), and ported the Belarusian/Ukrainian Cyrillic script disambiguation fix so Belarusian (`ў`, shared `і` + `ы`) is no longer misdetected as Ukrainian.
+- **Paywalled NIP-42 AUTH & Tor Network Hardening**:
+  - Added 6-hour NIP-11 caching and paywall-aware NIP-42 AUTH policy (`RelayAuthPolicy`) so unapproved paywalled relays stop nagging with auth prompts; persisted NIP-42 AUTH denials (`Deny` is remembered across reconnects and restarts), suppressed write-restricted/unreachable-NIP-11 DM delivery relays, auto-suppressed relays returning paywall/whitelist rejections, and retired paid/unresolvable `nostr.wine` defaults.
+  - Replaced retained direct `OkHttpClient` instances across zaps and HLS liveness probes so mid-session Tor toggles rotate every outbound HTTP client cleanly; replaced string-split relay checks with OkHttp URL validation.
+  - Fixed a monitor lock-order deadlock between `RelayHealthTracker` and `RelayPool.authLock` that could freeze the UI during relay 5xx churn.
+- **Chat Composers & ASCII Smileys**:
+  - Wired ASCII emoticon (`:)` → `😊`) auto-conversion into 1:1 DM and Group chat composers (both on space and on send), honouring the Appearance toggle.
+- **Signer, NWC Restore, Blossom & Privacy Security Hardening**:
+  - Verified external NIP-55 ContentProvider package ownership before silent signer queries; enforced kind-24133 Schnorr signatures and blocked silent runtime NIP-04 downgrade in NIP-46 bunkers; enforced `event.pubkey == userPubkey` + signature verification before NWC NIP-78 backup restore.
+  - Bound Blossom `kind: 24242` authorizations per server, enforced HTTPS before Blossom uploads and `blossom:` URI hints, cached SHA-256-verified Blossom blobs locally with strict byte caps (eliminating duplicate unverified fetches), and wiped Coil disk/memory caches, verified Blossom files, and decrypted DM bitmaps across logout and account switching.
+  - Serialized native `slimt` translation inference/teardown on a single dedicated dispatcher; added fail-closed EXIF stripping on onboarding avatars and image decode failures with bounded stream reads; hardened `FLAG_SECURE` window refcounting across secret dialogs and login sheets; gated Media3 `WispPlaybackService` access; escaped control/newline characters in diagnostic logs; expanded crash-report secret redaction; and pinned Robolectric SDK SHA-256 checksums in CI.
+
+---
+
 ## Fire Wisp 1.3.12 (versionCode 103)
 
 - **Custom Navigation Icons & Cleaner Chrome**:

@@ -572,7 +572,10 @@ private fun NostrLoginSheet(
 
     ModalBottomSheet(
         onDismissRequest = { if (!isCreating) onDismiss() },
-        sheetState = sheetState
+        sheetState = sheetState,
+        properties = androidx.compose.material3.ModalBottomSheetProperties(
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+        )
     ) {
         Column(
             modifier = Modifier

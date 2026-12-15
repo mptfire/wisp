@@ -793,6 +793,10 @@ private fun formatTime(epoch: Long): String {
 /** In-memory LRU cache for decrypted media bitmaps. ~32 MB max. */
 private val decryptedBitmapCache = LruCache<String, Bitmap>(32)
 
+internal fun clearDecryptedDmBitmapCache() {
+    decryptedBitmapCache.evictAll()
+}
+
 private const val MAX_DM_MEDIA_BYTES = 25 * 1024 * 1024
 private const val MAX_DM_IMAGE_PIXELS = 16L * 1024 * 1024
 private const val MAX_DM_IMAGE_DIM = 16_384

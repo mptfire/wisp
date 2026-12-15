@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
 
 data class RelayInfo(
     val name: String?,
@@ -33,9 +34,50 @@ data class RelayInfo(
 }
 
 object Nip11 {
+    private const val RELAY_INFO_TTL_MS = 6L * 60L * 60L * 1000L
+    private const val NEGATIVE_TTL_MS = 5L * 60L * 1000L
+
+    private data class CachedRelayInfo(val info: RelayInfo?, val fetchedAtMs: Long)
+
     private val json = Json { ignoreUnknownKeys = true }
+    private val cache = ConcurrentHashMap<String, CachedRelayInfo>()
     private val httpClient
         get() = com.wisp.app.relay.HttpClientFactory.getGeneralClient()
+
+    private fun cacheKey(url: String): String = url.trim().trimEnd('/').lowercase()
+
+    fun getCachedRelayInfo(url: String, nowMs: Long = System.currentTimeMillis()): RelayInfo? {
+        val entry = cache[cacheKey(url)] ?: return null
+        val ttl = if (entry.info != null) RELAY_INFO_TTL_MS else NEGATIVE_TTL_MS
+        if (nowMs - entry.fetchedAtMs >= ttl) return null
+        return entry.info
+    }
+
+    internal fun hasValidCacheEntry(url: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val entry = cache[cacheKey(url)] ?: return false
+        val ttl = if (entry.info != null) RELAY_INFO_TTL_MS else NEGATIVE_TTL_MS
+        return nowMs - entry.fetchedAtMs < ttl
+    }
+
+    fun clearCache() {
+        cache.clear()
+    }
+
+    suspend fun fetchRelayInfoCached(
+        url: String,
+        httpClient: OkHttpClient? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        fetcher: (suspend (String) -> RelayInfo?)? = null
+    ): RelayInfo? {
+        val key = cacheKey(url)
+        cache[key]?.let { entry ->
+            val ttl = if (entry.info != null) RELAY_INFO_TTL_MS else NEGATIVE_TTL_MS
+            if (nowMs - entry.fetchedAtMs < ttl) return entry.info
+        }
+        val info = if (fetcher != null) fetcher(url) else fetchRelayInfo(url, httpClient)
+        cache[key] = CachedRelayInfo(info, nowMs)
+        return info
+    }
 
     suspend fun fetchRelayInfo(url: String, httpClient: OkHttpClient? = null): RelayInfo? {
         val client = httpClient ?: this.httpClient

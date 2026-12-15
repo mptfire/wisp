@@ -15,9 +15,18 @@ class ZapSender(
     private val getWalletProvider: () -> WalletProvider,
     private val relayPool: RelayPool,
     private val relayListRepo: RelayListRepository,
-    private val httpClient: OkHttpClient,
+    private val httpClientProvider: () -> OkHttpClient,
     private val interfacePrefs: InterfacePreferences
 ) {
+    constructor(
+        keyRepo: KeyRepository,
+        getWalletProvider: () -> WalletProvider,
+        relayPool: RelayPool,
+        relayListRepo: RelayListRepository,
+        httpClient: OkHttpClient,
+        interfacePrefs: InterfacePreferences
+    ) : this(keyRepo, getWalletProvider, relayPool, relayListRepo, { httpClient }, interfacePrefs)
+
     var signer: NostrSigner? = null
 
     companion object {
@@ -104,7 +113,7 @@ class ZapSender(
         eventCreatedAt: Long? = null
     ): Result<Unit> {
         // 1. LNURL discovery
-        val payInfo = Nip57.resolveLud16(recipientLud16, httpClient)
+        val payInfo = Nip57.resolveLud16(recipientLud16, httpClientProvider())
             ?: return Result.failure(Exception("Could not resolve lightning address"))
 
         if (!payInfo.allowsNostr) {
@@ -218,7 +227,7 @@ class ZapSender(
         }
 
         // 3. Fetch invoice from LNURL callback
-        val bolt11 = Nip57.fetchInvoice(payInfo.callback, amountMsats, zapRequest, httpClient)
+        val bolt11 = Nip57.fetchInvoice(payInfo.callback, amountMsats, zapRequest, httpClientProvider())
             ?: return Result.failure(Exception("Could not get invoice from lightning provider"))
 
         // 4. Verify the invoice is the one this zap asked for. The callback

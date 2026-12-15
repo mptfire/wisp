@@ -19,7 +19,7 @@ class RelayInfoRepository {
     suspend fun prefetchAll(urls: List<String>) {
         withContext(Dispatchers.IO) {
             urls.forEach { url ->
-                if (!cache.containsKey(url)) {
+                if (getInfo(url) == null && !Nip11.hasValidCacheEntry(url)) {
                     fetchAndCache(url)
                 }
             }
@@ -27,25 +27,30 @@ class RelayInfoRepository {
     }
 
     private suspend fun fetchAndCache(url: String): RelayInfo? {
-        if (cache.containsKey(url)) return cache[url]
-        val info = Nip11.fetchRelayInfo(url)
+        val cachedValid = Nip11.hasValidCacheEntry(url)
+        if (cachedValid) {
+            Nip11.getCachedRelayInfo(url)?.let {
+                cache[url] = it
+                return it
+            }
+        }
+        val info = Nip11.fetchRelayInfoCached(url)
         if (info != null) {
             cache[url] = info
             val icon = info.icon ?: faviconUrl(url)
             if (icon != null) iconCache[url] = icon
         } else {
-            // Still try favicon fallback
+            cache.remove(url)
             val favicon = faviconUrl(url)
             if (favicon != null) iconCache[url] = favicon
-            cache[url] = RelayInfo(name = null, icon = null, description = null)
         }
         return info
     }
 
     fun getIconUrl(url: String): String? = iconCache[url]
 
-    /** Synchronous access to cached RelayInfo. Returns null if not yet fetched. */
-    fun getInfo(url: String): RelayInfo? = cache[url]
+    /** Synchronous access to cached RelayInfo. Returns null if not yet fetched or expired. */
+    fun getInfo(url: String): RelayInfo? = Nip11.getCachedRelayInfo(url) ?: cache[url]
 
     /** Fetch relay info if not cached, then return it. */
     suspend fun fetchInfo(url: String): RelayInfo? = fetchAndCache(url)

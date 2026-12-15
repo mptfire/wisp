@@ -50,22 +50,60 @@ object MediaUploadHelper {
         }
     }
 
-    fun openUriBytes(context: Context, uri: Uri): ByteArray {
+    const val MAX_IMAGE_BYTES = 25 * 1024 * 1024
+    const val MAX_FILE_BYTES = 256L * 1024 * 1024
+
+    internal fun readStreamCapped(input: java.io.InputStream, maxBytes: Int = MAX_IMAGE_BYTES): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes.toLong()) {
+                throw java.io.IOException("Selected file exceeds ${maxBytes / (1024 * 1024)} MB limit")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    internal fun copyStreamCapped(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        maxBytes: Long = MAX_FILE_BYTES
+    ): Long {
+        val buf = ByteArray(16_384)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw java.io.IOException("Selected file exceeds ${maxBytes / (1024 * 1024)} MB limit")
+            }
+            output.write(buf, 0, n)
+        }
+        return total
+    }
+
+    fun openUriBytes(context: Context, uri: Uri, maxBytes: Int = MAX_IMAGE_BYTES): ByteArray {
         val resolver = context.contentResolver
         var lastError: Throwable? = null
         runCatching {
-            resolver.openInputStream(uri)?.use { return it.readBytes() }
+            resolver.openInputStream(uri)?.use { return readStreamCapped(it, maxBytes) }
         }.onFailure { lastError = it }
 
         runCatching {
             resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
-                afd.createInputStream().use { return it.readBytes() }
+                afd.createInputStream().use { return readStreamCapped(it, maxBytes) }
             }
         }.onFailure { lastError = it }
 
         runCatching {
             resolver.openTypedAssetFileDescriptor(uri, "*/*", null)?.use { afd ->
-                afd.createInputStream().use { return it.readBytes() }
+                afd.createInputStream().use { return readStreamCapped(it, maxBytes) }
             }
         }.onFailure { lastError = it }
 
@@ -79,7 +117,7 @@ object MediaUploadHelper {
         throw java.io.IOException(err?.message ?: "Cannot read file", err)
     }
 
-    fun copyUriToTempFile(context: Context, uri: Uri, ext: String): File {
+    fun copyUriToTempFile(context: Context, uri: Uri, ext: String, maxBytes: Long = MAX_FILE_BYTES): File {
         context.cacheDir.mkdirs()
         val tmp = File.createTempFile("upload_", ".$ext", context.cacheDir)
         val resolver = context.contentResolver
@@ -87,7 +125,7 @@ object MediaUploadHelper {
 
         val copied = runCatching {
             resolver.openInputStream(uri)?.use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
+                tmp.outputStream().use { output -> copyStreamCapped(input, output, maxBytes) }
                 true
             } ?: false
         }.onFailure { lastError = it }.getOrDefault(false)
@@ -96,7 +134,7 @@ object MediaUploadHelper {
         val copiedAfd = runCatching {
             resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
                 afd.createInputStream().use { input ->
-                    tmp.outputStream().use { output -> input.copyTo(output) }
+                    tmp.outputStream().use { output -> copyStreamCapped(input, output, maxBytes) }
                 }
                 true
             } ?: false
@@ -106,7 +144,7 @@ object MediaUploadHelper {
         val copiedTyped = runCatching {
             resolver.openTypedAssetFileDescriptor(uri, "*/*", null)?.use { afd ->
                 afd.createInputStream().use { input ->
-                    tmp.outputStream().use { output -> input.copyTo(output) }
+                    tmp.outputStream().use { output -> copyStreamCapped(input, output, maxBytes) }
                 }
                 true
             } ?: false
@@ -132,7 +170,17 @@ object MediaUploadHelper {
     ): UploadedMediaResult = withContext(Dispatchers.IO) {
         validateReadableUri(context, uri)
         val resolver = context.contentResolver
-        val rawMime = resolver.getType(uri) ?: "application/octet-stream"
+        val reportedMime = resolver.getType(uri) ?: "application/octet-stream"
+        val headerMime = if (reportedMime == "application/octet-stream") {
+            runCatching {
+                resolver.openInputStream(uri)?.use { input ->
+                    val head = ByteArray(16)
+                    val n = input.read(head)
+                    if (n > 0) MediaCompressor.sniffImageMime(head.copyOf(n)) else null
+                }
+            }.getOrNull()
+        } else null
+        val rawMime = headerMime ?: reportedMime
         val rawExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(rawMime) ?: "bin"
 
         when {

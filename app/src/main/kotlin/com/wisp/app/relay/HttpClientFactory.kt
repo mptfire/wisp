@@ -114,6 +114,7 @@ object HttpClientFactory {
             dmMediaClient = null
             relayClient = null
         }
+        com.wisp.app.nostr.Nip11.clearCache()
         thread(name = "tor-client-shutdown") {
             old.forEach { runCatching { safeShutdownClient(it) } }
         }
