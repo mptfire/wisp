@@ -39,7 +39,7 @@ interface NotePublicationTransport {
     suspend fun send(relayUrl: String, event: NostrEvent): Boolean
 }
 
-/** Own public posts only. This deliberately excludes private rumors, DMs and scheduled posts. */
+/** Own public posts only. This deliberately excludes private rumors and DMs. */
 class NotePublisher(
     val accountPubkey: String?,
     private val store: NotePublicationStore,

@@ -168,17 +168,6 @@ class RelayPool(
 
     fun isAuthenticated(url: String): Boolean = url in authenticatedRelays
 
-    /**
-     * Pre-approve auth for a relay (e.g. scheduler relay) so that when it sends an AUTH
-     * challenge it is auto-signed without prompting the user. Must be called before connecting.
-     */
-    fun autoApproveRelayAuth(url: String) {
-        val key = authKey(url)
-        dmDeliveryTargets.add(key)
-        userApprovedAuthRelays.add(key)
-        userDeniedAuthRelays.remove(key)
-    }
-
     @Volatile var appIsActive = false
         set(value) {
             field = value

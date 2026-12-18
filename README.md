@@ -50,7 +50,7 @@ Recovery data belongs to each account and is removed after an accepted [NIP-01 O
 
 Recovery storage allows up to 100 unconfirmed posts per account. When full, new publication fails with an explanation and keeps the draft; existing posts can still be rebroadcast or deleted. Deleted posts and invalid payload files are removed. Existing stores above the limit retain their pending posts and reject new ones until space is available.
 
-The composer completes after the post is saved; relay results cannot close another screen or clear a newer draft. Interrupted posts remain available for manual rebroadcast after a restart. Account changes and PoW cancellation stop previous operations without deleting saved posts. Leaving the editor during the undo countdown or signing cancels that attempt and keeps the draft. Reconnecting does not automatically resend them. Private replies, DMs and scheduled posts retain their existing delivery paths.
+The composer completes after the post is saved; relay results cannot close another screen or clear a newer draft. Interrupted posts remain available for manual rebroadcast after a restart. Account changes and PoW cancellation stop previous operations without deleting saved posts. Leaving the editor during the undo countdown or signing cancels that attempt and keeps the draft. Reconnecting does not automatically resend them. Private replies and DMs retain their existing delivery paths.
 
 ### Privacy & Private Messaging
 
@@ -166,7 +166,7 @@ Wisp follows an MVVM architecture with clear layer separation:
 ├──────────────────────────────────────────────────────┤
 │                    Protocol Layer                     │
 │   Nip01 Nip02 Nip04 Nip05 Nip09 Nip10 Nip11 Nip13     │
-│   Nip17 Nip18 Nip19 Nip25 Nip29 Nip30 Nip37 Nip42     │
+│   Nip17 Nip18 Nip19 Nip25 Nip29 Nip30 Nip42           │
 │   Nip44 Nip47 Nip51 Nip53 Nip57 Nip65 Nip68 Nip69     │
 │   Nip71 Nip78 Nip88 + Blossom, Bolt11, NostrSigner    │
 ├──────────────────────────────────────────────────────┤

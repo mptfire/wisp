@@ -813,7 +813,7 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         postNow?.complete(Unit)
     }
 
-    /** Positive = saved public post or existing private/scheduled delivery, 0 = failure, -1 = PoW handoff. */
+    /** Positive = saved public post or existing private delivery, 0 = failure, -1 = PoW handoff. */
     private suspend fun publishNote(
         content: String,
         signer: NostrSigner,
@@ -849,7 +849,7 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         }
 
         // NIP-17 private reply: gift-wrap to the recipient's DM relays instead of publishing
-        // publicly. The compose UI hides the toggle in gallery/poll/schedule/quote modes, so we
+        // publicly. The compose UI hides the toggle in gallery/poll/quote modes, so we
         // branch before those tag-building paths and emit just the reply + mentions + hashtags
         // + emojis inside the encrypted rumor.
         if (replyTo != null && _privateReply.value) {

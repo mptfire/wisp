@@ -13,7 +13,6 @@
     <string name="drawer_set_up_wallet">NWC</string>
     <string name="drawer_feeds">Fluxuri</string>
     <string name="drawer_lists">Liste</string>
-    <string name="drawer_drafts">Ciorne și programate</string>
     <string name="drawer_tor">Tor</string>
     <string name="tor_status_connecting">Conectare %1$d%%</string>
     <string name="tor_status_on">Activ</string>

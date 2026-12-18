@@ -401,7 +401,7 @@ fun ComposeScreen(
                         maxLines = 8
                     )
 
-                    // Toolbar row: NSFW, PoW, Schedule only
+                    // Toolbar row: NSFW, PoW
                     Spacer(Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -811,7 +811,7 @@ fun ComposeScreen(
                         }
 
                         // Private reply toggle: only meaningful for replies in plain text mode
-                        // (private replies don't carry gallery/poll/schedule/quote payloads in v1).
+                        // (private replies don't carry gallery/poll/quote payloads in v1).
                         if (replyTo != null && quoteTo == null && !galleryMode && !pollEnabled) {
                             IconButton(onClick = {
                                 // Locked toggles short-circuit in the VM, so the state stays ON.

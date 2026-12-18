@@ -1019,8 +1019,8 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         seenEventIds.add(event.id)
         eventCache[event.id] = event
         trackIncoming(event)
-        // Don't persist future-dated notes — scheduled posts fetched from the scheduler
-        // relay would poison the ObjectBox cache and the feed's since filter on next boot.
+        // Don't persist future-dated notes — they would poison the ObjectBox cache and the
+        // feed's since filter on next boot.
         if (event.created_at <= System.currentTimeMillis() / 1000 + 30) {
             eventPersistence?.persistEvent(event)
         }
@@ -1971,7 +1971,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         for ((_, event) in snapshot) {
             if (event.kind != 1 && event.kind != 20 && event.kind != 21 && event.kind != 22 && event.kind != 1068 && event.kind != 6969 && event.kind != 30023) continue
             if (event.created_at < sinceTimestamp) continue
-            if (event.created_at > System.currentTimeMillis() / 1000 + 30) continue  // skip future-dated (scheduled) notes
+            if (event.created_at > System.currentTimeMillis() / 1000 + 30) continue  // skip future-dated notes
             if (muteRepo?.isEventMuted(event) == true) continue
             if (muteRepo?.isBlocked(event.pubkey) == true) continue
             if (deletedEventsRepo?.isDeleted(event.id) == true) continue

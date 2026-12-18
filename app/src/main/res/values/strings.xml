@@ -13,7 +13,6 @@
     <string name="drawer_set_up_wallet">NWC</string>
     <string name="drawer_feeds">Feeds</string>
     <string name="drawer_lists">Lists</string>
-    <string name="drawer_drafts">Drafts &amp; Scheduled</string>
     <string name="drawer_tor">Tor</string>
     <string name="tor_status_connecting">Connecting %1$d%%</string>
     <string name="tor_status_on">Active</string>
@@ -109,7 +108,6 @@
     <string name="btn_continue">Continue</string>
     <string name="btn_lets_go">Let\'s go</string>
     <string name="btn_save_profile">Save Profile</string>
-    <string name="btn_save_draft">Save draft</string>
     <string name="compose_new_post">New Post</string>
     <string name="new_group_dm">New Group DM</string>
     <string name="compose_reply">Reply</string>
@@ -124,8 +122,6 @@
     <string name="compose_publishing">Publishing…</string>
     <string name="compose_uploading">Uploading…</string>
     <string name="compose_mining">Mining in progress…</string>
-    <string name="compose_scheduling">Scheduling…</string>
-    <string name="compose_schedule_post">Schedule Post</string>
     <string name="compose_post_now">Post now (%d)</string>
     <string name="compose_replying_to">Replying to </string>
     <string name="content_marked_nsfw">Marked as NSFW</string>
@@ -835,17 +831,9 @@
     <string name="profile_crawling_still">Still crawling or account too new</string>
     <string name="profile_crawling_no_results">No ranked results yet. Check back later.</string>
 
-    <!-- Drafts & Scheduled -->
-    <string name="drafts_scheduled_title">Drafts &amp; Scheduled</string>
-    <string name="drafts_tab">Drafts</string>
-    <string name="scheduled_tab">Scheduled</string>
-    <string name="no_drafts_saved">No drafts saved</string>
-    <string name="no_scheduled_posts">No scheduled posts</string>
-    <string name="draft_label">Draft</string>
+    <!-- Misc labels -->
     <string name="reply_label">Reply</string>
-    <string name="delete_draft">Delete draft</string>
     <string name="empty_content">(empty)</string>
-    <string name="remove_from_schedule">Remove from schedule</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">Diagnostics</string>
@@ -858,11 +846,8 @@
     <!-- Compose Errors -->
     <string name="error_post_empty">Post cannot be empty</string>
     <string name="error_not_logged_in">Not logged in</string>
-    <string name="error_schedule_date_required">Pick a date and time to schedule</string>
-    <string name="error_schedule_future">Scheduled time must be in the future</string>
     <string name="error_publish_failed">Failed to publish: %s</string>
     <string name="error_poll_options">Poll needs at least 2 options</string>
-    <string name="error_scheduler_relay">Could not connect to scheduler relay</string>
     <string name="error_no_relays_connected">No relays connected — note was not published</string>
 
     <!-- Logout Warning -->
