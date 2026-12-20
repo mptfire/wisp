@@ -69,7 +69,7 @@ enum class NotificationTimeframe(val label: String, val durationSeconds: Long?) 
 }
 
 enum class NotificationAudienceFilter(val labelResId: Int) {
-    HOME(R.string.nav_home),
+    HOME(R.string.notif_audience_your_feed),
     FOLLOWS(R.string.tab_follows),
     EXTENDED(R.string.tab_extended),
     LIST(R.string.tab_list)
@@ -211,26 +211,35 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val emptyNotificationsFlow = MutableStateFlow<List<NotificationGroup>>(emptyList())
+    private val emptyUnreadFlow = MutableStateFlow(false)
+    private val emptyFlatFlow = MutableStateFlow<List<FlatNotificationItem>>(emptyList())
+    private val emptyListsFlow = MutableStateFlow<List<FollowSet>>(emptyList())
+    private val emptyFollowListFlow = MutableStateFlow<List<com.wisp.app.nostr.Nip02.FollowEntry>>(emptyList())
+    private val emptyExtendedNetworkFlow = MutableStateFlow<com.wisp.app.repo.ExtendedNetworkCache?>(null)
+    private val emptyUnitSharedFlow = MutableSharedFlow<Unit>()
+    private val emptyIntSharedFlow = MutableSharedFlow<Int>()
+
     val notifications: StateFlow<List<NotificationGroup>>
-        get() = notifRepo?.notifications ?: MutableStateFlow(emptyList())
+        get() = notifRepo?.notifications ?: emptyNotificationsFlow
 
     val hasUnread: StateFlow<Boolean>
-        get() = notifRepo?.hasUnread ?: MutableStateFlow(false)
+        get() = notifRepo?.hasUnread ?: emptyUnreadFlow
 
     val zapReceived: SharedFlow<Unit>
-        get() = notifRepo?.zapReceived ?: MutableSharedFlow()
+        get() = notifRepo?.zapReceived ?: emptyUnitSharedFlow
 
     val replyReceived: SharedFlow<Unit>
-        get() = notifRepo?.replyReceived ?: MutableSharedFlow()
+        get() = notifRepo?.replyReceived ?: emptyUnitSharedFlow
 
     val notifReceived: SharedFlow<Int>
-        get() = notifRepo?.notifReceived ?: MutableSharedFlow()
+        get() = notifRepo?.notifReceived ?: emptyIntSharedFlow
 
     val dmReceived: SharedFlow<Unit>
-        get() = dmRepo?.dmReceived ?: MutableSharedFlow()
+        get() = dmRepo?.dmReceived ?: emptyUnitSharedFlow
 
     val flatNotifications: StateFlow<List<FlatNotificationItem>>
-        get() = notifRepo?.flatNotifications ?: MutableStateFlow(emptyList())
+        get() = notifRepo?.flatNotifications ?: emptyFlatFlow
 
     val eventRepository: EventRepository?
         get() = eventRepo
@@ -248,7 +257,10 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     val selectedList: StateFlow<FollowSet?> = _selectedList
 
     val ownLists: StateFlow<List<FollowSet>>
-        get() = listRepo?.ownLists ?: MutableStateFlow(emptyList())
+        get() = listRepo?.ownLists ?: emptyListsFlow
+
+    private val _scopedFlatNotifications = MutableStateFlow<List<FlatNotificationItem>>(emptyList())
+    val scopedFlatNotifications: StateFlow<List<FlatNotificationItem>> = _scopedFlatNotifications
 
     private val _combinedSummary = MutableStateFlow(NotificationSummary())
     val summary: StateFlow<NotificationSummary> = _combinedSummary
@@ -393,6 +405,21 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     private fun autoExpands(item: FlatNotificationItem): Boolean =
         item.type != NotificationType.DM
 
+    /**
+     * Resets account-scoped UI filter state when switching or logging out of accounts
+     * so private NIP-51 lists and row expansion state never leak across accounts.
+     */
+    fun resetForAccountSwitch() {
+        _selectedList.value = null
+        _audienceFilter.value = NotificationAudienceFilter.HOME
+        _timeframe.value = NotificationTimeframe.H24
+        _collapsedItemIds.value = emptySet()
+        _expandedItemId.value = null
+        _scopedFlatNotifications.value = emptyList()
+    }
+
+    private var combinesStarted = false
+
     fun init(
         notificationRepository: NotificationRepository,
         eventRepository: EventRepository,
@@ -423,9 +450,12 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
                 mentionSearchRepo!!.candidates.collect { _mentionCandidates.value = it }
             }
         }
-        startPeriodicRefresh()
-        startFilterCombine()
-        startSummaryCombine()
+        if (!combinesStarted) {
+            combinesStarted = true
+            startPeriodicRefresh()
+            startFilterCombine()
+            startSummaryCombine()
+        }
     }
 
     private fun startPeriodicRefresh() {
@@ -438,7 +468,7 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val dmNotifications: StateFlow<List<FlatNotificationItem>>
-        get() = dmRepo?.dmNotifications ?: MutableStateFlow(emptyList())
+        get() = dmRepo?.dmNotifications ?: emptyFlatFlow
 
     private fun notifTypeToFilter(type: NotificationType): NotificationFilter? = when (type) {
         NotificationType.REPLY -> NotificationFilter.REPLIES
@@ -459,22 +489,46 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
 
     private data class AudienceCriteria(
         val audience: NotificationAudienceFilter,
-        val selectedList: FollowSet?
+        val selectedList: FollowSet?,
+        val followPubkeys: Set<String>,
+        val extendedPubkeys: Set<String>?
     )
 
-    private fun applyAudienceFilter(items: List<FlatNotificationItem>): List<FlatNotificationItem> =
-        filterByAudience(
-            items = items,
-            audience = _audienceFilter.value,
-            isFollowing = { isFollowing(it) },
-            isInExtended = { extendedNetworkRepo?.isInQualifiedNetwork(it) == true },
-            listMembers = _selectedList.value?.members ?: emptySet(),
-            selfPubkey = keyRepo.getPubkeyHex()
-        )
-
     private fun startFilterCombine() {
-        val audienceCriteriaFlow = combine(_audienceFilter, _selectedList) { audience, list ->
-            AudienceCriteria(audience, list)
+        val followListFlow = contactRepo?.followList ?: emptyFollowListFlow
+        val extendedCacheFlow = extendedNetworkRepo?.cachedNetwork ?: emptyExtendedNetworkFlow
+        val audienceCriteriaFlow = combine(
+            _audienceFilter,
+            _selectedList,
+            followListFlow,
+            extendedCacheFlow
+        ) { audience, list, follows, extCache ->
+            AudienceCriteria(
+                audience = audience,
+                selectedList = list,
+                followPubkeys = follows.mapTo(HashSet(follows.size)) { it.pubkey },
+                extendedPubkeys = extCache?.qualifiedPubkeys
+            )
+        }
+        viewModelScope.launch {
+            combine(
+                flatNotifications,
+                dmNotifications,
+                audienceCriteriaFlow
+            ) { items, dmItems, criteria ->
+                filterByAudience(
+                    items = items + dmItems,
+                    audience = criteria.audience,
+                    isFollowing = { pk -> pk in criteria.followPubkeys || isFollowing(pk) },
+                    isInExtended = { pk ->
+                        val cached = criteria.extendedPubkeys
+                        if (cached != null) pk in cached
+                        else extendedNetworkRepo?.isInQualifiedNetwork(pk) == true
+                    },
+                    listMembers = criteria.selectedList?.members ?: emptySet(),
+                    selfPubkey = keyRepo.getPubkeyHex()
+                )
+            }.collect { scoped -> _scopedFlatNotifications.value = scoped }
         }
         viewModelScope.launch {
             combine(
@@ -501,20 +555,10 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             combine(
-                flatNotifications,
-                dmNotifications,
+                _scopedFlatNotifications,
                 _enabledTypes,
-                _chatRoomsEnabled,
-                audienceCriteriaFlow
-            ) { items, dmItems, enabled, chatEnabled, criteria ->
-                val scoped = filterByAudience(
-                    items = items + dmItems,
-                    audience = criteria.audience,
-                    isFollowing = { isFollowing(it) },
-                    isInExtended = { extendedNetworkRepo?.isInQualifiedNetwork(it) == true },
-                    listMembers = criteria.selectedList?.members ?: emptySet(),
-                    selfPubkey = keyRepo.getPubkeyHex()
-                )
+                _chatRoomsEnabled
+            ) { scoped, enabled, chatEnabled ->
                 collapseSameActorZapSpam(
                     scoped
                         .filter { isItemEnabled(it, enabled, chatEnabled) }
@@ -559,15 +603,7 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startSummaryCombine() {
         viewModelScope.launch {
-            combine(flatNotifications, dmNotifications, _timeframe, _audienceFilter, _selectedList) { flatItems, dmItems, tf, audience, list ->
-                val scoped = filterByAudience(
-                    items = flatItems + dmItems,
-                    audience = audience,
-                    isFollowing = { isFollowing(it) },
-                    isInExtended = { extendedNetworkRepo?.isInQualifiedNetwork(it) == true },
-                    listMembers = list?.members ?: emptySet(),
-                    selfPubkey = keyRepo.getPubkeyHex()
-                )
+            combine(_scopedFlatNotifications, _timeframe) { scoped, tf ->
                 computeSummaryForItems(scoped, tf)
             }.collect { _combinedSummary.value = it }
         }
@@ -593,13 +629,19 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         filter: NotificationFilter,
         tf: NotificationTimeframe = _timeframe.value
     ): List<NotificationChartPoint> =
-        computeChartBuckets(applyAudienceFilter(flatNotifications.value + dmNotifications.value), filter, tf)
+        computeChartBuckets(_scopedFlatNotifications.value, filter, tf)
 
     fun toggleType(type: NotificationFilter) {
         val current = _enabledTypes.value.toMutableSet()
         if (type in current) current.remove(type) else current.add(type)
         _enabledTypes.value = current
         saveEnabledTypes(current)
+    }
+
+    /** Multi-select toggle used by the Notifications summary bar; never drops below 1 active type unless user explicitly clears. */
+    fun enableAllTypes() {
+        _enabledTypes.value = ALL_TYPES
+        saveEnabledTypes(ALL_TYPES)
     }
 
     fun toggleChatRooms() {

@@ -25,12 +25,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,18 +49,35 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.wisp.app.R
+import com.wisp.app.nostr.FollowSet
 import com.wisp.app.repo.EventRepository
-import com.wisp.app.repo.HlsLivenessProbe
 import com.wisp.app.repo.LiveProbeResult
 import com.wisp.app.repo.LiveStream
+import com.wisp.app.ui.component.DataSaverToggleButton
+import com.wisp.app.ui.component.InlineSearchAccordionBar
+import com.wisp.app.ui.component.NonPillDropdownTrigger
 import com.wisp.app.ui.component.ProfilePicture
+import com.wisp.app.ui.component.SearchActionButton
+import com.wisp.app.ui.component.TopBarLogoButton
+import com.wisp.app.ui.component.WispDropdownOption
+import com.wisp.app.ui.component.WispTextDropdownMenu
 import com.wisp.app.ui.component.rememberProfile
 import kotlinx.coroutines.launch
+
+enum class LiveStreamAudienceFilter {
+    ALL,
+    YOUR_FEED,
+    FOLLOWS,
+    EXTENDED,
+    LIST
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,15 +88,40 @@ fun LiveStreamsScreen(
     probeResults: Map<String, LiveProbeResult> = emptyMap(),
     pendingScrollToTop: Boolean = false,
     onScrollToTopConsumed: () -> Unit = {},
+    onOpenDrawer: () -> Unit = {},
+    onToggleDataSaver: () -> Unit = {},
+    onSearchQuery: (String) -> Unit = {},
+    isFollowing: (String) -> Boolean = { false },
+    isInExtended: (String) -> Boolean = { false },
+    ownLists: List<FollowSet> = emptyList(),
     onRefresh: () -> Unit,
     onStreamClick: (hostPubkey: String, dTag: String, relayHint: String?) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var refreshing by remember { mutableStateOf(false) }
+    var audienceFilter by rememberSaveable { mutableStateOf(LiveStreamAudienceFilter.ALL) }
+    var selectedList by remember { mutableStateOf<FollowSet?>(null) }
+    var showAudienceSheet by remember { mutableStateOf(false) }
+    var showListPickerDialog by remember { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         onRefresh()
+    }
+
+    LaunchedEffect(ownLists) {
+        val current = selectedList ?: return@LaunchedEffect
+        val refreshed = ownLists.firstOrNull { it.dTag == current.dTag && it.pubkey == current.pubkey }
+        if (refreshed == null) {
+            selectedList = null
+            if (audienceFilter == LiveStreamAudienceFilter.LIST) {
+                audienceFilter = LiveStreamAudienceFilter.ALL
+            }
+        } else if (refreshed != current) {
+            selectedList = refreshed
+        }
     }
 
     LaunchedEffect(pendingScrollToTop) {
@@ -85,108 +131,272 @@ fun LiveStreamsScreen(
         }
     }
 
-    PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = {
-            refreshing = true
-            onRefresh()
-            scope.launch {
-                kotlinx.coroutines.delay(800L)
-                refreshing = false
+    val filteredStreams = remember(streams, audienceFilter, selectedList, searchQuery) {
+        val byAudience = when (audienceFilter) {
+            LiveStreamAudienceFilter.ALL -> streams
+            LiveStreamAudienceFilter.YOUR_FEED -> streams.filter { s ->
+                val host = s.activity.streamerPubkey ?: s.activity.hostPubkey
+                isFollowing(host) || isFollowing(s.activity.hostPubkey) || isInExtended(host) || s.chatters.any { isFollowing(it) }
             }
-        },
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.statusBars)
-    ) {
-        if (streams.isEmpty()) {
-            Box(
-                contentAlignment = Alignment.Center,
+            LiveStreamAudienceFilter.FOLLOWS -> streams.filter { s ->
+                val host = s.activity.streamerPubkey ?: s.activity.hostPubkey
+                isFollowing(host) || isFollowing(s.activity.hostPubkey)
+            }
+            LiveStreamAudienceFilter.EXTENDED -> streams.filter { s ->
+                val host = s.activity.streamerPubkey ?: s.activity.hostPubkey
+                isFollowing(host) || isInExtended(host) || isInExtended(s.activity.hostPubkey)
+            }
+            LiveStreamAudienceFilter.LIST -> {
+                val members = selectedList?.members.orEmpty()
+                if (members.isEmpty()) emptyList()
+                else streams.filter { s ->
+                    val host = s.activity.streamerPubkey ?: s.activity.hostPubkey
+                    host in members || s.activity.hostPubkey in members
+                }
+            }
+        }
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) byAudience
+        else byAudience.filter { s ->
+            val host = s.activity.streamerPubkey ?: s.activity.hostPubkey
+            val hostName = eventRepo.getProfileData(host)?.displayString?.lowercase().orEmpty()
+            (s.activity.title?.lowercase()?.contains(q) == true) ||
+                (s.activity.summary?.lowercase()?.contains(q) == true) ||
+                hostName.contains(q)
+        }
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .windowInsetsPadding(WindowInsets.statusBars)
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Outlined.LiveTv,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "No live streams found right now",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Streams announced on your relays and Zap.stream appear here automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Button(onClick = onRefresh) {
-                        Text("Refresh")
-                    }
-                }
-            }
-        } else {
-            val orderedStreams = remember(streams, probeResults) {
-                if (probeResults.isEmpty()) streams
-                else streams.sortedBy { stream ->
-                    when (probeResults[stream.aTagValue]) {
-                        LiveProbeResult.LIVE, LiveProbeResult.UNKNOWN, null -> 0
-                        LiveProbeResult.ENDED, LiveProbeResult.OFFLINE -> 1
-                    }
-                }
-            }
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                if (probeResults.isNotEmpty()) {
-                    item(key = "probe-summary") {
-                        val liveCount = probeResults.values.count { it == LiveProbeResult.LIVE }
-                        val deadCount = probeResults.values.count {
-                            it == LiveProbeResult.ENDED || it == LiveProbeResult.OFFLINE
-                        }
-                        val summaryText = if (deadCount == 0) {
-                            "All $liveCount streams verified live"
-                        } else {
-                            "$liveCount verified live · $deadCount ended/offline"
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.fillMaxWidth()
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TopBarLogoButton(onClick = onOpenDrawer)
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = summaryText,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
+                            val activeLabel = when (audienceFilter) {
+                                LiveStreamAudienceFilter.ALL -> stringResource(R.string.live_audience_all)
+                                LiveStreamAudienceFilter.YOUR_FEED -> stringResource(R.string.notif_audience_your_feed)
+                                LiveStreamAudienceFilter.FOLLOWS -> stringResource(R.string.tab_follows)
+                                LiveStreamAudienceFilter.EXTENDED -> stringResource(R.string.tab_extended)
+                                LiveStreamAudienceFilter.LIST -> selectedList?.name ?: stringResource(R.string.tab_list)
+                            }
+                            val options = buildList {
+                                add(WispDropdownOption(LiveStreamAudienceFilter.ALL, stringResource(R.string.live_audience_all)))
+                                add(WispDropdownOption(LiveStreamAudienceFilter.YOUR_FEED, stringResource(R.string.notif_audience_your_feed)))
+                                add(WispDropdownOption(LiveStreamAudienceFilter.FOLLOWS, stringResource(R.string.tab_follows)))
+                                add(WispDropdownOption(LiveStreamAudienceFilter.EXTENDED, stringResource(R.string.tab_extended)))
+                                if (ownLists.isNotEmpty()) {
+                                    add(WispDropdownOption(LiveStreamAudienceFilter.LIST, stringResource(R.string.tab_list)))
+                                }
+                            }
+                            Box {
+                                NonPillDropdownTrigger(
+                                    label = activeLabel,
+                                    onClick = { showAudienceSheet = true }
+                                )
+                                WispTextDropdownMenu(
+                                    expanded = showAudienceSheet,
+                                    options = options,
+                                    selectedValue = audienceFilter,
+                                    onDismiss = { showAudienceSheet = false },
+                                    onSelect = { selected ->
+                                        if (selected == LiveStreamAudienceFilter.LIST) {
+                                            showListPickerDialog = true
+                                        } else {
+                                            selectedList = null
+                                            audienceFilter = selected
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        DataSaverToggleButton(
+                            enabled = mobileDataSaving,
+                            onToggle = onToggleDataSaver
+                        )
+                        SearchActionButton(
+                            active = searchExpanded,
+                            onClick = {
+                                searchExpanded = !searchExpanded
+                                if (!searchExpanded) searchQuery = ""
+                            }
+                        )
+                    }
+                }
+                InlineSearchAccordionBar(
+                    expanded = searchExpanded,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    onSubmit = { q ->
+                        searchExpanded = false
+                        searchQuery = ""
+                        onSearchQuery(q)
+                    },
+                    onClose = {
+                        searchExpanded = false
+                        searchQuery = ""
+                    }
+                )
+            }
+        }
+    ) { padding ->
+        if (showListPickerDialog) {
+            AlertDialog(
+                onDismissRequest = { showListPickerDialog = false },
+                title = { Text(stringResource(R.string.tab_list)) },
+                text = {
+                    Column {
+                        ownLists.forEach { followSet ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedList = followSet
+                                        audienceFilter = LiveStreamAudienceFilter.LIST
+                                        showListPickerDialog = false
+                                    }
+                                    .padding(vertical = 12.dp, horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = followSet.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showListPickerDialog = false }) {
+                        Text(stringResource(R.string.btn_cancel))
+                    }
+                }
+            )
+        }
+
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true
+                onRefresh()
+                scope.launch {
+                    kotlinx.coroutines.delay(800L)
+                    refreshing = false
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            if (filteredStreams.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Outlined.LiveTv,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "No live streams found right now",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Streams announced on your relays and Zap.stream appear here automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Button(onClick = onRefresh) {
+                            Text("Refresh")
                         }
                     }
                 }
-                items(orderedStreams, key = { it.aTagValue }) { stream ->
-                    LiveStreamCard(
-                        stream = stream,
-                        eventRepo = eventRepo,
-                        mobileDataSaving = mobileDataSaving,
-                        probeResult = probeResults[stream.aTagValue],
-                        onClick = {
-                            onStreamClick(
-                                stream.activity.hostPubkey,
-                                stream.activity.dTag,
-                                stream.activity.relayHints.firstOrNull()
-                            )
+            } else {
+                val orderedStreams = remember(filteredStreams, probeResults) {
+                    if (probeResults.isEmpty()) filteredStreams
+                    else filteredStreams.sortedBy { stream ->
+                        when (probeResults[stream.aTagValue]) {
+                            LiveProbeResult.LIVE, LiveProbeResult.UNKNOWN, null -> 0
+                            LiveProbeResult.ENDED, LiveProbeResult.OFFLINE -> 1
                         }
-                    )
+                    }
+                }
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (probeResults.isNotEmpty()) {
+                        item(key = "probe-summary") {
+                            val liveCount = probeResults.values.count { it == LiveProbeResult.LIVE }
+                            val deadCount = probeResults.values.count {
+                                it == LiveProbeResult.ENDED || it == LiveProbeResult.OFFLINE
+                            }
+                            val summaryText = if (deadCount == 0) {
+                                "All $liveCount streams verified live"
+                            } else {
+                                "$liveCount verified live · $deadCount ended/offline"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = summaryText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                    items(orderedStreams, key = { it.aTagValue }) { stream ->
+                        LiveStreamCard(
+                            stream = stream,
+                            eventRepo = eventRepo,
+                            mobileDataSaving = mobileDataSaving,
+                            probeResult = probeResults[stream.aTagValue],
+                            onClick = {
+                                onStreamClick(
+                                    stream.activity.hostPubkey,
+                                    stream.activity.dTag,
+                                    stream.activity.relayHints.firstOrNull()
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }

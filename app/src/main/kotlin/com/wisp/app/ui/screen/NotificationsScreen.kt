@@ -57,12 +57,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import com.wisp.app.ui.component.EmojiReactionPopup
 import com.wisp.app.ui.component.EmojiShortcodePopup
 import com.wisp.app.ui.component.BlockHeightClock
+import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.NonPillDropdownTrigger
 import com.wisp.app.ui.component.SearchActionButton
 import com.wisp.app.ui.component.TopBarLogoButton
@@ -172,6 +174,8 @@ fun NotificationsScreen(
     userPubkey: String? = null,
     onOpenDrawer: () -> Unit = {},
     onSearch: () -> Unit = {},
+    onSearchQuery: (String) -> Unit = { onSearch() },
+    onLiveStreamClick: ((hostPubkey: String, dTag: String) -> Unit)? = null,
     onNoteClick: (String) -> Unit,
     onProfileClick: (String) -> Unit,
     onRefresh: () -> Unit = {},
@@ -228,7 +232,10 @@ fun NotificationsScreen(
     val listState = rememberLazyListState()
     var showAudienceDropdown by remember { mutableStateOf(false) }
     var showListPickerDialog by remember { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedChartFilter by rememberSaveable { mutableStateOf<NotificationFilter?>(null) }
+    var chartNonce by remember { mutableIntStateOf(0) }
     val blockHeight by com.wisp.app.repo.BlockClockRepository.blockHeightFlow.collectAsState()
     var showBlockClock by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
@@ -236,9 +243,10 @@ fun NotificationsScreen(
         delay(10_000L)
         showBlockClock = false
     }
-    LaunchedEffect(enabledTypes) {
-        val active = selectedChartFilter
-        if (active != null && active !in enabledTypes) {
+    // Auto-hide the activity chart after 10 seconds without mutating persisted filter settings (audit A4).
+    LaunchedEffect(selectedChartFilter, chartNonce) {
+        if (selectedChartFilter != null) {
+            delay(10_000L)
             selectedChartFilter = null
         }
     }
@@ -283,7 +291,18 @@ fun NotificationsScreen(
             unicodeEmojis = unicodeEmojis,
             onOpenEmojiLibrary = onOpenEmojiLibrary,
             isFollowing = { viewModel.isFollowing(it) },
-            onNoteClick = onNoteClick,
+            onNoteClick = { noteId ->
+                val target = eventRepo?.getEvent(noteId)
+                val liveRef = if (target?.kind == com.wisp.app.nostr.Nip53.KIND_LIVE_CHAT_MESSAGE) {
+                    com.wisp.app.nostr.Nip53.getChatActivityRef(target)
+                } else null
+                val liveParts = liveRef?.split(":", limit = 3)
+                if (liveParts != null && liveParts.size == 3 && liveParts[0] == com.wisp.app.nostr.Nip53.KIND_LIVE_ACTIVITY.toString() && onLiveStreamClick != null) {
+                    onLiveStreamClick(liveParts[1], liveParts[2])
+                } else {
+                    onNoteClick(noteId)
+                }
+            },
             onProfileClick = onProfileClick,
             onReply = onReply,
             onReact = onReact,
@@ -350,60 +369,85 @@ fun NotificationsScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.background,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .height(64.dp)
             ) {
-                Row(
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxWidth()
+                        .height(64.dp)
                 ) {
-                    TopBarLogoButton(onClick = onOpenDrawer)
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val activeAudienceLabel = when (audienceFilter) {
-                            NotificationAudienceFilter.HOME -> stringResource(R.string.nav_home)
-                            NotificationAudienceFilter.FOLLOWS -> stringResource(R.string.tab_follows)
-                            NotificationAudienceFilter.EXTENDED -> stringResource(R.string.tab_extended)
-                            NotificationAudienceFilter.LIST -> selectedList?.name ?: stringResource(R.string.tab_list)
-                        }
-                        val audienceOptions = buildList {
-                            add(WispDropdownOption(NotificationAudienceFilter.HOME, stringResource(R.string.nav_home)))
-                            add(WispDropdownOption(NotificationAudienceFilter.FOLLOWS, stringResource(R.string.tab_follows)))
-                            add(WispDropdownOption(NotificationAudienceFilter.EXTENDED, stringResource(R.string.tab_extended)))
-                            if (ownLists.isNotEmpty()) {
-                                add(WispDropdownOption(NotificationAudienceFilter.LIST, stringResource(R.string.tab_list)))
+                        TopBarLogoButton(onClick = onOpenDrawer)
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val activeAudienceLabel = when (audienceFilter) {
+                                NotificationAudienceFilter.HOME -> stringResource(R.string.notif_audience_your_feed)
+                                NotificationAudienceFilter.FOLLOWS -> stringResource(R.string.tab_follows)
+                                NotificationAudienceFilter.EXTENDED -> stringResource(R.string.tab_extended)
+                                NotificationAudienceFilter.LIST -> selectedList?.name ?: stringResource(R.string.tab_list)
+                            }
+                            val audienceOptions = buildList {
+                                add(WispDropdownOption(NotificationAudienceFilter.HOME, stringResource(R.string.notif_audience_your_feed)))
+                                add(WispDropdownOption(NotificationAudienceFilter.FOLLOWS, stringResource(R.string.tab_follows)))
+                                add(WispDropdownOption(NotificationAudienceFilter.EXTENDED, stringResource(R.string.tab_extended)))
+                                if (ownLists.isNotEmpty()) {
+                                    add(WispDropdownOption(NotificationAudienceFilter.LIST, stringResource(R.string.tab_list)))
+                                }
+                            }
+                            Box {
+                                NonPillDropdownTrigger(
+                                    label = activeAudienceLabel,
+                                    onClick = { showAudienceDropdown = true }
+                                )
+                                WispTextDropdownMenu(
+                                    expanded = showAudienceDropdown,
+                                    options = audienceOptions,
+                                    selectedValue = audienceFilter,
+                                    onDismiss = { showAudienceDropdown = false },
+                                    onSelect = { selected ->
+                                        if (selected == NotificationAudienceFilter.LIST) {
+                                            showListPickerDialog = true
+                                        } else {
+                                            viewModel.setAudienceFilter(selected)
+                                        }
+                                    }
+                                )
                             }
                         }
-                        Box {
-                            NonPillDropdownTrigger(
-                                label = activeAudienceLabel,
-                                onClick = { showAudienceDropdown = true }
-                            )
-                            WispTextDropdownMenu(
-                                expanded = showAudienceDropdown,
-                                options = audienceOptions,
-                                selectedValue = audienceFilter,
-                                onDismiss = { showAudienceDropdown = false },
-                                onSelect = { selected ->
-                                    if (selected == NotificationAudienceFilter.LIST) {
-                                        showListPickerDialog = true
-                                    } else {
-                                        viewModel.setAudienceFilter(selected)
-                                    }
-                                }
-                            )
-                        }
+                        SearchActionButton(
+                            active = searchExpanded,
+                            onClick = {
+                                searchExpanded = !searchExpanded
+                                if (!searchExpanded) searchQuery = ""
+                            }
+                        )
                     }
-                    SearchActionButton(onClick = onSearch)
                 }
+                InlineSearchAccordionBar(
+                    expanded = searchExpanded,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    onSubmit = { q ->
+                        searchExpanded = false
+                        onSearchQuery(q)
+                    },
+                    onClose = {
+                        searchExpanded = false
+                        searchQuery = ""
+                    }
+                )
             }
         }
     ) { padding ->
@@ -440,18 +484,34 @@ fun NotificationsScreen(
                 }
             )
         }
-        val rawFlat by viewModel.flatNotifications.collectAsState()
-        val chartPoints = remember(selectedChartFilter, timeframe, audienceFilter, selectedList, rawFlat, notifications.size) {
+        val scopedFlat by viewModel.scopedFlatNotifications.collectAsState()
+        val chartPoints = remember(selectedChartFilter, timeframe, scopedFlat) {
             selectedChartFilter?.let { viewModel.computeChartData(it, timeframe) } ?: emptyList()
         }
+        val sixSummaryFilters = remember {
+            setOf(
+                NotificationFilter.REPLIES,
+                NotificationFilter.REACTIONS,
+                NotificationFilter.ZAPS,
+                NotificationFilter.REPOSTS,
+                NotificationFilter.MENTIONS,
+                NotificationFilter.DMS
+            )
+        }
         val onSummaryFilterSelect: (NotificationFilter) -> Unit = { filter ->
-            if (enabledTypes == setOf(filter) && selectedChartFilter == filter) {
-                selectedChartFilter = null
-                viewModel.enableAll()
+            val activeSix = enabledTypes.intersect(sixSummaryFilters)
+            if (filter in activeSix && activeSix.size == 1) {
+                // Turning off the last active type restores all types so the screen never strands empty.
+                viewModel.enableAllTypes()
             } else {
-                selectedChartFilter = filter
-                viewModel.isolateType(filter)
+                viewModel.toggleType(filter)
             }
+            // Show the 10-second activity chart for the tapped metric without clobbering Settings prefs.
+            selectedChartFilter = filter
+            chartNonce++
+        }
+        val onSelectAllSummaryTypes: () -> Unit = {
+            viewModel.enableAllTypes()
         }
 
         PullToRefreshBox(
@@ -472,7 +532,8 @@ fun NotificationsScreen(
                     onTimeframeSelect = { viewModel.setTimeframe(it) },
                     enabledTypes = enabledTypes,
                     selectedChartFilter = selectedChartFilter,
-                    onFilterSelect = onSummaryFilterSelect
+                    onFilterSelect = onSummaryFilterSelect,
+                    onSelectAll = onSelectAllSummaryTypes
                 )
                 AnimatedVisibility(
                     visible = selectedChartFilter != null,
@@ -484,10 +545,7 @@ fun NotificationsScreen(
                             filter = activeFilter,
                             timeframe = timeframe,
                             points = chartPoints,
-                            onDismiss = {
-                                selectedChartFilter = null
-                                viewModel.enableAll()
-                            }
+                            onDismiss = { selectedChartFilter = null }
                         )
                     }
                 }
@@ -526,7 +584,8 @@ fun NotificationsScreen(
                         onTimeframeSelect = { viewModel.setTimeframe(it) },
                         enabledTypes = enabledTypes,
                         selectedChartFilter = selectedChartFilter,
-                        onFilterSelect = onSummaryFilterSelect
+                        onFilterSelect = onSummaryFilterSelect,
+                        onSelectAll = onSelectAllSummaryTypes
                     )
                 }
                 item(key = "summary_chart", contentType = "summary_chart") {
@@ -540,10 +599,7 @@ fun NotificationsScreen(
                                 filter = activeFilter,
                                 timeframe = timeframe,
                                 points = chartPoints,
-                                onDismiss = {
-                                    selectedChartFilter = null
-                                    viewModel.enableAll()
-                                }
+                                onDismiss = { selectedChartFilter = null }
                             )
                         }
                     }
@@ -2262,14 +2318,18 @@ private fun actionText(item: FlatNotificationItem): String = when (item.type) {
 
 // ── Daily Summary Bar ──────────────────────────────────────────────────
 
-private fun metricAccentColor(filter: NotificationFilter): Color = when (filter) {
-    NotificationFilter.REPLIES -> Color(0xFF38BDF8)
-    NotificationFilter.REACTIONS -> Color(0xFFFB7185)
-    NotificationFilter.ZAPS -> Color(0xFFFF9800)
-    NotificationFilter.REPOSTS -> Color(0xFF34D399)
-    NotificationFilter.MENTIONS -> Color(0xFFA78BFA)
-    NotificationFilter.DMS -> Color(0xFF2DD4BF)
-    NotificationFilter.VOTES -> Color(0xFFFBBF24)
+@Composable
+private fun metricAccentColor(filter: NotificationFilter): Color {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    return when (filter) {
+        NotificationFilter.REPLIES -> if (isLight) Color(0xFF0369A1) else Color(0xFF38BDF8)
+        NotificationFilter.REACTIONS -> if (isLight) Color(0xFFBE123C) else Color(0xFFFB7185)
+        NotificationFilter.ZAPS -> if (isLight) Color(0xFFC2410C) else Color(0xFFFF9800)
+        NotificationFilter.REPOSTS -> if (isLight) Color(0xFF047857) else Color(0xFF34D399)
+        NotificationFilter.MENTIONS -> if (isLight) Color(0xFF6D28D9) else Color(0xFFA78BFA)
+        NotificationFilter.DMS -> if (isLight) Color(0xFF0F766E) else Color(0xFF2DD4BF)
+        NotificationFilter.VOTES -> if (isLight) Color(0xFFB45309) else Color(0xFFFBBF24)
+    }
 }
 
 private fun metricDrawableRes(filter: NotificationFilter): Int = when (filter) {
@@ -2289,9 +2349,21 @@ private fun DailySummaryBar(
     onTimeframeSelect: (NotificationTimeframe) -> Unit,
     enabledTypes: Set<NotificationFilter> = emptySet(),
     selectedChartFilter: NotificationFilter? = null,
-    onFilterSelect: (NotificationFilter) -> Unit = {}
+    onFilterSelect: (NotificationFilter) -> Unit = {},
+    onSelectAll: () -> Unit = {}
 ) {
-    val isFiltered = enabledTypes.size == 1
+    val sixFilters = remember {
+        setOf(
+            NotificationFilter.REPLIES,
+            NotificationFilter.REACTIONS,
+            NotificationFilter.ZAPS,
+            NotificationFilter.REPOSTS,
+            NotificationFilter.MENTIONS,
+            NotificationFilter.DMS
+        )
+    }
+    val activeSixCount = enabledTypes.intersect(sixFilters).size
+    val allSixActive = activeSixCount == sixFilters.size
     var showTimeframeMenu by remember { mutableStateOf(false) }
 
     Surface(
@@ -2308,54 +2380,72 @@ private fun DailySummaryBar(
                 .padding(horizontal = 6.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { showTimeframeMenu = true }
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = timeframe.label,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Icon(
-                            imageVector = Icons.Default.ArrowDropDown,
-                            contentDescription = "Select timeframe",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { showTimeframeMenu = true }
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = timeframe.label,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Select timeframe",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showTimeframeMenu,
+                        onDismissRequest = { showTimeframeMenu = false },
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        NotificationTimeframe.entries.forEach { tf ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        tf.label,
+                                        fontWeight = if (tf == timeframe) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (tf == timeframe) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    showTimeframeMenu = false
+                                    onTimeframeSelect(tf)
+                                }
+                            )
+                        }
                     }
                 }
-                DropdownMenu(
-                    expanded = showTimeframeMenu,
-                    onDismissRequest = { showTimeframeMenu = false },
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
-                    NotificationTimeframe.entries.forEach { tf ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    tf.label,
-                                    fontWeight = if (tf == timeframe) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (tf == timeframe) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            onClick = {
-                                showTimeframeMenu = false
-                                onTimeframeSelect(tf)
-                            }
-                        )
-                    }
+                if (!allSixActive) {
+                    Text(
+                        text = stringResource(R.string.notif_filter_all),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onSelectAll)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
 
@@ -2375,8 +2465,8 @@ private fun DailySummaryBar(
                 iconRes = R.drawable.ic_notif_reply,
                 value = summary.replyCount.toString(),
                 accent = metricAccentColor(NotificationFilter.REPLIES),
-                active = (isFiltered && NotificationFilter.REPLIES in enabledTypes) || selectedChartFilter == NotificationFilter.REPLIES,
-                dimmed = (isFiltered && NotificationFilter.REPLIES !in enabledTypes),
+                active = NotificationFilter.REPLIES in enabledTypes || selectedChartFilter == NotificationFilter.REPLIES,
+                dimmed = NotificationFilter.REPLIES !in enabledTypes,
                 onClick = { onFilterSelect(NotificationFilter.REPLIES) },
                 modifier = Modifier.weight(1f)
             )
@@ -2384,8 +2474,8 @@ private fun DailySummaryBar(
                 iconRes = R.drawable.ic_notif_reaction,
                 value = summary.reactionCount.toString(),
                 accent = metricAccentColor(NotificationFilter.REACTIONS),
-                active = (isFiltered && NotificationFilter.REACTIONS in enabledTypes) || selectedChartFilter == NotificationFilter.REACTIONS,
-                dimmed = (isFiltered && NotificationFilter.REACTIONS !in enabledTypes),
+                active = NotificationFilter.REACTIONS in enabledTypes || selectedChartFilter == NotificationFilter.REACTIONS,
+                dimmed = NotificationFilter.REACTIONS !in enabledTypes,
                 onClick = { onFilterSelect(NotificationFilter.REACTIONS) },
                 modifier = Modifier.weight(1f)
             )
@@ -2393,8 +2483,8 @@ private fun DailySummaryBar(
                 iconRes = R.drawable.ic_notif_zap,
                 value = zapLabel,
                 accent = metricAccentColor(NotificationFilter.ZAPS),
-                active = (isFiltered && NotificationFilter.ZAPS in enabledTypes) || selectedChartFilter == NotificationFilter.ZAPS,
-                dimmed = (isFiltered && NotificationFilter.ZAPS !in enabledTypes),
+                active = NotificationFilter.ZAPS in enabledTypes || selectedChartFilter == NotificationFilter.ZAPS,
+                dimmed = NotificationFilter.ZAPS !in enabledTypes,
                 onClick = { onFilterSelect(NotificationFilter.ZAPS) },
                 modifier = Modifier.weight(1f)
             )
@@ -2402,8 +2492,8 @@ private fun DailySummaryBar(
                 iconRes = R.drawable.ic_notif_repost,
                 value = summary.repostCount.toString(),
                 accent = metricAccentColor(NotificationFilter.REPOSTS),
-                active = (isFiltered && NotificationFilter.REPOSTS in enabledTypes) || selectedChartFilter == NotificationFilter.REPOSTS,
-                dimmed = (isFiltered && NotificationFilter.REPOSTS !in enabledTypes),
+                active = NotificationFilter.REPOSTS in enabledTypes || selectedChartFilter == NotificationFilter.REPOSTS,
+                dimmed = NotificationFilter.REPOSTS !in enabledTypes,
                 onClick = { onFilterSelect(NotificationFilter.REPOSTS) },
                 modifier = Modifier.weight(1f)
             )
@@ -2411,8 +2501,8 @@ private fun DailySummaryBar(
                 iconRes = R.drawable.ic_notif_mention,
                 value = (summary.mentionCount + summary.quoteCount).toString(),
                 accent = metricAccentColor(NotificationFilter.MENTIONS),
-                active = (isFiltered && NotificationFilter.MENTIONS in enabledTypes) || selectedChartFilter == NotificationFilter.MENTIONS,
-                dimmed = (isFiltered && NotificationFilter.MENTIONS !in enabledTypes),
+                active = NotificationFilter.MENTIONS in enabledTypes || selectedChartFilter == NotificationFilter.MENTIONS,
+                dimmed = NotificationFilter.MENTIONS !in enabledTypes,
                 onClick = { onFilterSelect(NotificationFilter.MENTIONS) },
                 modifier = Modifier.weight(1f)
             )
@@ -2420,8 +2510,8 @@ private fun DailySummaryBar(
                 iconRes = R.drawable.ic_notif_dm,
                 value = summary.dmCount.toString(),
                 accent = metricAccentColor(NotificationFilter.DMS),
-                active = (isFiltered && NotificationFilter.DMS in enabledTypes) || selectedChartFilter == NotificationFilter.DMS,
-                dimmed = (isFiltered && NotificationFilter.DMS !in enabledTypes),
+                active = NotificationFilter.DMS in enabledTypes || selectedChartFilter == NotificationFilter.DMS,
+                dimmed = NotificationFilter.DMS !in enabledTypes,
                 onClick = { onFilterSelect(NotificationFilter.DMS) },
                 modifier = Modifier.weight(1f)
             )

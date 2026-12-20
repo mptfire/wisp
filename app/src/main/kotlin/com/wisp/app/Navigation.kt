@@ -186,6 +186,7 @@ object Routes {
     const val ARTICLE = "article/{kind}/{author}/{dTag}"
     const val LIVE_STREAMS = "live_streams"
     const val LIVE_STREAM = "live_stream/{hostPubkey}/{dTag}?relayHint={relayHint}"
+    const val ARCADE = "arcade"
 }
 
 /**
@@ -322,15 +323,28 @@ fun WispNavHost(
     val accounts by authViewModel.accountsFlow.collectAsState()
     var groupListInitKey by rememberSaveable { mutableStateOf(0) }
 
+    // Scheduled posts repository (per-account, EncryptedSharedPreferences) declared before
+    // account-switch handlers so beforeKeySwap clears state deterministically (AUD-03/06).
+    val scheduledPostRepo = remember {
+        com.wisp.app.repo.ScheduledPostRepository(appContext, feedViewModel.getUserPubkey())
+    }
+    val scheduledPosts by scheduledPostRepo.posts.collectAsState()
+    var showScheduledPostsSheet by remember { mutableStateOf(false) }
+
     val onSwitchAccount: (String) -> Unit = { pubkeyHex ->
+        authViewModel.isAddingAccount = false
+        showScheduledPostsSheet = false
         val started = feedViewModel.beginAccountSwitch(
             beforeKeySwap = {
+                PipController.exitPip()
                 com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     com.wisp.app.relay.VideoCache.clear(context)
                     com.wisp.app.WispApp.clearImageAndMediaCaches(context)
                 }
                 groupListViewModel.reset()
+                notificationsViewModel.resetForAccountSwitch()
+                scheduledPostRepo.clear(clearPersisted = false)
                 walletViewModel.suspendForAccountSwitch()
             },
             swapKey = { authViewModel.switchAccount(pubkeyHex) }
@@ -353,14 +367,18 @@ fun WispNavHost(
     val onAddAccount: () -> Unit = {
         authViewModel.previousAccountPubkey = authViewModel.keyRepo.getPubkeyHex()
         authViewModel.isAddingAccount = true
+        showScheduledPostsSheet = false
         feedViewModel.beginAccountSwitch(
             beforeKeySwap = {
+                PipController.exitPip()
                 com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     com.wisp.app.relay.VideoCache.clear(context)
                     com.wisp.app.WispApp.clearImageAndMediaCaches(context)
                 }
                 groupListViewModel.reset()
+                notificationsViewModel.resetForAccountSwitch()
+                scheduledPostRepo.clear(clearPersisted = false)
                 walletViewModel.suspendForAccountSwitch()
             },
             swapKey = {},
@@ -464,11 +482,52 @@ fun WispNavHost(
         dmListViewModel.init(feedViewModel.dmRepo, feedViewModel.muteRepo)
     }
 
+    // Wire NIP-51 firewisp-favorites membership into EventRepository for For You Favorites filter
+    LaunchedEffect(feedViewModel) {
+        feedViewModel.eventRepo.favoritesMemberProvider = {
+            feedViewModel.listRepo.ownLists.value
+                .firstOrNull { it.dTag.equals("firewisp-favorites", ignoreCase = true) }
+                ?.members
+                .orEmpty()
+        }
+    }
+
+    // Dispatch due scheduled posts while app is alive; offline posts never queue in disconnected
+    // relay buffers (queueIfDisconnected = false) so expired posts always move to MISSED_WINDOW.
+    LaunchedEffect(scheduledPostRepo, npub) {
+        while (true) {
+            feedViewModel.awaitAccountSwitch()
+            val activePk = feedViewModel.getUserPubkey()
+            if (npub != null && !feedViewModel.accountSwitching.value &&
+                activePk != null &&
+                scheduledPostRepo.activePubkey.equals(activePk, ignoreCase = true)
+            ) {
+                scheduledPostRepo.processDuePosts(
+                    publishEvent = { event ->
+                        val sentCount = feedViewModel.relayPool.sendToWriteRelays(
+                            com.wisp.app.nostr.ClientMessage.event(event),
+                            queueIfDisconnected = false
+                        )
+                        if (sentCount > 0) {
+                            feedViewModel.eventRepo.addEvent(event)
+                            com.wisp.app.repo.ScheduledPublishOutcome.SENT
+                        } else {
+                            com.wisp.app.repo.ScheduledPublishOutcome.RETRY_LATER
+                        }
+                    }
+                )
+            }
+            delay(15_000L)
+        }
+    }
+
     // Initialize group list viewmodel with shared repo; key changes on account switch to re-init
     LaunchedEffect(groupListInitKey, npub) {
         feedViewModel.awaitAccountSwitch()
         if (feedViewModel.accountSwitching.value || npub == null || authViewModel.isAddingAccount) return@LaunchedEffect
         groupListViewModel.reset()
+        notificationsViewModel.resetForAccountSwitch()
+        scheduledPostRepo.reload(feedViewModel.getUserPubkey())
         feedViewModel.onGroupReconnect = { groupListViewModel.resubscribeNotifiedGroups() }
         groupListViewModel.init(feedViewModel.groupRepo, feedViewModel.relayPool, feedViewModel.eventRepo,
             feedViewModel.notifRepo, feedViewModel.getUserPubkey())
@@ -756,10 +815,88 @@ fun WispNavHost(
     // On non-FEED app screens: pop the back stack, falling back to FEED if empty.
     // On FEED: move task to back instead of finishing MainActivity so warm re-entry is instant.
     val isAppRoute = currentRoute != null && currentRoute !in nonAppRoutes
-    val rootDrawerState = rememberDrawerState(DrawerValue.Closed)
+    // Non-saveable DrawerState guarantees the navigation drawer never restores open after Activity recreation.
+    val rootDrawerState = remember { androidx.compose.material3.DrawerState(DrawerValue.Closed) }
     val rootScope = rememberCoroutineScope()
     var pendingFeedPicker by remember { mutableStateOf<UnifiedFeedChoice?>(null) }
     var liveProbeResults by remember { mutableStateOf<Map<String, com.wisp.app.repo.LiveProbeResult>>(emptyMap()) }
+
+    if (showScheduledPostsSheet) {
+        com.wisp.app.ui.component.ScheduledPostsManagerSheet(
+            posts = scheduledPosts,
+            onDismiss = { showScheduledPostsSheet = false },
+            onPostNow = { post ->
+                rootScope.launch {
+                    val signer = activeSigner
+                    val parsedOriginal = runCatching { NostrEvent.fromJson(post.signedEventJson) }.getOrNull()
+                    // Always re-sign with current timestamp when a signer is available so future-dated
+                    // SCHEDULED posts are not rejected by relays for future created_at (AUD-02).
+                    val eventToPublish = if (signer != null) {
+                        runCatching {
+                            val preservedTags = parsedOriginal?.tags ?: (
+                                com.wisp.app.nostr.Nip30.buildEmojiTagsForContent(
+                                    post.content,
+                                    feedViewModel.customEmojiRepo.resolvedEmojis.value
+                                ) + if (feedViewModel.interfacePrefs.isClientTagEnabled()) listOf(listOf("client", "Wisp")) else emptyList()
+                            )
+                            signer.signEvent(kind = 1, content = post.content, tags = preservedTags)
+                        }.getOrNull()
+                    } else {
+                        parsedOriginal
+                    }
+                    if (eventToPublish != null) {
+                        val sentCount = feedViewModel.relayPool.sendToWriteRelays(
+                            com.wisp.app.nostr.ClientMessage.event(eventToPublish),
+                            queueIfDisconnected = false
+                        )
+                        if (sentCount > 0) {
+                            feedViewModel.eventRepo.addEvent(eventToPublish)
+                            scheduledPostRepo.remove(post.id)
+                        } else {
+                            android.widget.Toast.makeText(
+                                context,
+                                "No write relay connected — kept in Scheduled Posts",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onEdit = { post ->
+                showScheduledPostsSheet = false
+                scheduledPostRepo.remove(post.id)
+                replyTarget = null
+                quoteTarget = null
+                composeViewModel.clear()
+                composeViewModel.updateContent(
+                    androidx.compose.ui.text.input.TextFieldValue(
+                        text = post.content,
+                        selection = androidx.compose.ui.text.TextRange(post.content.length)
+                    )
+                )
+                if (navController.currentDestination?.route != Routes.COMPOSE) {
+                    navController.navigate(Routes.COMPOSE) { launchSingleTop = true }
+                }
+            },
+            onDelete = { post ->
+                scheduledPostRepo.remove(post.id)
+            }
+        )
+    }
+
+    val navigateToSearchQuery: (String) -> Unit = { query ->
+        searchViewModel.search(
+            query = query,
+            relayPool = feedViewModel.relayPool,
+            eventRepo = feedViewModel.eventRepo,
+            muteRepo = feedViewModel.muteRepo
+        )
+        navController.navigate(Routes.SEARCH) {
+            popUpTo(Routes.FEED) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     LaunchedEffect(isAppRoute) {
         if (!isAppRoute && rootDrawerState.isOpen) {
@@ -768,7 +905,7 @@ fun WispNavHost(
     }
     LaunchedEffect(closeDrawerNonce) {
         if (closeDrawerNonce > 0 && rootDrawerState.isOpen) {
-            rootDrawerState.close()
+            rootDrawerState.snapTo(DrawerValue.Closed)
         }
     }
 
@@ -796,8 +933,12 @@ fun WispNavHost(
             feedViewModel.beginInstantLogout(
                 loggedOutPubkey = loggedOutPubkey,
                 clearConnectionAndCaches = {
+                    PipController.exitPip()
+                    showScheduledPostsSheet = false
                     com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
                     groupListViewModel.reset()
+                    notificationsViewModel.resetForAccountSwitch()
+                    scheduledPostRepo.clear(clearPersisted = true)
                     walletViewModel.suspendForAccountSwitch()
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         com.wisp.app.relay.VideoCache.clear(context)
@@ -868,11 +1009,11 @@ fun WispNavHost(
                     onToggleTheme = onToggleTheme,
                     accounts = accounts,
                     onSwitchAccount = { pubkeyHex ->
-                        rootScope.launch { rootDrawerState.close() }
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
                         onSwitchAccount(pubkeyHex)
                     },
                     onAddAccount = {
-                        rootScope.launch { rootDrawerState.close() }
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
                         onAddAccount()
                     },
                     onMoveAccount = { pubkeyHex, offset -> authViewModel.moveAccount(pubkeyHex, offset) },
@@ -881,7 +1022,7 @@ fun WispNavHost(
                         drawerPubkey?.let { navController.navigate("profile/$it") }
                     },
                     onHome = {
-                        rootScope.launch { rootDrawerState.close() }
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
                         feedViewModel.setFeedType(FeedType.FOR_YOU)
                         if (currentRoute != Routes.FEED) {
                             navController.navigate(Routes.FEED) {
@@ -906,6 +1047,10 @@ fun WispNavHost(
                     onLists = {
                         rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
                         navController.navigate(Routes.LISTS_HUB)
+                    },
+                    onArcade = {
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
+                        navController.navigate(Routes.ARCADE)
                     },
                     onInterfaceSettings = {
                         rootScope.launch { rootDrawerState.close() }
@@ -1084,6 +1229,7 @@ fun WispNavHost(
             SplashScreen(
                 authViewModel = authViewModel,
                 onAccountCreated = {
+                    authViewModel.isAddingAccount = false
                     navController.navigate(Routes.ONBOARDING_BACKUP_KEY) {
                         popUpTo(Routes.SPLASH) { inclusive = true }
                     }
@@ -1122,6 +1268,8 @@ fun WispNavHost(
                 if (pendingPostLoginReload) {
                     pendingPostLoginReload = false
                     feedViewModel.reloadForNewAccount()
+                    notificationsViewModel.resetForAccountSwitch()
+                    scheduledPostRepo.reload(feedViewModel.getUserPubkey())
                     searchViewModel.reload()
                     composeViewModel.reloadBlossomRepo()
                     walletViewModel.refreshState()
@@ -1220,6 +1368,11 @@ fun WispNavHost(
                         restoreState = true
                     }
                 },
+                onSearchQuery = navigateToSearchQuery,
+                scheduledPostsCount = scheduledPosts.size,
+                onOpenScheduledPosts = if (signingMode == SigningMode.READ_ONLY) null else {
+                    { showScheduledPostsSheet = true }
+                },
                 onAddToList = { eventId -> addToListEventId = eventId },
                 onRelayDetail = { url ->
                     navController.navigate("relay_detail/${java.net.URLEncoder.encode(url, "UTF-8")}")
@@ -1260,6 +1413,7 @@ fun WispNavHost(
             LaunchedEffect(Unit) {
                 composeViewModel.initPowState(feedViewModel.powPrefs.isNotePowEnabled())
             }
+            val composeResolvedEmojis by feedViewModel.customEmojiRepo.resolvedEmojis.collectAsState()
             ComposeScreen(
                 viewModel = composeViewModel,
                 relayPool = feedViewModel.relayPool,
@@ -1276,7 +1430,46 @@ fun WispNavHost(
                 onNotePublished = { feedViewModel.refreshNotifRepliesEtag() },
                 powManager = feedViewModel.powManager,
                 powPrefs = feedViewModel.powPrefs,
-                resolvedEmojis = feedViewModel.customEmojiRepo.resolvedEmojis.collectAsState().value
+                resolvedEmojis = composeResolvedEmojis,
+                scheduledPostsCount = scheduledPosts.size,
+                onOpenScheduledPosts = { showScheduledPostsSheet = true },
+                onSchedulePost = if (activeSigner != null) { text, tags, scheduledAtSec, expiresAtSec, onDone ->
+                    rootScope.launch {
+                        try {
+                            val stampedTags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
+                                tags,
+                                enabled = feedViewModel.interfacePrefs.isBlockHeightTagEnabled()
+                            )
+                            val signed = activeSigner.signEvent(
+                                kind = 1,
+                                content = text,
+                                tags = stampedTags,
+                                createdAt = scheduledAtSec
+                            )
+                            scheduledPostRepo.add(
+                                com.wisp.app.repo.ScheduledPost(
+                                    id = signed.id,
+                                    content = text,
+                                    signedEventJson = signed.toJson(),
+                                    scheduledAtSec = scheduledAtSec,
+                                    expiresAtSec = expiresAtSec
+                                )
+                            )
+                            android.widget.Toast.makeText(
+                                context,
+                                context.getString(R.string.scheduled_status_queued),
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                            onDone()
+                        } catch (e: Exception) {
+                            android.widget.Toast.makeText(
+                                context,
+                                e.message ?: "Failed to schedule post",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                } else null
             )
         }
 
@@ -1446,6 +1639,7 @@ fun WispNavHost(
                         restoreState = true
                     }
                 },
+                onSearchQuery = navigateToSearchQuery,
                 onSearchAuthor = {
                     val authorProfile = userProfileViewModel.profile.value
                         ?: ProfileData(pubkey = pubkey, name = null, displayName = null, about = null, picture = null, nip05 = null, banner = null, lud16 = null, updatedAt = 0)
@@ -1637,6 +1831,7 @@ fun WispNavHost(
                         restoreState = true
                     }
                 },
+                onSearchQuery = navigateToSearchQuery,
                 onConversation = { convo ->
                     if (convo.isGroup) {
                         navController.navigate("dm/group/${convo.conversationKey.replace(",", "~")}")
@@ -2839,6 +3034,7 @@ fun WispNavHost(
         composable(Routes.LIVE_STREAMS) {
             val streams by feedViewModel.allLiveStreams.collectAsState()
             val mobileDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(context).collectAsState()
+            val liveOwnLists by feedViewModel.listRepo.ownLists.collectAsState()
             com.wisp.app.ui.screen.LiveStreamsScreen(
                 streams = streams,
                 eventRepo = feedViewModel.eventRepo,
@@ -2846,6 +3042,12 @@ fun WispNavHost(
                 probeResults = liveProbeResults,
                 pendingScrollToTop = pendingLiveScrollToTop,
                 onScrollToTopConsumed = { pendingLiveScrollToTop = false },
+                onOpenDrawer = { rootScope.launch { rootDrawerState.open() } },
+                onToggleDataSaver = { feedViewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) },
+                onSearchQuery = navigateToSearchQuery,
+                isFollowing = { pk -> feedViewModel.contactRepo.isFollowing(pk) },
+                isInExtended = { pk -> feedViewModel.extendedNetworkRepo.isInQualifiedNetwork(pk) },
+                ownLists = liveOwnLists,
                 onRefresh = {
                     liveProbeResults = emptyMap()
                     feedViewModel.refreshLiveStreams()
@@ -2860,6 +3062,12 @@ fun WispNavHost(
             )
         }
 
+        composable(Routes.ARCADE) {
+            com.wisp.app.ui.screen.ArcadeScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
+
         composable(
             Routes.LIVE_STREAM,
             arguments = listOf(
@@ -2869,12 +3077,9 @@ fun WispNavHost(
             )
         ) { backStackEntry ->
             val hostPubkey = backStackEntry.arguments?.getString("hostPubkey") ?: return@composable
-            val dTag = java.net.URLDecoder.decode(
-                backStackEntry.arguments?.getString("dTag") ?: return@composable, "UTF-8"
-            )
-            val relayHint = backStackEntry.arguments?.getString("relayHint")?.let {
-                java.net.URLDecoder.decode(it, "UTF-8")
-            }
+            // NavType.StringType already percent-decodes path/query args once; do not double-decode (AUD-05).
+            val dTag = backStackEntry.arguments?.getString("dTag") ?: return@composable
+            val relayHint = backStackEntry.arguments?.getString("relayHint")
             val naddrHints = listOfNotNull(relayHint)
             val liveStreamViewModel: LiveStreamViewModel = viewModel()
             LaunchedEffect(hostPubkey, dTag) {
@@ -3421,8 +3626,11 @@ fun WispNavHost(
                     onContinue = {
                         scope.launch {
                             feedViewModel.awaitAccountSwitch()
+                            authViewModel.isAddingAccount = false
                             feedViewModel.setFeedType(FeedType.FOLLOWS)
                             feedViewModel.reloadForNewAccount()
+                            notificationsViewModel.resetForAccountSwitch()
+                            scheduledPostRepo.reload(feedViewModel.getUserPubkey())
                             searchViewModel.reload()
                             composeViewModel.reloadBlossomRepo()
                             walletViewModel.refreshState()
@@ -3438,8 +3646,11 @@ fun WispNavHost(
                     onSkip = {
                         scope.launch {
                             feedViewModel.awaitAccountSwitch()
+                            authViewModel.isAddingAccount = false
                             feedViewModel.setFeedType(FeedType.EXTENDED_FOLLOWS)
                             feedViewModel.reloadForNewAccount()
+                            notificationsViewModel.resetForAccountSwitch()
+                            scheduledPostRepo.reload(feedViewModel.getUserPubkey())
                             searchViewModel.reload()
                             composeViewModel.reloadBlossomRepo()
                             walletViewModel.refreshState()
@@ -3606,6 +3817,10 @@ fun WispNavHost(
                         launchSingleTop = true
                         restoreState = true
                     }
+                },
+                onSearchQuery = navigateToSearchQuery,
+                onLiveStreamClick = { hostPubkey, dTag ->
+                    navController.navigate("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
                 },
                 onNoteClick = { eventId ->
                     navController.navigate("thread/$eventId")

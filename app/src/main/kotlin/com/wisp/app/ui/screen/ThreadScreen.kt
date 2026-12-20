@@ -341,13 +341,41 @@ fun ThreadScreen(
                 ) {
                     items(items = flatThread, key = { it.key }, contentType = { it.contentType }) { item ->
                         if (item !is ThreadItem.Post) {
-                            // Folded subtree — expand inline, anchoring the note above the button.
-                            if (item is ThreadItem.CollapsedReplies) {
-                                CollapsedRepliesRow(
-                                    item = item,
-                                    onExpand = { expandBranch(item.anchor.id) },
-                                    modifier = Modifier.animateItem()
-                                )
+                            when (item) {
+                                is ThreadItem.CollapsedReplies -> {
+                                    CollapsedRepliesRow(
+                                        item = item,
+                                        onExpand = { expandBranch(item.anchor.id) },
+                                        modifier = Modifier.animateItem()
+                                    )
+                                }
+                                is ThreadItem.ShowMoreReplies -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .animateItem()
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { first ->
+                                                    restoreAnchor = first.key to listState.firstVisibleItemScrollOffset
+                                                }
+                                                viewModel.expandFanOut(item.parent.id)
+                                            }
+                                            .padding(
+                                                start = threadIndentDp(item.depth) + 16.dp,
+                                                end = 16.dp,
+                                                top = 10.dp,
+                                                bottom = 10.dp
+                                            )
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.thread_show_more_replies, item.hiddenCount),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                is ThreadItem.Post -> Unit
                             }
                         } else {
                             val event = item.event

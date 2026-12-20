@@ -26,7 +26,7 @@ object Blossom {
         return event.tags.mapNotNull { tag ->
             if (tag.size >= 2 && tag[0] == "server") {
                 val url = tag[1].toHttpUrlOrNull()
-                if (url != null && url.isHttps) url.toString() else null
+                if (url != null && url.isHttps && url.username.isEmpty() && url.password.isEmpty()) url.toString() else null
             } else {
                 null
             }
@@ -129,15 +129,9 @@ object Blossom {
         server: String? = null
     ): List<List<String>> {
         val expiration = (System.currentTimeMillis() / 1000 + 300).toString()
+        // BUD-11: "lowercase domain name only … not a full URL". Fail closed on unparseable or non-HTTP(S) inputs.
         val normalizedServer = server?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            raw.toHttpUrlOrNull()?.let { u ->
-                val defaultPort = (u.isHttps && u.port == 443) || (!u.isHttps && u.port == 80)
-                val portSuffix = if (defaultPort) "" else ":${u.port}"
-                "${u.host.lowercase()}$portSuffix"
-            } ?: raw.replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
-                .substringBefore('/')
-                .trimEnd('/')
-                .lowercase()
+            raw.toHttpUrlOrNull()?.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() }
         }
         return buildList {
             add(listOf("t", action.tagValue))

@@ -89,6 +89,8 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     // indicator and to route follow-on actions (e.g. zaps) through the private pipeline.
     private val privateEventIds = ConcurrentHashMap.newKeySet<String>()
     private val forYouEventSources = ConcurrentHashMap<String, MutableSet<ForYouSource>>()
+    private val spamSeenContentAuthors = ConcurrentHashMap<String, MutableSet<String>>()
+    @Volatile var favoritesMemberProvider: (() -> Set<String>)? = null
 
     fun markPrivate(eventId: String) { privateEventIds.add(eventId) }
     fun isPrivate(eventId: String): Boolean = eventId in privateEventIds
@@ -111,8 +113,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         userPubkey: String?
     ): List<NostrEvent> {
         if (enabledSources.size == ForYouSource.entries.size) return events
+        val favoriteMembers = favoritesMemberProvider?.invoke().orEmpty()
         return events.filter { ev ->
             if (userPubkey != null && ev.pubkey == userPubkey) return@filter true
+            if (ForYouSource.FAVORITES in enabledSources && ev.pubkey in favoriteMembers) {
+                return@filter true
+            }
             val tagged = getForYouSources(ev.id)
             if (tagged.isNotEmpty()) {
                 tagged.any { it in enabledSources }
@@ -959,12 +965,23 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     private fun binaryInsert(event: NostrEvent, sortTime: Long = event.created_at, fromFeed: Boolean = false) {
         var filteredChanged = false
         synchronized(feedList) {
-            if (!feedIds.add(event.id)) {
+            if (event.id in feedIds) {
                 if (event.kind in intArrayOf(20, 21, 22)) {
                     Log.d("GALLERY", "[EventRepo] binaryInsert DEDUP kind=${event.kind} id=${event.id.take(12)} — already in feedIds")
                 }
-                return  // already in feed
+                return  // already in feed (O(1) dedup before author cap check)
             }
+            // Option 1: Cap unfollowed authors (including 2nd-degree WoT) to at most 2 notes
+            // in the rolling feed so chatterboxes cannot flood Extended / For You feeds.
+            // Self and direct follows remain uncapped.
+            val isDirectFollowOrSelf = event.pubkey == currentUserPubkey ||
+                contactRepo?.isFollowing(event.pubkey) == true
+            if (fromFeed && contactRepo != null && !isDirectFollowOrSelf) {
+                if (feedList.count { it.pubkey == event.pubkey } >= MAX_UNFOLLOWED_NOTES_PER_FEED) {
+                    return
+                }
+            }
+            feedIds.add(event.id)
             var low = 0
             var high = feedList.size
             while (low < high) {
@@ -2020,10 +2037,18 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     fun isFeedAuthorSpamFiltered(event: NostrEvent, threshold: Float = 0.7f): Boolean {
         if (safetyPrefs?.spamFilterEnabled?.value != true) return false
-        val classifier = spamClassifier ?: return false
         if (event.pubkey == currentUserPubkey) return false
         if (contactRepo?.isFollowing(event.pubkey) == true) return false
         if (safetyPrefs?.isSpamSafelisted(event.pubkey) == true) return false
+        // Option 3: Deterministic Nostr bot/spam heuristics run before ML scoring.
+        val deterministic = com.wisp.app.ml.DeterministicSpamFilter.evaluate(
+            event = event,
+            myPubkey = currentUserPubkey,
+            isFollowing = { contactRepo?.isFollowing(it) == true },
+            seenContentAuthors = spamSeenContentAuthors
+        )
+        if (deterministic.isSpam) return true
+        val classifier = spamClassifier ?: return false
         val notes = (
             getCachedEventsByAuthor(event.pubkey, 1, 10) +
                 getCachedEventsByAuthor(event.pubkey, Nip22.KIND_COMMENT, 10) +
@@ -2348,11 +2373,13 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     private fun relayFeedBinaryInsert(event: NostrEvent, sortTime: Long = event.created_at) {
         synchronized(relayFeedList) {
-            val isTrustedAuthor = event.pubkey == currentUserPubkey ||
-                contactRepo?.isFollowing(event.pubkey) == true ||
-                extendedNetworkRepo?.let { it.hasCachedNetwork() && it.isInQualifiedNetwork(event.pubkey) } == true
-            if (!isTrustedAuthor && relayFeedList.count { it.pubkey == event.pubkey } >= 2) return
-            if (!relayFeedIds.add(event.id)) return
+            if (event.id in relayFeedIds) return
+            // Option 1: Direct follows and self stay uncapped; unfollowed authors
+            // (including 2nd-degree WoT) are capped at MAX_UNFOLLOWED_NOTES_PER_FEED.
+            val isDirectFollowOrSelf = event.pubkey == currentUserPubkey ||
+                contactRepo?.isFollowing(event.pubkey) == true
+            if (!isDirectFollowOrSelf && relayFeedList.count { it.pubkey == event.pubkey } >= MAX_UNFOLLOWED_NOTES_PER_FEED) return
+            relayFeedIds.add(event.id)
             var low = 0
             var high = relayFeedList.size
             while (low < high) {
@@ -2389,6 +2416,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         seenEventIds.clear()
         privateEventIds.clear()
         forYouEventSources.clear()
+        spamSeenContentAuthors.clear()
         synchronized(this) {
             addressIndex.clear()
             addressIdIndex.clear()
@@ -2432,5 +2460,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         profileVersionFlows.publishAll()
         pendingEventVersionIds.clear()
         pendingProfileVersionKeys.clear()
+    }
+
+    companion object {
+        internal const val MAX_UNFOLLOWED_NOTES_PER_FEED = 2
     }
 }

@@ -89,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -187,10 +188,11 @@ fun InterfaceScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val accentInterface = MaterialTheme.colorScheme.primary
-    val accentNetwork = Color(0xFF38BDF8)
-    val accentSafety = Color(0xFF34D399)
-    val accentInfo = Color(0xFFA78BFA)
+    val accentNetwork = if (isLightTheme) Color(0xFF0369A1) else Color(0xFF38BDF8)
+    val accentSafety = if (isLightTheme) Color(0xFF047857) else Color(0xFF34D399)
+    val accentInfo = if (isLightTheme) Color(0xFF6D28D9) else Color(0xFFA78BFA)
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -450,7 +452,11 @@ fun InterfaceScreen(
                                                     interfacePrefs.setLanguage(language.code)
                                                     LocaleRepository.applyLanguage(application, language.code)
                                                     languagesExpanded = false
-                                                    context.findActivity()?.recreate()
+                                                    // On API 33+, LocaleManager auto-recreates the Activity; on API 26-32
+                                                    // MainActivity extends FragmentActivity so a single recreate() is required (AUD-13).
+                                                    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+                                                        context.findActivity()?.recreate()
+                                                    }
                                                 }
                                                 .padding(vertical = 10.dp, horizontal = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -1156,7 +1162,7 @@ fun InterfaceScreen(
                                                     count = InterfacePreferences.postUndoTimerOptions.size
                                                 )
                                             ) {
-                                                Text("${secs}s")
+                                                Text(stringResource(R.string.settings_seconds_short, secs))
                                             }
                                         }
                                     }
@@ -1226,9 +1232,14 @@ fun InterfaceScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    val statusGreen = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
+                                        Color(0xFF047857)
+                                    } else {
+                                        Color(0xFF34D399)
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = if (connectedRelayCount > 0) Color(0xFF34D399).copy(alpha = 0.18f)
+                                        color = if (connectedRelayCount > 0) statusGreen.copy(alpha = 0.16f)
                                         else MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
                                     ) {
                                         Text(
@@ -1238,7 +1249,7 @@ fun InterfaceScreen(
                                                 stringResource(R.string.settings_relays_offline)
                                             },
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = if (connectedRelayCount > 0) Color(0xFF34D399)
+                                            color = if (connectedRelayCount > 0) statusGreen
                                             else MaterialTheme.colorScheme.error,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
@@ -1257,9 +1268,14 @@ fun InterfaceScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         val isOnline = bunkerStatus.connectedRelays > 0
+                                        val statusGreen = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
+                                            Color(0xFF047857)
+                                        } else {
+                                            Color(0xFF34D399)
+                                        }
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = if (isOnline) Color(0xFF34D399).copy(alpha = 0.18f)
+                                            color = if (isOnline) statusGreen.copy(alpha = 0.16f)
                                             else MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
                                         ) {
                                             Text(
@@ -1273,7 +1289,7 @@ fun InterfaceScreen(
                                                     stringResource(R.string.settings_bunker_disconnected)
                                                 },
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = if (isOnline) Color(0xFF34D399) else MaterialTheme.colorScheme.error,
+                                                color = if (isOnline) statusGreen else MaterialTheme.colorScheme.error,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                             )
                                         }
@@ -1285,7 +1301,7 @@ fun InterfaceScreen(
                                                 else stringResource(R.string.settings_bunker_ping_fail, lastMs),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontFamily = FontFamily.Monospace,
-                                                color = if (lastOk) Color(0xFF34D399) else MaterialTheme.colorScheme.error
+                                                color = if (lastOk) statusGreen else MaterialTheme.colorScheme.error
                                             )
                                         }
                                     }
@@ -1293,7 +1309,7 @@ fun InterfaceScreen(
                                         Spacer(Modifier.height(6.dp))
                                         bunkerStatus.relayUrls.forEach { url ->
                                             Text(
-                                                text = url,
+                                                text = Nip46Signer.displayRelayHost(url),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontFamily = FontFamily.Monospace,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1367,7 +1383,7 @@ fun InterfaceScreen(
                                                 try {
                                                     onRefreshLiveStreams()
                                                     hlsProbe.clearCache()
-                                                    val results = hlsProbe.probeAll(liveStreams)
+                                                    val results = hlsProbe.probeAll(liveStreams, headOnly = mobileDataSaving)
                                                     onLiveProbeResultsUpdated(results)
                                                     val liveCount = results.values.count { it == LiveProbeResult.LIVE }
                                                     val deadCount = results.values.count {
@@ -1515,7 +1531,7 @@ fun InterfaceScreen(
 
                         SettingsSectionCard(title = stringResource(R.string.settings_about)) {
                             Text(
-                                text = "Fire Wisp v$versionName",
+                                text = stringResource(R.string.settings_about_version, versionName),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
@@ -1628,7 +1644,8 @@ private fun SettingsUnderlineTab(
                 ),
                 color = if (selected) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         Spacer(Modifier.height(5.dp))

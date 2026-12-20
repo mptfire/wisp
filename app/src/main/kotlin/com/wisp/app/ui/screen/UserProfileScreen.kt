@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.outlined.FormatListBulleted
+import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.SearchActionButton
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Surface
@@ -203,6 +204,7 @@ fun UserProfileScreen(
     unicodeEmojis: List<String> = emptyList(),
     onOpenEmojiLibrary: (() -> Unit)? = null,
     onSearch: (() -> Unit)? = null,
+    onSearchQuery: ((String) -> Unit)? = null,
     onSearchAuthor: (() -> Unit)? = null,
     onPayInvoice: (suspend (String) -> Boolean)? = null,
     onGroupRoom: ((String, String) -> Unit)? = null,
@@ -484,31 +486,59 @@ fun UserProfileScreen(
         )
     }
 
+    var profileSearchExpanded by rememberSaveable { mutableStateOf(false) }
+    var profileSearchQuery by rememberSaveable { mutableStateOf("") }
+
     Scaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        profile?.displayString ?: "Profile",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            profile?.displayString ?: "Profile",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { showQrDialog = true }) {
+                            Icon(Icons.Default.QrCodeScanner, stringResource(R.string.cd_show_qr_code))
+                        }
+                    },
+                    actions = {
+                        if (onSearch != null || onSearchQuery != null) {
+                            SearchActionButton(
+                                active = profileSearchExpanded,
+                                onClick = {
+                                    profileSearchExpanded = !profileSearchExpanded
+                                    if (!profileSearchExpanded) profileSearchQuery = ""
+                                }
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
                     )
-                },
-                navigationIcon = {
-                    IconButton(onClick = { showQrDialog = true }) {
-                        Icon(Icons.Default.QrCodeScanner, stringResource(R.string.cd_show_qr_code))
-                    }
-                },
-                actions = {
-                    if (onSearch != null) {
-                        SearchActionButton(onClick = onSearch)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
                 )
-            )
+                InlineSearchAccordionBar(
+                    expanded = profileSearchExpanded,
+                    query = profileSearchQuery,
+                    onQueryChange = { profileSearchQuery = it },
+                    onSubmit = { q ->
+                        profileSearchExpanded = false
+                        if (onSearchQuery != null) onSearchQuery(q) else onSearch?.invoke()
+                    },
+                    onClose = {
+                        profileSearchExpanded = false
+                        profileSearchQuery = ""
+                    }
+                )
+            }
         }
     ) { padding ->
         val galleryPosts by viewModel.galleryPosts.collectAsState()

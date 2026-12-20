@@ -801,18 +801,18 @@ class RelayPool(
         return urls
     }
 
-    fun sendToWriteRelays(message: String): Int {
+    fun sendToWriteRelays(message: String, queueIfDisconnected: Boolean = true): Int {
         val isEvent = message.startsWith("[\"EVENT\"")
         var sentCount = 0
         for (relay in relays) {
             if (relay.config.write) {
-                if (relay.send(message)) sentCount++
+                if (relay.send(message, queueIfDisconnected = queueIfDisconnected)) sentCount++
                 if (isEvent && appIsActive) healthTracker?.onEventSent(relay.config.url, message.length)
             }
         }
         // Also forward own published events to the local relay when enabled
         if (isEvent && localRelayConfig?.enabled == true) {
-            localRelay?.send(message)
+            localRelay?.send(message, queueIfDisconnected = queueIfDisconnected)
         }
         return sentCount
     }

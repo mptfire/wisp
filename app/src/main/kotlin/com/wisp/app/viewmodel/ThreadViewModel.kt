@@ -75,6 +75,8 @@ class ThreadViewModel : ViewModel() {
     val openedEventId: String? get() = seedEventId
     /** Anchors whose depth-capped subtree the user expanded inline. */
     private val expandedIds = mutableSetOf<String>()
+    /** Parents whose high-fan-out siblings the user expanded inline. */
+    private val expandedFanOut = mutableSetOf<String>()
     private var muteRepo: MuteRepository? = null
     private val activeMetadataSubs = mutableListOf<String>()
     private var relayPoolRef: RelayPool? = null
@@ -146,6 +148,11 @@ class ThreadViewModel : ViewModel() {
     /** Expand a folded subtree inline. Scroll-position anchoring is handled in the screen. */
     fun expandBranch(anchorId: String) {
         if (expandedIds.add(anchorId)) rebuildTree()
+    }
+
+    /** Expand hidden sibling replies under [parentId] inline. */
+    fun expandFanOut(parentId: String) {
+        if (expandedFanOut.add(parentId)) rebuildTree()
     }
 
     /**
@@ -290,9 +297,11 @@ class ThreadViewModel : ViewModel() {
                     if (eventRepo.getProfileData(event.pubkey) == null) {
                         metadataFetcher.addToPendingProfiles(event.pubkey)
                     }
-                    // Track for incremental metadata subscriptions
-                    synchronized(pendingMetadataIds) {
-                        pendingMetadataIds.add(event.id)
+                    // Track for incremental metadata subscriptions (never leak NIP-17 private rumor IDs)
+                    if (!eventRepo.isPrivate(event.id)) {
+                        synchronized(pendingMetadataIds) {
+                            pendingMetadataIds.add(event.id)
+                        }
                     }
                     scheduleRebuild()
                 }
@@ -318,31 +327,63 @@ class ThreadViewModel : ViewModel() {
 
         // Two-phase loading with outbox routing
         loadJob = viewModelScope.launch {
-            // Phase 1: Fetch root if not cached
-            val needsFetchRoot = _rootEvent.value == null || _rootEvent.value?.id != rootId
-            if (needsFetchRoot) {
-                relayPool.sendToAll(ClientMessage.req("thread-root", Filter(ids = listOf(rootId))))
-                subManager.awaitEoseWithTimeout("thread-root", 5_000)
+            // Phase 1: Fetch root if not cached, and walk up if the fetched note is itself a reply
+            // (fixes threads opened cold from Notifications cutting off above the tapped reply).
+            for (hop in 0 until 3) {
+                val needsFetchRoot = (_rootEvent.value == null || _rootEvent.value?.id != rootId) &&
+                    !eventRepo.isPrivate(rootId)
+                if (needsFetchRoot) {
+                    relayPool.sendToAll(ClientMessage.req("thread-root", Filter(ids = listOf(rootId))))
+                    subManager.awaitEoseWithTimeout("thread-root", 5_000)
+                }
+                val currentRoot = _rootEvent.value ?: threadEvents[rootId] ?: eventRepo.getEvent(rootId)
+                if (currentRoot != null) {
+                    threadEvents[currentRoot.id] = currentRoot
+                    _rootEvent.value = currentRoot
+                    val ancestorRoot = Nip10.getRootId(currentRoot) ?: Nip10.getReplyTarget(currentRoot)
+                    if (ancestorRoot != null && ancestorRoot != rootId) {
+                        if (scrollTargetId == null) scrollTargetId = seedEventId
+                        rootId = ancestorRoot
+                        val cachedAncestor = eventRepo.getEvent(ancestorRoot)
+                        if (cachedAncestor != null) {
+                            threadEvents[cachedAncestor.id] = cachedAncestor
+                            _rootEvent.value = cachedAncestor
+                        } else {
+                            _rootEvent.value = null
+                        }
+                        for (ev in eventRepo.getCachedThreadEvents(rootId)) {
+                            threadEvents[ev.id] = ev
+                            if (ev.id == rootId) _rootEvent.value = ev
+                        }
+                        scheduleRebuild()
+                        continue
+                    }
+                }
+                break
             }
 
-            // Phase 2: Now we (hopefully) have the root — query ONLY the root author's
-            // inbox relays. No pool broadcast or scored-relay safety net: if the root
-            // author's NIP-65 list (or hints) is unknown, we stay cache-only.
+            // Phase 2: Query root author's inbox relays; fall back to user's read relays
+            // whenever the author's NIP-65 list isn't cached so notification-opened threads
+            // never query zero relays. Never broadcast NIP-17 private rumor IDs to public relays.
             val rootEvent = _rootEvent.value
-            // Include kind 5 so deletions of the root (or any event tagging the root) come through.
-            // Include kind 1111 (NIP-22 comments) — treated as replies.
-            // Two ORed filters: lowercase #e catches direct replies (kind 1 and
-            // top-level 1111s); uppercase #E catches nested NIP-22 comment replies
-            // whose lowercase e points at the parent comment, not the root.
-            // They must be separate filters — one object would AND the conditions.
-            val repliesFilters = listOf(
-                Filter(kinds = listOf(1, Nip22.KIND_COMMENT, 5), eTags = listOf(rootId)),
-                Filter(kinds = listOf(Nip22.KIND_COMMENT), bigETags = listOf(rootId))
-            )
-            if (rootEvent != null) {
-                outboxRouter.subscribeToUserInboxStrict(
-                    "thread-replies", rootEvent.pubkey, repliesFilters
+            if (!eventRepo.isPrivate(rootId)) {
+                val repliesFilters = listOf(
+                    Filter(kinds = listOf(1, Nip22.KIND_COMMENT, 5), eTags = listOf(rootId)),
+                    Filter(kinds = listOf(Nip22.KIND_COMMENT), bigETags = listOf(rootId))
                 )
+                var sentToInbox = false
+                if (rootEvent != null) {
+                    val authorRelays = getAuthorRelays(rootEvent.pubkey)
+                    if (authorRelays.isNotEmpty()) {
+                        outboxRouter.subscribeToUserInboxStrict(
+                            "thread-replies", rootEvent.pubkey, repliesFilters
+                        )
+                        sentToInbox = true
+                    }
+                }
+                if (!sentToInbox) {
+                    relayPool.sendToReadRelays(ClientMessage.req("thread-replies", repliesFilters))
+                }
             }
 
             // Wait for replies EOSE, then hide spinner
@@ -388,10 +429,13 @@ class ThreadViewModel : ViewModel() {
         relayPool: RelayPool, subId: String, filter: Filter, authorPubkey: String?
     ) {
         val msg = ClientMessage.req(subId, filter)
-        if (authorPubkey != null) {
-            for (url in getAuthorRelays(authorPubkey)) {
+        val authorRelays = if (authorPubkey != null) getAuthorRelays(authorPubkey) else emptyList()
+        if (authorRelays.isNotEmpty()) {
+            for (url in authorRelays) {
                 relayPool.sendToRelayOrEphemeral(url, msg)
             }
+        } else {
+            relayPool.sendToReadRelays(msg)
         }
     }
 
@@ -414,21 +458,24 @@ class ThreadViewModel : ViewModel() {
             eventRepo.addReplyCount(parentId, event.id)
         }
 
-        // Track these as already subscribed
-        metadataSubscribedIds.addAll(eventIds)
+        // Never broadcast NIP-17 private reply rumor IDs in public relay REQ filters.
+        val publicEventIds = eventIds.filterNot { eventRepo.isPrivate(it) }
+        metadataSubscribedIds.addAll(publicEventIds)
 
         val rootAuthorPubkey = _rootEvent.value?.pubkey
 
         // Phase 1: Root note engagement (high priority) — await EOSE for reliable counts
-        val rootSubId = "thread-reactions"
-        activeMetadataSubs.add(rootSubId)
-        // Include kind 5 so reply deletions (which reference the reply id, not the root) also arrive here.
-        val rootFilter = Filter(kinds = listOf(5, 7, 6, 1018, 9735), eTags = listOf(rootId))
-        sendToEngagementRelays(relayPool, rootSubId, rootFilter, rootAuthorPubkey)
-        subManager.awaitEoseWithTimeout(rootSubId, 3_500)
+        if (!eventRepo.isPrivate(rootId)) {
+            val rootSubId = "thread-reactions"
+            activeMetadataSubs.add(rootSubId)
+            // Include kind 5 so reply deletions (which reference the reply id, not the root) also arrive here.
+            val rootFilter = Filter(kinds = listOf(5, 7, 6, 1018, 9735), eTags = listOf(rootId))
+            sendToEngagementRelays(relayPool, rootSubId, rootFilter, rootAuthorPubkey)
+            subManager.awaitEoseWithTimeout(rootSubId, 3_500)
+        }
 
         // Phase 2: Reply engagement (lower priority) — fire-and-forget
-        val replyIds = eventIds.filter { it != rootId }
+        val replyIds = publicEventIds.filter { it != rootId }
         if (replyIds.isNotEmpty()) {
             replyIds.chunked(50).forEachIndexed { index, batch ->
                 val subId = "thread-reactions-${index + 1}"
@@ -625,8 +672,8 @@ class ThreadViewModel : ViewModel() {
             rootEvent = root,
             parentToChildren = parentToChildren,
             expandedIds = expandedIds,
+            expandedFanOut = expandedFanOut,
             scrollTargetId = scrollTargetId,
-            // Fan-out ("show more replies") cap lands with its UI toggle in a follow-up.
             maxSiblingsInline = Int.MAX_VALUE
         )
         _flatThread.value = flattened

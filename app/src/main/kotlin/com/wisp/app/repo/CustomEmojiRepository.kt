@@ -45,6 +45,16 @@ class CustomEmojiRepository(private val context: Context, pubkeyHex: String? = n
         private val DEFAULT_UNICODE_EMOJIS = listOf("\uD83E\uDDE1", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83E\uDD19", "\uD83D\uDE80", "\uD83E\uDD17", "\uD83D\uDE02", "\uD83D\uDE22", "\uD83D\uDC68\u200D\uD83D\uDCBB", "\uD83D\uDC40", "\u2705", "\uD83E\uDD21", "\uD83D\uDC38", "\uD83D\uDC80", "\u26A1", "\uD83D\uDE4F", "\uD83C\uDF46")
         private val OLD_DEFAULT_UNICODE_EMOJIS = listOf("\u2764\uFE0F", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83E\uDD19", "\uD83D\uDE80")
 
+        // Built-in animated Pepe NIP-30 emotes (parity with firewisp-web customEmotes.ts)
+        val BUILTIN_ANIMATED_PEPE_EMOTES: Map<String, String> = linkedMapOf(
+            "pepejam" to "https://firewisp.de/emotes/webp/pepejam.webp",
+            "pepeclap" to "https://firewisp.de/emotes/webp/pepeclap.webp",
+            "pepefire" to "https://firewisp.de/emotes/webp/pepefire.webp",
+            "pepelaugh" to "https://firewisp.de/emotes/webp/pepelaugh.webp",
+            "pepesip" to "https://firewisp.de/emotes/webp/pepesip.webp",
+            "pepeheart" to "https://firewisp.de/emotes/webp/pepeheart.webp"
+        )
+
         private fun prefsName(pubkeyHex: String?): String =
             if (pubkeyHex != null) "wisp_custom_emoji_$pubkeyHex" else "wisp_custom_emoji"
     }
@@ -96,6 +106,10 @@ class CustomEmojiRepository(private val context: Context, pubkeyHex: String? = n
                     map.putIfAbsent(emoji.shortcode, emoji.url)
                 }
             }
+        }
+        // Built-in animated Pepe emotes (user overrides win via putIfAbsent)
+        BUILTIN_ANIMATED_PEPE_EMOTES.forEach { (shortcode, url) ->
+            map.putIfAbsent(shortcode, url)
         }
         _resolvedEmojis.value = map
         recomputeSortedEmojis()

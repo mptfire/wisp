@@ -270,7 +270,7 @@ private val videoMimeTypes = setOf("video/mp4", "video/quicktime", "video/webm",
 private val audioMimeTypes = setOf("audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4", "audio/flac", "audio/aac", "audio/x-wav")
 
 // Matches a bare SHA-256 hex hash as the URL path (no extension)
-private val blossomPathRegex = Regex("""^/[0-9a-f]{64}$""", RegexOption.IGNORE_CASE)
+private val blossomPathRegex = Regex("""^/(?:media/)?[0-9a-f]{64}$""", RegexOption.IGNORE_CASE)
 
 private fun classifyByMime(mime: String): String? = when {
     imageMimeTypes.any { mime.startsWith(it) } -> "image"
@@ -397,7 +397,8 @@ internal fun parseContent(content: String, emojiMap: Map<String, String> = empty
             // A `blossom:` URI's query carries dotted server hints, so the
             // last '.' in the raw string sits inside them — the extension
             // must come from the parsed reference, not from the tail.
-            val ext = if (url.startsWith(BlossomUri.SCHEME, ignoreCase = true)) BlossomUri.parse(url)?.ext
+            val isBlossomUri = url.startsWith(BlossomUri.SCHEME, ignoreCase = true) && BlossomUri.parse(url) != null
+            val ext = if (isBlossomUri) BlossomUri.parse(url)?.ext
                 else url.substringAfterLast('.').substringBefore('?').lowercase()
             when {
                 imetaMime == "image" -> segments.add(ContentSegment.ImageSegment(meta!!))
@@ -406,6 +407,7 @@ internal fun parseContent(content: String, emojiMap: Map<String, String> = empty
                 ext in imageExtensions -> segments.add(ContentSegment.ImageSegment(meta ?: MediaMeta(url)))
                 ext in videoExtensions -> segments.add(ContentSegment.VideoSegment(meta ?: MediaMeta(url)))
                 ext in audioExtensions -> segments.add(ContentSegment.AudioSegment(meta ?: MediaMeta(url)))
+                isBlossomUri -> segments.add(ContentSegment.ImageSegment(meta ?: MediaMeta(url)))
                 isWebSocket && '\'' in url -> {
                     val parsed = Nip29.parseGroupIdentifier(url)
                     if (parsed != null) segments.add(ContentSegment.GroupInviteSegment(parsed.first, parsed.second))

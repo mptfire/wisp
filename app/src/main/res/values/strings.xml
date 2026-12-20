@@ -1122,4 +1122,35 @@
     <string name="settings_safety_desc">Web of Trust filters, muted users, words, and hashtags</string>
     <string name="settings_keys_desc">View npub, encrypted ncryptsec backup, and signer details</string>
     <string name="settings_about">About Fire Wisp</string>
+
+    <!-- v1.3.15 UI, Schedule, Arcade & Audit l10n -->
+    <string name="cd_refresh_verify_stream">Refresh and verify stream</string>
+    <string name="settings_seconds_short">%1$ds</string>
+    <string name="settings_about_version">Fire Wisp v%1$s</string>
+    <string name="notif_audience_your_feed">Your Feed</string>
+    <string name="notif_filter_all">All</string>
+    <string name="live_audience_all">All Live</string>
+    <string name="for_you_source_favorites">FireWisp Favorites</string>
+    <string name="drawer_arcade_beta">Arcade Beta</string>
+    <string name="arcade_title">Arcade Beta</string>
+    <string name="arcade_subtitle">Play NIP-5D Napplets hosted by Fire Wisp</string>
+    <string name="arcade_play">Play</string>
+    <string name="arcade_tor_notice">Opens in external browser — Tor routing applies inside Fire Wisp only.</string>
+    <string name="schedule_button_cd">Schedule post</string>
+    <string name="schedule_sheet_title">Schedule Post</string>
+    <string name="schedule_publish_at">Publish time</string>
+    <string name="schedule_expiry_toggle">Set expiry window</string>
+    <string name="schedule_expiry_desc">If offline past expiry, move to Missed its window instead of posting stale</string>
+    <string name="schedule_confirm">Schedule</string>
+    <string name="scheduled_posts_title">Scheduled Posts</string>
+    <string name="scheduled_posts_empty">No scheduled posts yet</string>
+    <string name="scheduled_status_queued">Scheduled</string>
+    <string name="scheduled_status_missed">Missed its window</string>
+    <string name="scheduled_status_failed">Failed</string>
+    <string name="scheduled_action_post_now">Post now</string>
+    <string name="scheduled_action_edit">Edit / Reschedule</string>
+    <string name="scheduled_action_delete">Delete</string>
+    <string name="thread_show_more_replies">Show %1$d more replies</string>
+    <string name="search_inline_placeholder">Search notes, people, #tags…</string>
+    <string name="cd_close_search">Close search</string>
 </resources>

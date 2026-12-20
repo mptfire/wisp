@@ -82,11 +82,10 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
     private val _probeResult = MutableStateFlow<LiveProbeResult?>(null)
     val probeResult: StateFlow<LiveProbeResult?> = _probeResult
 
-    fun refreshAndVerifyStream() {
-        if (_verifying.value) return
+    fun refreshAndVerifyStream(headOnly: Boolean = false) {
         val pool = relayPool ?: return
         val repo = liveStreamRepo ?: return
-        _verifying.value = true
+        if (!_verifying.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val metaRelays = (
@@ -120,7 +119,7 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                 val streamUrl = _activity.value?.streamingUrl
                 if (!streamUrl.isNullOrBlank()) {
                     hlsProbe.clearCache()
-                    _probeResult.value = hlsProbe.probe(streamUrl)
+                    _probeResult.value = hlsProbe.probe(streamUrl, headOnly = headOnly)
                 }
             } finally {
                 _verifying.value = false

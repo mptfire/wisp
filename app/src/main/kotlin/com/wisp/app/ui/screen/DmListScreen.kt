@@ -2,6 +2,7 @@ package com.wisp.app.ui.screen
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -46,11 +52,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import com.wisp.app.ui.component.NonPillDropdownTrigger
+import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.SearchActionButton
 import com.wisp.app.ui.component.TopBarLogoButton
-import com.wisp.app.ui.component.WispDropdownOption
-import com.wisp.app.ui.component.WispTextDropdownMenu
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -91,6 +95,7 @@ fun DmListScreen(
     signer: NostrSigner? = null,
     onOpenDrawer: () -> Unit = {},
     onSearch: () -> Unit = {},
+    onSearchQuery: (String) -> Unit = { onSearch() },
     onConversation: (DmConversation) -> Unit,
     onNewGroupDm: () -> Unit = {},
     onGroupRoom: (relayUrl: String, groupId: String) -> Unit = { _, _ -> }
@@ -101,7 +106,8 @@ fun DmListScreen(
     val groupListState = rememberLazyListState()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var showChatModeDropdown by remember { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(pendingScrollToTop) {
         if (pendingScrollToTop) {
@@ -133,47 +139,93 @@ fun DmListScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.background,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .height(64.dp)
             ) {
-                Row(
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxWidth()
+                        .height(64.dp)
                 ) {
-                    TopBarLogoButton(onClick = onOpenDrawer)
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box {
-                            NonPillDropdownTrigger(
-                                label = if (selectedTab == 0) {
-                                    stringResource(R.string.tab_direct_messages)
-                                } else {
-                                    stringResource(R.string.tab_chat_rooms)
-                                },
-                                onClick = { showChatModeDropdown = true }
-                            )
-                            WispTextDropdownMenu(
-                                expanded = showChatModeDropdown,
-                                options = listOf(
-                                    WispDropdownOption(0, stringResource(R.string.tab_direct_messages)),
-                                    WispDropdownOption(1, stringResource(R.string.tab_chat_rooms))
-                                ),
-                                selectedValue = selectedTab,
-                                onDismiss = { showChatModeDropdown = false },
-                                onSelect = { selectedTab = it }
-                            )
+                        TopBarLogoButton(onClick = onOpenDrawer)
+                        // Option D1: 2-way flat segmented underline switch (no dropdown for 2 choices)
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 6.dp)
+                        ) {
+                            listOf(
+                                0 to stringResource(R.string.tab_direct_messages),
+                                1 to stringResource(R.string.tab_chat_rooms)
+                            ).forEach { (idx, label) ->
+                                val active = selectedTab == idx
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedTab = idx }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(2.5.dp)
+                                            .background(
+                                                if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                                RoundedCornerShape(2.dp)
+                                            )
+                                    )
+                                }
+                            }
                         }
+                        SearchActionButton(
+                            active = searchExpanded,
+                            onClick = {
+                                searchExpanded = !searchExpanded
+                                if (!searchExpanded) searchQuery = ""
+                            }
+                        )
                     }
-                    SearchActionButton(onClick = onSearch)
                 }
+                InlineSearchAccordionBar(
+                    expanded = searchExpanded,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    onSubmit = { q ->
+                        searchExpanded = false
+                        searchQuery = ""
+                        onSearchQuery(q)
+                    },
+                    onClose = {
+                        searchExpanded = false
+                        searchQuery = ""
+                    }
+                )
             }
         },
         floatingActionButton = {
@@ -221,10 +273,26 @@ fun DmListScreen(
             val unreadGroups by groupListViewModel.unreadGroups.collectAsState()
             val notifiedGroups by groupListViewModel.notifiedGroups.collectAsState()
 
+            val trimmedQuery = searchQuery.trim().lowercase()
+            val filteredConversations = remember(conversations, trimmedQuery) {
+                if (trimmedQuery.isEmpty()) conversations
+                else conversations.filter { conv ->
+                    val peerName = eventRepo.getProfileData(conv.peerPubkey)?.displayString?.lowercase().orEmpty()
+                    peerName.contains(trimmedQuery) ||
+                        conv.messages.lastOrNull()?.content?.lowercase()?.contains(trimmedQuery) == true
+                }
+            }
+            val filteredGroups = remember(groups, trimmedQuery) {
+                if (trimmedQuery.isEmpty()) groups
+                else groups.filter { g ->
+                    (g.metadata?.name ?: g.groupId).lowercase().contains(trimmedQuery)
+                }
+            }
+
             when (selectedTab) {
-                0 -> DmListContent(conversations, eventRepo, dmListState, onConversation)
+                0 -> DmListContent(filteredConversations, eventRepo, dmListState, onConversation)
                 1 -> GroupListContent(
-                    groups = groups,
+                    groups = filteredGroups,
                     eventRepo = eventRepo,
                     listState = groupListState,
                     onGroupRoom = onGroupRoom,

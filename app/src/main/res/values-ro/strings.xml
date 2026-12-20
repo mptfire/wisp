@@ -351,4 +351,35 @@
     <string name="translate_confirm_body">Descarci %1$s → %2$s (%3$s) de pe firewisp.de prin Tor pentru traducere offline?</string>
     <string name="translate_confirm_body_clearnet">Descarci %1$s → %2$s (%3$s) de pe firewisp.de pentru traducere offline? (Activează Tor în meniu pentru descărcare anonimă.)</string>
     <string name="translate_confirm_button">Descarcă și tradu</string>
+
+    <!-- v1.3.15 UI, Schedule, Arcade & Audit l10n -->
+    <string name="cd_refresh_verify_stream">Reîmprospătează și verifică transmisiunea</string>
+    <string name="settings_seconds_short">%1$ds</string>
+    <string name="settings_about_version">Fire Wisp v%1$s</string>
+    <string name="notif_audience_your_feed">Fluxul tău</string>
+    <string name="notif_filter_all">Toate</string>
+    <string name="live_audience_all">Toate Live</string>
+    <string name="for_you_source_favorites">Favorite FireWisp</string>
+    <string name="drawer_arcade_beta">Arcade Beta</string>
+    <string name="arcade_title">Arcade Beta</string>
+    <string name="arcade_subtitle">Joacă Napplets NIP-5D găzduite de Fire Wisp</string>
+    <string name="arcade_play">Joacă</string>
+    <string name="arcade_tor_notice">Se deschide în browserul extern — rutarea Tor se aplică doar în Fire Wisp.</string>
+    <string name="schedule_button_cd">Programează postarea</string>
+    <string name="schedule_sheet_title">Programează postarea</string>
+    <string name="schedule_publish_at">Ora publicării</string>
+    <string name="schedule_expiry_toggle">Setează termen de expirare</string>
+    <string name="schedule_expiry_desc">Dacă ești offline după expirare, mută la Fereastră ratată în loc să publici tardiv</string>
+    <string name="schedule_confirm">Programează</string>
+    <string name="scheduled_posts_title">Postări programate</string>
+    <string name="scheduled_posts_empty">Nicio postare programată</string>
+    <string name="scheduled_status_queued">Programată</string>
+    <string name="scheduled_status_missed">Fereastră ratată</string>
+    <string name="scheduled_status_failed">Eșuată</string>
+    <string name="scheduled_action_post_now">Publică acum</string>
+    <string name="scheduled_action_edit">Editează / Reprogramează</string>
+    <string name="scheduled_action_delete">Șterge</string>
+    <string name="thread_show_more_replies">Arată încă %1$d răspunsuri</string>
+    <string name="search_inline_placeholder">Caută note, persoane, #etichete…</string>
+    <string name="cd_close_search">Închide căutarea</string>
 </resources>

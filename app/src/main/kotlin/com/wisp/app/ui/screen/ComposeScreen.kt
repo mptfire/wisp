@@ -70,6 +70,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Warning
@@ -120,6 +121,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.wisp.app.nostr.Nip19
 import com.wisp.app.nostr.toNpub
@@ -161,7 +163,10 @@ fun ComposeScreen(
     onNotePublished: (() -> Unit)? = null,
     powManager: PowManager? = null,
     powPrefs: PowPreferences? = null,
-    resolvedEmojis: Map<String, String> = emptyMap()
+    resolvedEmojis: Map<String, String> = emptyMap(),
+    scheduledPostsCount: Int = 0,
+    onOpenScheduledPosts: (() -> Unit)? = null,
+    onSchedulePost: ((content: String, tags: List<List<String>>, scheduledAtSec: Long, expiresAtSec: Long?, onDone: () -> Unit) -> Unit)? = null
 ) {
     val publicationScope = androidx.compose.runtime.rememberCoroutineScope()
     val composeContext = androidx.compose.ui.platform.LocalContext.current
@@ -186,6 +191,24 @@ fun ComposeScreen(
     val altTexts by viewModel.altTexts.collectAsState()
     var altEditorUrl by remember { mutableStateOf<String?>(null) }
     var showBlossomGallerySheet by remember { mutableStateOf(false) }
+    var showSchedulePickerSheet by remember { mutableStateOf(false) }
+
+    if (showSchedulePickerSheet && onSchedulePost != null) {
+        com.wisp.app.ui.component.SchedulePostPickerSheet(
+            onDismiss = { showSchedulePickerSheet = false },
+            onConfirm = { scheduledAtSec, expiresAtSec ->
+                showSchedulePickerSheet = false
+                val text = content.text.trim()
+                if (text.isNotEmpty()) {
+                    val tags = viewModel.buildScheduledPostTags(text, resolvedEmojis)
+                    onSchedulePost(text, tags, scheduledAtSec, expiresAtSec) {
+                        viewModel.clear()
+                        onBack()
+                    }
+                }
+            }
+        )
+    }
 
     if (showBlossomGallerySheet) {
         val currentPubkey = signer?.pubkeyHex ?: remember(composeContext) {
@@ -295,6 +318,34 @@ fun ComposeScreen(
                     }
                 },
                 actions = {
+                    if (replyTo == null && quoteTo == null && onOpenScheduledPosts != null) {
+                        IconButton(onClick = onOpenScheduledPosts) {
+                            Box {
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = stringResource(R.string.scheduled_posts_title)
+                                )
+                                if (scheduledPostsCount > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(14.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = scheduledPostsCount.coerceAtMost(9).toString(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 9.sp,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (replyTo != null || quoteTo != null) {
                         // No gallery toggle when replying or quoting
                     } else if (galleryMode) {
@@ -1303,33 +1354,59 @@ fun ComposeScreen(
                         }
                     }
                 } else {
-                    Button(
-                        onClick = {
-                            viewModel.publish(
-                                editorScope = publicationScope,
-                                relayPool = relayPool,
-                                replyTo = replyTo,
-                                quoteTo = quoteTo,
-                                onSuccess = { onBack() },
-                                outboxRouter = outboxRouter,
-                                signer = signer,
-                                onNotePublished = onNotePublished,
-                                powManager = powManager,
-                                powPrefs = powPrefs,
-                                resolvedEmojis = resolvedEmojis
-                            )
-                        },
-                        enabled = !publishing && !isMiningBusy,
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
-                        contentPadding = PaddingValues(0.dp)
+                    val canSchedule = replyTo == null && quoteTo == null && !galleryMode && !pollEnabled && onSchedulePost != null
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            when {
-                                isMiningBusy -> stringResource(R.string.compose_mining)
-                                publishing -> stringResource(R.string.compose_publishing)
-                                else -> stringResource(R.string.compose_publish)
+                        Button(
+                            onClick = {
+                                viewModel.publish(
+                                    editorScope = publicationScope,
+                                    relayPool = relayPool,
+                                    replyTo = replyTo,
+                                    quoteTo = quoteTo,
+                                    onSuccess = { onBack() },
+                                    outboxRouter = outboxRouter,
+                                    signer = signer,
+                                    onNotePublished = onNotePublished,
+                                    powManager = powManager,
+                                    powPrefs = powPrefs,
+                                    resolvedEmojis = resolvedEmojis
+                                )
+                            },
+                            enabled = !publishing && !isMiningBusy,
+                            modifier = Modifier
+                                .weight(if (canSchedule) 3f else 1f)
+                                .height(44.dp),
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text(
+                                when {
+                                    isMiningBusy -> stringResource(R.string.compose_mining)
+                                    publishing -> stringResource(R.string.compose_publishing)
+                                    else -> stringResource(R.string.compose_publish)
+                                }
+                            )
+                        }
+                        if (canSchedule) {
+                            // 1/4-width Schedule button beside Publish (disabled while staged media hasn't uploaded yet)
+                            OutlinedButton(
+                                onClick = { showSchedulePickerSheet = true },
+                                enabled = !publishing && !isMiningBusy && content.text.isNotBlank() && pendingSharedMedia.isEmpty(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = stringResource(R.string.schedule_button_cd),
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                        )
+                        }
                     }
                 }
             }

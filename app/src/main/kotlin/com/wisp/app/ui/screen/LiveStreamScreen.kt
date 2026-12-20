@@ -732,9 +732,9 @@ private fun StreamInfoBar(
             } else {
                 Icon(
                     imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh and verify stream",
+                    contentDescription = stringResource(R.string.cd_refresh_verify_stream),
                     tint = when (probeResult) {
-                        LiveProbeResult.LIVE -> Color(0xFF34D399)
+                        LiveProbeResult.LIVE -> Color(0xFF047857)
                         LiveProbeResult.ENDED, LiveProbeResult.OFFLINE -> MaterialTheme.colorScheme.error
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },

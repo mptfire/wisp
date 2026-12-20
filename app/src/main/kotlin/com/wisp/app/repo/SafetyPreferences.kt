@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 enum class ForYouSource(val label: String) {
+    FAVORITES("FireWisp Favorites"),
     FOLLOWS("Follows"),
     REPOSTS("Reposts"),
     HASHTAGS("Hashtags"),

@@ -32,9 +32,9 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,10 +68,14 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.BehindLiveWindowException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 data class PipState(
@@ -195,10 +200,10 @@ object PipController {
             pendingReclaim = null
         }
         if (state == null) return
-        VideoMediaSession.release()
-        state.player.release()
         pipState.value = null
         activeVideoUrl.compareAndSet(state.url, null)
+        VideoMediaSession.release()
+        state.player.release()
     }
 
     fun reclaimPlayer(url: String): ExoPlayer? {
@@ -304,6 +309,7 @@ fun FloatingVideoPlayer(
                 }
         ) {
             var isPlaying by remember { mutableStateOf(pipState.player.isPlaying) }
+            LivePipReconnectEffect(pipState = pipState)
 
             DisposableEffect(pipState.player) {
                 // Sync on mount: entering PiP hands over a playing player whose
@@ -387,6 +393,7 @@ fun FloatingVideoPlayer(
                 )
 
                 Box(Modifier.fillMaxSize()) {
+                    // Close mini player (top-right only; stripped 2nd top-left icon and bottom Chat pill)
                     IconButton(
                         onClick = { PipController.exitPip() },
                         modifier = Modifier
@@ -398,58 +405,93 @@ fun FloatingVideoPlayer(
                         Icon(Icons.Filled.Close, "Close", Modifier.size(16.dp))
                     }
 
-                    IconButton(
-                        onClick = {
-                            val position = pipState.player.currentPosition
-                            val snapshot = pipState
-                            PipController.pipState.value = null
-                            onExpandToFullScreen(snapshot, position)
-                        },
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(4.dp)
-                            .size(28.dp),
-                        colors = buttonColors
+                    // Center mini-mode controls: [ Pause/Play ] [ Yellow Redock ] [ Bigger Red Hover PiP ]
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.align(Alignment.Center)
                     ) {
-                        Icon(Icons.Filled.Fullscreen, "Expand", Modifier.size(16.dp))
-                    }
-
-                    if (onEnterSystemPip != null) {
                         IconButton(
-                            onClick = { onEnterSystemPip() },
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = 36.dp, top = 4.dp)
-                                .size(28.dp),
+                            onClick = {
+                                if (pipState.player.isPlaying) {
+                                    pipState.player.pause()
+                                } else {
+                                    if (pipState.isLiveStream && pipState.player.playbackState == Player.STATE_IDLE) {
+                                        pipState.player.seekToDefaultPosition()
+                                        pipState.player.prepare()
+                                    }
+                                    pipState.player.play()
+                                }
+                                controlsTrigger++
+                            },
+                            modifier = Modifier.size(38.dp),
                             colors = buttonColors
                         ) {
                             Icon(
-                                Icons.Outlined.PictureInPictureAlt,
-                                contentDescription = "Pop out over other apps",
-                                modifier = Modifier.size(16.dp)
+                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                Modifier.size(22.dp)
                             )
                         }
-                    }
 
-                    IconButton(
-                        onClick = {
-                            if (pipState.player.isPlaying) {
-                                pipState.player.pause()
-                            } else {
-                                pipState.player.play()
-                            }
-                            controlsTrigger++
-                        },
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(36.dp),
-                        colors = buttonColors
-                    ) {
-                        Icon(
-                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            Modifier.size(22.dp)
-                        )
+                        // Yellow center button: redock back to live stream screen (or expand note video)
+                        val hostPubkey = pipState.liveHostPubkey
+                        val dTag = pipState.liveDTag
+                        IconButton(
+                            onClick = {
+                                if (
+                                    pipState.isLiveStream &&
+                                    !hostPubkey.isNullOrBlank() &&
+                                    !dTag.isNullOrBlank() &&
+                                    onReturnToLiveStream != null
+                                ) {
+                                    PipController.prepareReclaim(pipState.url)
+                                    onReturnToLiveStream(hostPubkey, dTag)
+                                } else {
+                                    val position = pipState.player.currentPosition
+                                    val snapshot = pipState
+                                    PipController.pipState.value = null
+                                    onExpandToFullScreen(snapshot, position)
+                                }
+                            },
+                            modifier = Modifier.size(44.dp),
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = Color(0xFFFACC15),
+                                contentColor = Color(0xFF14100C)
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.OpenInFull,
+                                contentDescription = "Redock stream",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        // Bigger red button: OS Full Hover PiP over other apps (or fullscreen fallback)
+                        IconButton(
+                            onClick = {
+                                if (onEnterSystemPip != null) {
+                                    onEnterSystemPip()
+                                } else {
+                                    val position = pipState.player.currentPosition
+                                    val snapshot = pipState
+                                    PipController.pipState.value = null
+                                    onExpandToFullScreen(snapshot, position)
+                                }
+                            },
+                            modifier = Modifier.size(44.dp),
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = Color(0xFFDC2626),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (onEnterSystemPip != null) Icons.Outlined.PictureInPictureAlt
+                                else Icons.Filled.Fullscreen,
+                                contentDescription = "Full hover PiP",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
 
                     Column(
@@ -475,7 +517,7 @@ fun FloatingVideoPlayer(
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.Start,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             IconButton(
@@ -483,52 +525,15 @@ fun FloatingVideoPlayer(
                                     PipController.setGlobalMuted(context, !isMuted)
                                     controlsTrigger++
                                 },
-                                modifier = Modifier.size(26.dp),
+                                modifier = Modifier.size(28.dp),
                                 colors = buttonColors
                             ) {
                                 Icon(
                                     imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff
                                     else Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = if (isMuted) "Unmute" else "Mute",
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
-                            }
-
-                            val hostPubkey = pipState.liveHostPubkey
-                            val dTag = pipState.liveDTag
-                            if (
-                                pipState.isLiveStream &&
-                                !hostPubkey.isNullOrBlank() &&
-                                !dTag.isNullOrBlank() &&
-                                onReturnToLiveStream != null
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xD97C2D12),
-                                    modifier = Modifier.clickable {
-                                        PipController.prepareReclaim(pipState.url)
-                                        onReturnToLiveStream(hostPubkey, dTag)
-                                    }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.ChatBubbleOutline,
-                                            contentDescription = "Return to stream and chat",
-                                            tint = Color(0xFFFF922B),
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            text = "Chat",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                            fontWeight = FontWeight.Medium,
-                                            color = Color(0xFFFF922B)
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -547,6 +552,7 @@ fun SystemPipVideoSurface(
     val context = LocalContext.current
     val isMuted by PipController.globalMuted.collectAsState()
     val volume by PipController.globalVolume.collectAsState()
+    LivePipReconnectEffect(pipState = pipState)
 
     DisposableEffect(pipState.player) {
         VideoMediaSession.attach(context, pipState.player)
@@ -597,5 +603,92 @@ fun SystemPipVideoSurface(
                 .fillMaxSize()
                 .aspectRatio(safeAspect)
         )
+    }
+}
+
+/**
+ * Keeps HLS live streams alive in mini-player and OS system PiP:
+ * - Immediate recovery on [BehindLiveWindowException] (`seekToDefaultPosition` + `prepare` + `play`)
+ * - Bounded exponential backoff reconnect on transient network/playlist drops
+ * - 18-second buffering stall watchdog so live mini-mode does not silently lose signal
+ */
+@Composable
+private fun LivePipReconnectEffect(pipState: PipState) {
+    if (!pipState.isLiveStream) return
+    val scope = rememberCoroutineScope()
+    var playbackState by remember(pipState.player) { mutableIntStateOf(pipState.player.playbackState) }
+    var playWhenReady by remember(pipState.player) { mutableStateOf(pipState.player.playWhenReady) }
+    var retryCount by remember(pipState.player) { mutableIntStateOf(0) }
+    var behindLiveRetries by remember(pipState.player) { mutableIntStateOf(0) }
+
+    DisposableEffect(pipState.player) {
+        var retryJob: Job? = null
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                playbackState = state
+                if (state == Player.STATE_READY) {
+                    retryCount = 0
+                    behindLiveRetries = 0
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(pwr: Boolean, reason: Int) {
+                playWhenReady = pwr
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                if (playing) {
+                    retryCount = 0
+                    behindLiveRetries = 0
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val isBehindLive = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
+                    generateSequence(error.cause) { it.cause }.any { it is BehindLiveWindowException }
+                retryJob?.cancel()
+                if (isBehindLive) {
+                    if (behindLiveRetries >= 6) return
+                    val attempt = behindLiveRetries++
+                    val backoffMs = (500L shl attempt.coerceAtMost(4)).coerceAtMost(8_000L)
+                    retryJob = scope.launch {
+                        delay(backoffMs)
+                        if (PipController.pipState.value?.player !== pipState.player) return@launch
+                        pipState.player.seekToDefaultPosition()
+                        pipState.player.prepare()
+                        pipState.player.playWhenReady = true
+                    }
+                    return
+                }
+                if (retryCount >= 6) return
+                val attempt = retryCount++
+                val backoffMs = (1_500L shl attempt.coerceAtMost(3)).coerceAtMost(10_000L)
+                retryJob = scope.launch {
+                    delay(backoffMs)
+                    if (PipController.pipState.value?.player !== pipState.player) return@launch
+                    pipState.player.seekToDefaultPosition()
+                    pipState.player.prepare()
+                    pipState.player.playWhenReady = true
+                }
+            }
+        }
+        pipState.player.addListener(listener)
+        onDispose {
+            retryJob?.cancel()
+            pipState.player.removeListener(listener)
+        }
+    }
+
+    LaunchedEffect(pipState.player, playbackState, playWhenReady) {
+        if (playbackState == Player.STATE_BUFFERING && playWhenReady && retryCount < 6) {
+            delay(18_000L)
+            if (PipController.pipState.value?.player !== pipState.player) return@LaunchedEffect
+            if (pipState.player.playbackState == Player.STATE_BUFFERING && pipState.player.playWhenReady && retryCount < 6) {
+                retryCount++
+                pipState.player.seekToDefaultPosition()
+                pipState.player.prepare()
+                pipState.player.playWhenReady = true
+            }
+        }
     }
 }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -71,7 +72,7 @@ class Nip46Signer(
     @Volatile private var useNip04: Boolean = session.useNip04
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val relays = mutableListOf<Relay>()
+    private val relays = java.util.concurrent.CopyOnWriteArrayList<Relay>()
     private val _statusFlow = MutableStateFlow(
         BunkerStatus(
             connectedRelays = 0,
@@ -115,11 +116,13 @@ class Nip46Signer(
         val snapshot = synchronized(this) { relays.toList() }
         val connected = snapshot.count { it.isConnected }
         val total = if (snapshot.isNotEmpty()) snapshot.size else session.relays.size
-        _statusFlow.value = _statusFlow.value.copy(
-            connectedRelays = connected,
-            totalRelays = total,
-            relayUrls = session.relays.toList()
-        )
+        _statusFlow.update { current ->
+            current.copy(
+                connectedRelays = connected,
+                totalRelays = total,
+                relayUrls = session.relays.toList()
+            )
+        }
     }
 
     private fun safeLogD(msg: String) {
@@ -159,7 +162,8 @@ class Nip46Signer(
             } else {
                 relay.clearPendingMessages()
             }
-            refreshConnectionStatus()
+            // Dispatch asynchronously to avoid lock-order inversion between Relay.connectLock and this.
+            scope.launch { refreshConnectionStatus() }
         }
         scope.launch {
             relay.authChallenges.collect {
@@ -285,6 +289,19 @@ class Nip46Signer(
     companion object {
         internal fun defaultRpcTimeoutMs(torEnabled: Boolean = TorPreferences.isEnabled()): Long =
             if (torEnabled) 90_000L else 45_000L
+
+        /** Renders bunker relay host only (strips credentials, path, and query params). */
+        fun displayRelayHost(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            val normalized = when {
+                trimmed.startsWith("wss://", ignoreCase = true) -> "https://" + trimmed.substring(6)
+                trimmed.startsWith("ws://", ignoreCase = true) -> "http://" + trimmed.substring(5)
+                else -> trimmed
+            }
+            return runCatching { java.net.URI(normalized).host?.lowercase()?.takeIf { it.isNotBlank() } }
+                .getOrNull()
+                ?: trimmed.substringAfter("://").substringAfter('@').substringBefore('/').substringBefore('?')
+        }
     }
 
     internal fun pendingCountForTest(): Int = pending.size
@@ -459,13 +476,15 @@ class Nip46Signer(
         val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
         val connected = synchronized(this) { relays.count { it.isConnected } }
         val total = synchronized(this) { if (relays.isNotEmpty()) relays.size else session.relays.size }
-        _statusFlow.value = _statusFlow.value.copy(
-            connectedRelays = connected,
-            totalRelays = total,
-            lastPingOk = ok,
-            lastPingLatencyMs = elapsedMs,
-            lastCheckedAtMs = System.currentTimeMillis()
-        )
+        _statusFlow.update { current ->
+            current.copy(
+                connectedRelays = connected,
+                totalRelays = total,
+                lastPingOk = ok,
+                lastPingLatencyMs = elapsedMs,
+                lastCheckedAtMs = System.currentTimeMillis()
+            )
+        }
         return ok to elapsedMs
     }
 
@@ -484,7 +503,8 @@ class Nip46Signer(
             it.forceDisconnect()
         }
         relays.clear()
-        _statusFlow.value = _statusFlow.value.copy(connectedRelays = 0)
+        _statusFlow.update { it.copy(connectedRelays = 0) }
+        Nip46AuthBridge.dismissAuthUrl()
         clientPrivkey.fill(0)
         scope.cancel()
     }

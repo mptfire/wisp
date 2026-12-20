@@ -250,34 +250,44 @@ class InterfacePreferences(context: Context) {
 
         @Volatile
         private var _mobileDataSavingFlow: MutableStateFlow<Boolean>? = null
+        @Volatile
+        private var _mobileDataSavingReadOnlyFlow: StateFlow<Boolean>? = null
 
         private fun getOrInitDataSavingFlow(prefs: android.content.SharedPreferences): MutableStateFlow<Boolean> {
             return _mobileDataSavingFlow ?: synchronized(this) {
                 _mobileDataSavingFlow ?: MutableStateFlow(prefs.getBoolean("mobile_data_saving", false)).also {
                     _mobileDataSavingFlow = it
+                    _mobileDataSavingReadOnlyFlow = it.asStateFlow()
                 }
             }
         }
 
         fun mobileDataSavingFlow(context: Context): StateFlow<Boolean> {
+            _mobileDataSavingReadOnlyFlow?.let { return it }
             val prefs = context.applicationContext.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
-            return getOrInitDataSavingFlow(prefs).asStateFlow()
+            getOrInitDataSavingFlow(prefs)
+            return _mobileDataSavingReadOnlyFlow!!
         }
 
         @Volatile
         private var _walletInBottomBarFlow: MutableStateFlow<Boolean>? = null
+        @Volatile
+        private var _walletInBottomBarReadOnlyFlow: StateFlow<Boolean>? = null
 
         private fun getOrInitWalletInBottomBarFlow(prefs: android.content.SharedPreferences): MutableStateFlow<Boolean> {
             return _walletInBottomBarFlow ?: synchronized(this) {
                 _walletInBottomBarFlow ?: MutableStateFlow(prefs.getBoolean("wallet_in_bottom_bar", false)).also {
                     _walletInBottomBarFlow = it
+                    _walletInBottomBarReadOnlyFlow = it.asStateFlow()
                 }
             }
         }
 
         fun walletInBottomBarFlow(context: Context): StateFlow<Boolean> {
+            _walletInBottomBarReadOnlyFlow?.let { return it }
             val prefs = context.applicationContext.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
-            return getOrInitWalletInBottomBarFlow(prefs).asStateFlow()
+            getOrInitWalletInBottomBarFlow(prefs)
+            return _walletInBottomBarReadOnlyFlow!!
         }
     }
 

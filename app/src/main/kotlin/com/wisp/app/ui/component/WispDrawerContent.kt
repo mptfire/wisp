@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -99,6 +100,7 @@ fun WispDrawerContent(
     onMessages: () -> Unit,
     onWallet: () -> Unit,
     onLists: () -> Unit = {},
+    onArcade: () -> Unit = {},
     onInterfaceSettings: () -> Unit = {},
     onLogout: () -> Unit,
     torState: TorManager.State = TorManager.State.Off,
@@ -382,6 +384,26 @@ fun WispDrawerContent(
             label = { Text(stringResource(R.string.drawer_lists)) },
             selected = false,
             onClick = onLists,
+            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
+        )
+        NavigationDrawerItem(
+            icon = { Icon(Icons.Outlined.SportsEsports, contentDescription = null) },
+            label = { Text(stringResource(R.string.drawer_arcade_beta)) },
+            badge = {
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = "NIP-5D",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
+            },
+            selected = false,
+            onClick = onArcade,
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
         NavigationDrawerItem(

@@ -85,6 +85,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val FireEmber = Color(0xFFFF922B)
+private val CenterPlayYellow = Color(0xFFFACC15)
+private val CenterMiniRed = Color(0xFFDC2626)
 private val LiveGreen = Color(0xFF4ADE80)
 private val BehindLiveAmber = Color(0xFFFDE047)
 private val PillBackground = Color(0x99000000)
@@ -371,31 +373,91 @@ fun FireWispVideoOverlay(
             }
         }
 
-        // Center Play/Pause overlay (always visible when paused cleanly; visible while playing if controls shown)
+        // Center transport row: [ Red Mini ] [ Big Yellow Play/Pause ] [ Fullscreen ]
+        // Applies uniformly to both Live Streams and inline videos in notes (replaces tiny corner icons).
         val showCenterPlay = streamError == null && !isBuffering && (showInitialPlayButton || !isPlaying)
-        val showCenterPause = streamError == null && !isBuffering && isPlaying && showControls
-        if (showCenterPlay || showCenterPause) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x88000000))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        onTogglePlayPause()
-                        interactionNonce++
-                    },
-                contentAlignment = Alignment.Center
+        val showCenterRow = streamError == null && !isBuffering && (showControls || showCenterPlay)
+        if (showCenterRow) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier.align(Alignment.Center)
             ) {
-                Icon(
-                    imageVector = if (showCenterPlay) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                    contentDescription = if (showCenterPlay) "Play" else "Pause",
-                    tint = Color.White,
-                    modifier = Modifier.size(32.dp)
-                )
+                if (showControls && onEnterPip != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(CenterMiniRed.copy(alpha = 0.92f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                            .clickable {
+                                onEnterPip()
+                                interactionNonce++
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_pip),
+                            contentDescription = "Mini player",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(CircleShape)
+                        .background(CenterPlayYellow.copy(alpha = 0.94f))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            onTogglePlayPause()
+                            interactionNonce++
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (showCenterPlay) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                        contentDescription = if (showCenterPlay) "Play" else "Pause",
+                        tint = Color(0xFF14100C),
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                if (showControls && onToggleFullScreen != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC1C1917))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                            .clickable {
+                                onToggleFullScreen()
+                                interactionNonce++
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isFullScreen) {
+                            Icon(
+                                imageVector = Icons.Filled.FullscreenExit,
+                                contentDescription = "Exit fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_fullscreen),
+                                contentDescription = "Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -592,32 +654,6 @@ fun FireWispVideoOverlay(
                             )
                         }
                     }
-
-                    if (onToggleFullScreen != null) {
-                        Spacer(Modifier.width(4.dp))
-                        IconButton(
-                            onClick = {
-                                onToggleFullScreen()
-                                interactionNonce++
-                            },
-                            colors = buttonColors,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            if (isFullScreen) {
-                                Icon(
-                                    imageVector = Icons.Filled.FullscreenExit,
-                                    contentDescription = "Exit fullscreen",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            } else {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_fullscreen),
-                                    contentDescription = "Fullscreen",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -754,23 +790,6 @@ fun FireWispVideoOverlay(
                     )
 
                     Spacer(Modifier.weight(1f))
-
-                    if (onEnterPip != null) {
-                        IconButton(
-                            onClick = {
-                                onEnterPip()
-                                interactionNonce++
-                            },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_pip),
-                                contentDescription = "Mini player",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
                 }
             }
         }

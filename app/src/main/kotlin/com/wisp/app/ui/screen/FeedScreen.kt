@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,6 +112,7 @@ import com.wisp.app.ui.component.RelayIcon
 import com.wisp.app.ui.util.relayMatchesQuery
 import com.wisp.app.ui.util.relaySearchQuery
 import com.wisp.app.ui.component.DataSaverToggleButton
+import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.NonPillDropdownTrigger
 import com.wisp.app.ui.component.SearchActionButton
 import com.wisp.app.ui.component.TopBarLogoButton
@@ -182,6 +184,9 @@ fun FeedScreen(
     onNoteClick: (NostrEvent) -> Unit = {},
     onQuotedNoteClick: ((String) -> Unit)? = null,
     onSearch: () -> Unit = {},
+    onSearchQuery: (String) -> Unit = { onSearch() },
+    scheduledPostsCount: Int = 0,
+    onOpenScheduledPosts: (() -> Unit)? = null,
     onWallet: () -> Unit = {},
     onAddToList: (String) -> Unit = {},
     onRelayDetail: (String) -> Unit = {},
@@ -259,13 +264,17 @@ fun FeedScreen(
         }
     }
     var showFeedTypeDropdown by remember { mutableStateOf(false) }
-    var showForYouSources by rememberSaveable { mutableStateOf(feedType == FeedType.FOR_YOU) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showForYouSources by rememberSaveable { mutableStateOf(false) }
     var forYouSourcesNonce by remember { mutableStateOf(0) }
+    var previousFeedType by remember { mutableStateOf(feedType) }
     LaunchedEffect(feedType) {
-        if (feedType == FeedType.FOR_YOU) {
+        if (feedType == FeedType.FOR_YOU && previousFeedType != FeedType.FOR_YOU) {
             showForYouSources = true
             forYouSourcesNonce++
         }
+        previousFeedType = feedType
     }
     LaunchedEffect(showForYouSources, forYouSourcesNonce, feedType) {
         if (showForYouSources && feedType == FeedType.FOR_YOU) {
@@ -616,77 +625,102 @@ fun FeedScreen(
         topBar = {
             val topBarContext = LocalContext.current
             val mobileDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(topBarContext).collectAsState()
-            Surface(
-                color = MaterialTheme.colorScheme.background,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .height(64.dp)
             ) {
-                Row(
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxWidth()
+                        .height(64.dp)
                 ) {
-                    TopBarLogoButton(onClick = onOpenDrawer)
-
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val activeLabel = when (feedType) {
-                            FeedType.FOR_YOU -> stringResource(R.string.nav_home)
-                            FeedType.FOLLOWS -> stringResource(R.string.tab_follows)
-                            FeedType.EXTENDED_FOLLOWS -> stringResource(R.string.tab_extended)
-                            FeedType.TRENDING -> stringResource(R.string.tab_trending)
-                            FeedType.RELAY -> selectedRelay?.removePrefix("wss://")?.removeSuffix("/")
-                                ?: stringResource(R.string.tab_relay)
-                            FeedType.LIST -> selectedList?.name ?: stringResource(R.string.tab_list)
-                        }
-                        Box {
-                            NonPillDropdownTrigger(
-                                label = activeLabel,
-                                onClick = { showFeedTypeDropdown = true }
-                            )
-                            UnifiedFeedDropdownMenu(
-                                expanded = showFeedTypeDropdown,
-                                activeFeedType = feedType,
-                                onDismiss = { showFeedTypeDropdown = false },
-                                onSelect = { choice ->
-                                    when (choice) {
-                                        UnifiedFeedChoice.HOME -> {
-                                            viewModel.setFeedType(FeedType.FOR_YOU)
-                                            showForYouSources = true
-                                            forYouSourcesNonce++
-                                        }
-                                        UnifiedFeedChoice.FOLLOWS -> viewModel.setFeedType(FeedType.FOLLOWS)
-                                        UnifiedFeedChoice.EXTENDED -> {
-                                            if (viewModel.extendedNetworkRepo.cachedNetwork.value == null) {
-                                                showSocialGraphDialog = true
-                                            } else {
-                                                viewModel.setFeedType(FeedType.EXTENDED_FOLLOWS)
+                        TopBarLogoButton(onClick = onOpenDrawer)
+
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val activeLabel = when (feedType) {
+                                FeedType.FOR_YOU -> stringResource(R.string.nav_home)
+                                FeedType.FOLLOWS -> stringResource(R.string.tab_follows)
+                                FeedType.EXTENDED_FOLLOWS -> stringResource(R.string.tab_extended)
+                                FeedType.TRENDING -> stringResource(R.string.tab_trending)
+                                FeedType.RELAY -> selectedRelay?.removePrefix("wss://")?.removeSuffix("/")
+                                    ?: stringResource(R.string.tab_relay)
+                                FeedType.LIST -> selectedList?.name ?: stringResource(R.string.tab_list)
+                            }
+                            Box {
+                                NonPillDropdownTrigger(
+                                    label = activeLabel,
+                                    onClick = { showFeedTypeDropdown = true }
+                                )
+                                UnifiedFeedDropdownMenu(
+                                    expanded = showFeedTypeDropdown,
+                                    activeFeedType = feedType,
+                                    onDismiss = { showFeedTypeDropdown = false },
+                                    onSelect = { choice ->
+                                        when (choice) {
+                                            UnifiedFeedChoice.HOME -> {
+                                                viewModel.setFeedType(FeedType.FOR_YOU)
+                                                showForYouSources = true
+                                                forYouSourcesNonce++
                                             }
+                                            UnifiedFeedChoice.FOLLOWS -> viewModel.setFeedType(FeedType.FOLLOWS)
+                                            UnifiedFeedChoice.EXTENDED -> {
+                                                if (viewModel.extendedNetworkRepo.cachedNetwork.value == null) {
+                                                    showSocialGraphDialog = true
+                                                } else {
+                                                    viewModel.setFeedType(FeedType.EXTENDED_FOLLOWS)
+                                                }
+                                            }
+                                            UnifiedFeedChoice.TRENDING -> viewModel.setFeedType(FeedType.TRENDING)
+                                            UnifiedFeedChoice.RELAY -> showRelayPicker = true
+                                            UnifiedFeedChoice.LIST -> showListPicker = true
+                                            UnifiedFeedChoice.HASHTAGS -> showHashtagPicker = true
                                         }
-                                        UnifiedFeedChoice.TRENDING -> viewModel.setFeedType(FeedType.TRENDING)
-                                        UnifiedFeedChoice.RELAY -> showRelayPicker = true
-                                        UnifiedFeedChoice.LIST -> showListPicker = true
-                                        UnifiedFeedChoice.HASHTAGS -> showHashtagPicker = true
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
+
+                        DataSaverToggleButton(
+                            enabled = mobileDataSaving,
+                            onToggle = { viewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) }
+                        )
+
+                        Spacer(Modifier.width(4.dp))
+
+                        SearchActionButton(
+                            active = searchExpanded,
+                            onClick = {
+                                searchExpanded = !searchExpanded
+                                if (!searchExpanded) searchQuery = ""
+                            }
+                        )
                     }
-
-                    DataSaverToggleButton(
-                        enabled = mobileDataSaving,
-                        onToggle = { viewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) }
-                    )
-
-                    Spacer(Modifier.width(4.dp))
-
-                    SearchActionButton(onClick = onSearch)
                 }
+                InlineSearchAccordionBar(
+                    expanded = searchExpanded,
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    onSubmit = { q ->
+                        searchExpanded = false
+                        onSearchQuery(q)
+                    },
+                    onClose = {
+                        searchExpanded = false
+                        searchQuery = ""
+                    }
+                )
             }
         },
             floatingActionButton = {
@@ -699,13 +733,44 @@ fun FeedScreen(
                         ),
                         label = "fabAlpha"
                     )
-                    FloatingActionButton(
-                        onClick = onCompose,
-                        shape = CircleShape,
-                        containerColor = MaterialTheme.colorScheme.primary,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.graphicsLayer { alpha = fabAlpha }
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = "New post")
+                        // S1: Compact Scheduled Posts badge FAB appears only when >= 1 post is queued or missed
+                        if (scheduledPostsCount > 0 && onOpenScheduledPosts != null) {
+                            androidx.compose.material3.SmallFloatingActionButton(
+                                onClick = onOpenScheduledPosts,
+                                shape = CircleShape,
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Schedule,
+                                        contentDescription = stringResource(R.string.scheduled_posts_title),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(
+                                        text = scheduledPostsCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        FloatingActionButton(
+                            onClick = onCompose,
+                            shape = CircleShape,
+                            containerColor = MaterialTheme.colorScheme.primary
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = "New post")
+                        }
                     }
                 }
             }

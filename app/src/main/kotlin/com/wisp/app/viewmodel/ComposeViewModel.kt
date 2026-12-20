@@ -813,6 +813,47 @@ class ComposeViewModel(app: Application, private val savedStateHandle: SavedStat
         postNow?.complete(Unit)
     }
 
+    /**
+     * Builds the full tag list for a scheduled kind-1 note, preserving NIP-36 content-warning,
+     * mentions, hashtags, NIP-92 imeta alt-text, NIP-30 custom emojis, client tag, and block height.
+     */
+    fun buildScheduledPostTags(
+        content: String,
+        resolvedEmojis: Map<String, String> = emptyMap()
+    ): List<List<String>> {
+        val tags = mutableListOf<List<String>>()
+        if (_explicit.value) {
+            tags.add(listOf("content-warning", ""))
+        }
+        val (mentionedPubkeys, _) = extractNostrRefs(content)
+        for (pubkey in mentionedPubkeys.distinct()) {
+            tags.add(listOf("p", pubkey))
+        }
+        for (hashtag in _hashtags.value) {
+            tags.add(listOf("t", hashtag))
+        }
+        val altTexts = _altTexts.value
+        val imageEntries = _uploadedUrls.value.mapNotNull { url ->
+            val meta = _uploadedMediaMeta[url] ?: return@mapNotNull null
+            if (!meta.mimeType.startsWith("image/")) return@mapNotNull null
+            Nip68.ImetaEntry(
+                url = url,
+                mimeType = meta.mimeType,
+                thumbhash = meta.thumbhash,
+                dim = meta.dimensions?.let { "${it.first}x${it.second}" },
+                alt = altTexts[url]
+            )
+        }
+        if (imageEntries.isNotEmpty()) {
+            tags.addAll(Nip68.buildPictureTags(title = null, media = imageEntries))
+        }
+        tags.addAll(Nip30.buildEmojiTagsForContent(content, resolvedEmojis))
+        if (interfacePrefs.isClientTagEnabled()) {
+            tags.add(listOf("client", "Wisp"))
+        }
+        return tags
+    }
+
     /** Positive = saved public post or existing private delivery, 0 = failure, -1 = PoW handoff. */
     private suspend fun publishNote(
         content: String,

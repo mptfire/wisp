@@ -45,6 +45,7 @@ class BlossomRepository(
 
     private val _servers = MutableStateFlow(loadServers())
     val servers: StateFlow<List<String>> = _servers
+    private val mediaEndpointUnsupported = ConcurrentHashMap.newKeySet<String>()
 
     // Strong reference to prevent GC — syncs flow when prefs change from any instance
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -62,8 +63,11 @@ class BlossomRepository(
             return com.wisp.app.relay.HttpClientFactory.createHttpClient(
                 connectTimeoutSeconds = connectSec,
                 readTimeoutSeconds = readSec,
-                writeTimeoutSeconds = writeSec
-            )
+                writeTimeoutSeconds = writeSec,
+                followRedirects = false
+            ).newBuilder()
+                .followSslRedirects(false)
+                .build()
         }
 
     fun updateFromEvent(event: NostrEvent) {
@@ -76,7 +80,7 @@ class BlossomRepository(
         val sanitized = urls.mapNotNull { raw ->
             val trimmed = raw.trim()
             val parsed = trimmed.toHttpUrlOrNull()
-            if (parsed != null && parsed.isHttps) trimmed else null
+            if (parsed != null && parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) trimmed else null
         }.distinct()
         val list = sanitized.ifEmpty { listOf(Blossom.DEFAULT_SERVER) }
         prefs.edit().putString("blossom_servers", json.encodeToString(list)).apply()
@@ -103,6 +107,7 @@ class BlossomRepository(
     // `relays`, `dm_relays`, etc. `reload(newPubkey)` below
     // repoints to the new account's file.
     fun clear() {
+        mediaEndpointUnsupported.clear()
         _servers.value = listOf(Blossom.DEFAULT_SERVER)
     }
 
@@ -220,16 +225,7 @@ class BlossomRepository(
         pubkeyHex: String,
         signer: NostrSigner? = null
     ): List<BlossomBlobItem> = withContext(Dispatchers.IO) {
-        val normalizedServer = if (serverUrl.trimEnd('/').equals("https://nostr.build", ignoreCase = true)) {
-            "https://blossom.band"
-        } else {
-            serverUrl.trimEnd('/')
-        }
-        val parsedBase = normalizedServer.toHttpUrlOrNull()
-            ?: throw IllegalArgumentException("Invalid Blossom server URL")
-        if (!parsedBase.isHttps) {
-            throw IllegalArgumentException("Blossom server must use HTTPS")
-        }
+        val normalizedServer = validateHttpsServer(serverUrl)
         val listUrl = "$normalizedServer/list/${pubkeyHex.lowercase()}"
         val authHeader = runCatching {
             if (signer != null) {
@@ -273,6 +269,11 @@ class BlossomRepository(
      * `t=upload` auth and verifies that the descriptor's `sha256` matches
      * [expectedSha256Hex] (fail-closed).
      */
+    private sealed class EndpointAttempt {
+        data class Success(val url: String) : EndpointAttempt()
+        data class Unsupported(val statusCode: Int) : EndpointAttempt()
+    }
+
     private suspend fun uploadToServer(
         server: String,
         body: okhttp3.RequestBody,
@@ -283,30 +284,48 @@ class BlossomRepository(
     ): String {
         val normalizedServer = validateHttpsServer(server)
         val serverKey = normalizedServer.lowercase()
-        var mediaRejectedWithFallback = false
+        var mediaRejectedAuthDependent = false
         if (!mediaEndpointUnsupported.contains(serverKey)) {
             val mediaUrl = "$normalizedServer/media"
-            val mediaResult = uploadToEndpoint(
-                url = mediaUrl,
-                body = body,
-                authHeader = getMediaAuthHeader(normalizedServer),
-                mimeType = mimeType,
-                expectedSha256Hex = null,
-                unsupportedStatusCodes = setOf(400, 401, 404, 405, 501)
-            )
-            if (mediaResult != null) return mediaResult
-            mediaRejectedWithFallback = true
+            when (
+                val attempt = uploadToEndpoint(
+                    url = mediaUrl,
+                    body = body,
+                    authHeader = getMediaAuthHeader(normalizedServer),
+                    mimeType = mimeType,
+                    expectedSha256Hex = null,
+                    unsupportedStatusCodes = setOf(400, 401, 404, 405, 501)
+                )
+            ) {
+                is EndpointAttempt.Success -> return attempt.url
+                is EndpointAttempt.Unsupported -> {
+                    // Cache permanent endpoint-unsupported responses immediately so
+                    // retries after a transient /upload failure never re-prompt
+                    // external signers for /media. Keep 400/401 deferred until
+                    // /upload succeeds so auth failures aren't misclassified.
+                    if (attempt.statusCode in setOf(404, 405, 501)) {
+                        mediaEndpointUnsupported.add(serverKey)
+                    } else {
+                        mediaRejectedAuthDependent = true
+                    }
+                }
+            }
         }
 
         val uploadUrl = "$normalizedServer/upload"
-        val uploadedUrl = uploadToEndpoint(
-            url = uploadUrl,
-            body = body,
-            authHeader = getUploadAuthHeader(normalizedServer),
-            mimeType = mimeType,
-            expectedSha256Hex = expectedSha256Hex
-        ) ?: throw Exception("Upload failed: unsupported /upload endpoint")
-        if (mediaRejectedWithFallback) {
+        val uploadedUrl = when (
+            val attempt = uploadToEndpoint(
+                url = uploadUrl,
+                body = body,
+                authHeader = getUploadAuthHeader(normalizedServer),
+                mimeType = mimeType,
+                expectedSha256Hex = expectedSha256Hex
+            )
+        ) {
+            is EndpointAttempt.Success -> attempt.url
+            is EndpointAttempt.Unsupported -> throw Exception("Upload failed: unsupported /upload endpoint")
+        }
+        if (mediaRejectedAuthDependent) {
             mediaEndpointUnsupported.add(serverKey)
         }
         return uploadedUrl
@@ -319,7 +338,7 @@ class BlossomRepository(
         mimeType: String,
         expectedSha256Hex: String?,
         unsupportedStatusCodes: Set<Int> = emptySet()
-    ): String? {
+    ): EndpointAttempt {
         val request = Request.Builder()
             .url(url)
             .put(body)
@@ -348,9 +367,9 @@ class BlossomRepository(
                             throw Exception("Blossom sha256 missing or mismatch")
                         }
                     }
-                    urlField
+                    EndpointAttempt.Success(urlField)
                 }
-                response.code in unsupportedStatusCodes -> null
+                response.code in unsupportedStatusCodes -> EndpointAttempt.Unsupported(response.code)
                 else -> throw Exception(buildUploadError(response))
             }
         }
@@ -384,6 +403,8 @@ class BlossomRepository(
             } else url
         }.distinct()
 
+        val errors = mutableListOf<String>()
+        var sawUnsupportedMediaType = false
         var lastException: Exception? = null
         for (server in candidates) {
             try {
@@ -407,7 +428,17 @@ class BlossomRepository(
                 throw e
             } catch (e: Exception) {
                 lastException = e
+                val msg = e.message ?: e.javaClass.simpleName
+                if (msg.contains("HTTP 415")) sawUnsupportedMediaType = true
+                val host = server.toHttpUrlOrNull()?.host ?: server
+                errors.add("$host: $msg")
             }
+        }
+        if (errors.isNotEmpty()) {
+            val hint = if (sawUnsupportedMediaType) {
+                " — your configured Blossom server rejects encrypted binary uploads (HTTP 415); add a server that supports encrypted blobs (e.g. https://blossom.ditto.pub) in Settings → Media Servers."
+            } else ""
+            throw Exception("${errors.joinToString("; ")}$hint", lastException)
         }
         throw lastException ?: Exception("Upload failed: no servers configured")
     }
@@ -467,12 +498,13 @@ class BlossomRepository(
         }
     }
 
-    companion object {
-        private val mediaEndpointUnsupported = ConcurrentHashMap.newKeySet<String>()
+    internal fun clearMediaEndpointCacheForInstance() {
+        mediaEndpointUnsupported.clear()
+    }
 
-        internal fun clearMediaEndpointCacheForTest() {
-            mediaEndpointUnsupported.clear()
-        }
+    companion object {
+        // Kept for compatibility with existing tests; cache is now instance-scoped per account.
+        internal fun clearMediaEndpointCacheForTest() = Unit
 
         internal fun uploadTimeoutsSeconds(
             torEnabled: Boolean = TorPreferences.isEnabled()

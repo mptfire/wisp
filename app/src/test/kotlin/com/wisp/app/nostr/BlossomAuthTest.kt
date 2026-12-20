@@ -33,8 +33,18 @@ class BlossomAuthTest {
         val tags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "https://Blossom.Example/upload")
         assertTrue(tags.any { it == listOf("server", "blossom.example") })
 
+        // BUD-11: server tag must be lowercase domain name only (strip port, userinfo, trailing dot; fail closed on invalid/non-HTTP).
         val portTags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "https://blossom.example:8443/upload")
-        assertTrue(portTags.any { it == listOf("server", "blossom.example:8443") })
+        assertTrue(portTags.any { it == listOf("server", "blossom.example") })
+
+        val userinfoTags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "https://user:pass@Blossom.Example./upload")
+        assertTrue(userinfoTags.any { it == listOf("server", "blossom.example") })
+
+        val ftpTags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "ftp://evil.example/upload")
+        assertTrue(ftpTags.none { it[0] == "server" })
+
+        val idnTags = Blossom.authTags(sha256, Blossom.AuthAction.UPLOAD, server = "https://münchen.example/upload")
+        assertTrue(idnTags.any { it == listOf("server", "xn--mnchen-3ya.example") })
 
         val kp = Keys.generate()
         val ev = NostrEvent.create(
