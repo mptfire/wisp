@@ -20,10 +20,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -34,15 +34,13 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -382,9 +380,10 @@ data class WispDropdownOption<T>(
 )
 
 /**
- * Option D1 adaptive Light/Dark thumb-reachable ModalBottomSheet picker
- * with grabber bar, >= 52dp touch rows, active accent bar, and crisp contrast
- * in both Ember Light and Dark/OLED themes.
+ * Top-anchored adaptive dropdown menu that opens directly beneath the header trigger.
+ * Light Mode: pure white card + 1.dp #E7E5E4 hairline border + crisp #1C1917 text with an
+ * ember active bar. Dark Mode: warm obsidian #17120F + warm white/gold text with a gold hairline.
+ * Place inside the same Box as the NonPillDropdownTrigger so DropdownMenu anchors beneath it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -398,8 +397,8 @@ fun <T> WispTextDropdownMenu(
 ) {
     if (!expanded) return
     val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val containerColor = if (isLightTheme) Color.White else Color(0xFF17120F)
+    val hairline = if (isLightTheme) Color(0xFFE7E5E4) else Color(0x4DFFD066)
     val selectedBg = if (isLightTheme) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     } else {
@@ -407,88 +406,80 @@ fun <T> WispTextDropdownMenu(
     }
     val selectedAccent = if (isLightTheme) MaterialTheme.colorScheme.primary else Color(0xFFFF7A1A)
     val selectedText = if (isLightTheme) Color(0xFF7C2D12) else Color(0xFFFFD066)
-    val normalText = if (isLightTheme) Color(0xFF1C1917) else Color(0xFFF3ECE6)
-    val subtitleColor = if (isLightTheme) Color(0xFF57534E) else Color(0xFFA8A29E)
+    val normalText = if (isLightTheme) Color(0xFF1C1917) else Color(0xFFFFF7EE)
+    val subtitleColor = if (isLightTheme) Color(0xFF57534E) else Color(0xFFB7A99C)
 
-    ModalBottomSheet(
+    DropdownMenu(
+        expanded = expanded,
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        shape = RoundedCornerShape(12.dp),
         containerColor = containerColor,
-        contentColor = normalText,
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = if (isLightTheme) Color(0xFFD6D3D1) else Color(0xFF44403C)
+        tonalElevation = 0.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, hairline),
+        modifier = Modifier.widthIn(min = 200.dp, max = 300.dp)
+    ) {
+        if (!sheetTitle.isNullOrBlank()) {
+            Text(
+                text = sheetTitle,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = subtitleColor,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
         }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = 16.dp)
-        ) {
-            if (!sheetTitle.isNullOrBlank()) {
-                Text(
-                    text = sheetTitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = subtitleColor,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                )
-            }
-            options.forEach { option ->
-                val isSelected = option.value == selectedValue
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+        options.forEach { option ->
+            val isSelected = option.value == selectedValue
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .height(IntrinsicSize.Min)
+                    .background(if (isSelected) selectedBg else Color.Transparent)
+                    .clickable {
+                        onDismiss()
+                        onSelect(option.value)
+                    }
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .height(IntrinsicSize.Min)
-                        .background(if (isSelected) selectedBg else Color.Transparent)
-                        .clickable {
-                            onDismiss()
-                            onSelect(option.value)
-                        }
+                        .width(4.dp)
+                        .fillMaxHeight()
+                        .background(if (isSelected) selectedAccent else Color.Transparent)
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(4.dp)
-                            .fillMaxHeight()
-                            .background(if (isSelected) selectedAccent else Color.Transparent)
+                    Text(
+                        text = option.label,
+                        fontSize = if (isSelected) 16.sp else 15.5.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) selectedText else normalText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 18.dp, vertical = 12.dp)
-                    ) {
+                    if (!option.subtitle.isNullOrBlank()) {
                         Text(
-                            text = option.label,
-                            fontSize = if (isSelected) 17.sp else 16.5.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) selectedText else normalText,
+                            text = option.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = subtitleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (!option.subtitle.isNullOrBlank()) {
-                            Text(
-                                text = option.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = subtitleColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
-                    if (isSelected) {
-                        Icon(
-                            imageVector = Icons.Filled.Check,
-                            contentDescription = null,
-                            tint = selectedAccent,
-                            modifier = Modifier
-                                .padding(end = 18.dp)
-                                .size(20.dp)
-                        )
-                    }
+                }
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = selectedAccent,
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .size(18.dp)
+                    )
                 }
             }
         }
@@ -496,7 +487,7 @@ fun <T> WispTextDropdownMenu(
 }
 
 /**
- * Shared bottom-sheet selector listing every feed destination on the Home top bar.
+ * Shared dropdown selector listing every feed destination on the Home top bar.
  */
 @Composable
 fun UnifiedFeedDropdownMenu(

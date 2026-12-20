@@ -53,6 +53,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import com.wisp.app.ui.component.InlineSearchAccordionBar
+import com.wisp.app.ui.component.NonPillDropdownTrigger
+import com.wisp.app.ui.component.WispDropdownOption
+import com.wisp.app.ui.component.WispTextDropdownMenu
 import com.wisp.app.ui.component.SearchActionButton
 import com.wisp.app.ui.component.TopBarLogoButton
 import androidx.compose.runtime.LaunchedEffect
@@ -123,6 +126,7 @@ fun DmListScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showDiscoverSheet by remember { mutableStateOf(false) }
     var showFabMenu by remember { mutableStateOf(false) }
+    var showTabDropdown by remember { mutableStateOf(false) }
     var joinError by remember { mutableStateOf<GroupListViewModel.JoinError?>(null) }
     var adminError by remember { mutableStateOf<GroupListViewModel.AdminError?>(null) }
 
@@ -158,49 +162,31 @@ fun DmListScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TopBarLogoButton(onClick = onOpenDrawer)
-                        // Option D1: 2-way flat segmented underline switch (no dropdown for 2 choices)
-                        Row(
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 6.dp)
+                        // Header trigger: same NonPillDropdownTrigger + WispTextDropdownMenu as the other tabs
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
                         ) {
-                            listOf(
-                                0 to stringResource(R.string.tab_direct_messages),
-                                1 to stringResource(R.string.tab_chat_rooms)
-                            ).forEach { (idx, label) ->
-                                val active = selectedTab == idx
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { selectedTab = idx }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (active) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .width(42.dp)
-                                            .height(2.5.dp)
-                                            .background(
-                                                if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                RoundedCornerShape(2.dp)
-                                            )
-                                    )
-                                }
+                            val activeTabLabel = if (selectedTab == 0) {
+                                stringResource(R.string.tab_direct_messages)
+                            } else {
+                                stringResource(R.string.tab_chat_rooms)
+                            }
+                            Box {
+                                NonPillDropdownTrigger(
+                                    label = activeTabLabel,
+                                    onClick = { showTabDropdown = true }
+                                )
+                                WispTextDropdownMenu(
+                                    expanded = showTabDropdown,
+                                    options = listOf(
+                                        WispDropdownOption(0, stringResource(R.string.tab_direct_messages)),
+                                        WispDropdownOption(1, stringResource(R.string.tab_chat_rooms))
+                                    ),
+                                    selectedValue = selectedTab,
+                                    onDismiss = { showTabDropdown = false },
+                                    onSelect = { selectedTab = it }
+                                )
                             }
                         }
                         SearchActionButton(
