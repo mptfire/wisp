@@ -40,11 +40,16 @@ object BuiltinEmotes {
         BuiltinEmote("peepoclap", "peepo Clap", "$BASE_URL/standard/peepoClap.webp")
     )
 
-    /** 34 verified live Fire Wisp custom emotes (HTTP 200 image/webp on firewisp.de). */
+    /** 35 verified live Fire Wisp & community custom emotes (HTTP 200). */
     val FIREWISP_EMOTES: List<BuiltinEmote> = listOf(
         // Reactions
         BuiltinEmote("fw_maxi", "Bitcoin shades", "$BASE_URL/webp/maxi.webp"),
         BuiltinEmote("fw_lol", "Laughing", "$BASE_URL/webp/lol.webp"),
+        BuiltinEmote(
+            "lol_scroop",
+            "Scroop",
+            "https://image.nostr.build/d0ba0b29cb43f80c934a08eb4720f66228179232838c8596278a9219f7bba1ff.png"
+        ),
         BuiltinEmote("fw_moon", "To the moon", "$BASE_URL/webp/moon.webp"),
         BuiltinEmote("fw_like", "Thumbs up", "$BASE_URL/webp/like.webp"),
         BuiltinEmote("fw_purplebtc", "Purple Bitcoin heart", "$BASE_URL/webp/purplebtc.webp"),

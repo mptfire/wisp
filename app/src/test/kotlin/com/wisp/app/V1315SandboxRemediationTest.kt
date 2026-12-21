@@ -42,19 +42,28 @@ class V1315SandboxRemediationTest {
     // ── T5: BuiltinEmotes registry ────────────────────────────────────────────
 
     @Test
-    fun `BuiltinEmotes exposes 7 verified live Pepes and 34 Fire Wisp emotes with https webp URLs`() {
+    fun `BuiltinEmotes exposes 7 verified live Pepes and 35 Fire Wisp emotes with https URLs`() {
         assertEquals(7, BuiltinEmotes.ANIMATED_PEPE_EMOTES.size)
-        assertEquals(34, BuiltinEmotes.FIREWISP_EMOTES.size)
+        assertEquals(35, BuiltinEmotes.FIREWISP_EMOTES.size)
         BuiltinEmotes.ANIMATED_PEPE_EMOTES.forEach { e ->
             assertTrue(e.url.startsWith("https://firewisp.de/emotes/standard/"))
             assertTrue(e.url.endsWith(".webp"))
             assertEquals(e.shortcode.lowercase(), e.shortcode)
         }
         BuiltinEmotes.FIREWISP_EMOTES.forEach { e ->
-            assertTrue(e.url.startsWith("https://firewisp.de/emotes/webp/"))
-            assertTrue(e.url.endsWith(".webp"))
+            if (e.shortcode == "lol_scroop") {
+                assertEquals(
+                    "https://image.nostr.build/d0ba0b29cb43f80c934a08eb4720f66228179232838c8596278a9219f7bba1ff.png",
+                    e.url
+                )
+            } else {
+                assertTrue(e.url.startsWith("https://firewisp.de/emotes/webp/"))
+                assertTrue(e.url.endsWith(".webp"))
+            }
         }
-        assertEquals(41, BuiltinEmotes.ALL_BUILTIN_MAP.size)
+        assertEquals(42, BuiltinEmotes.ALL_BUILTIN_MAP.size)
+        assertTrue("lol_scroop" in BuiltinEmotes.ALL_BUILTIN_MAP)
+        assertTrue(BuiltinEmotes.QUICK_POPUP_EMOTES.any { it.shortcode == "lol_scroop" })
     }
 
     // ── T6: YouTube video ID & embed host allowlist ───────────────────────────
