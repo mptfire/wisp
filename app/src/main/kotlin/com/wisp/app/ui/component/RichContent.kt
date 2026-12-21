@@ -2898,6 +2898,11 @@ internal fun InlineVideoPlayerWithFullscreen(
                 } else if (isLiveStream) {
                     isBuffering = false
                     streamError = error.localizedMessage ?: "Stream connection lost"
+                } else {
+                    // Non-live VOD hit a transient load error; stop spinner so tapping Play
+                    // cleanly re-prepares instead of staying deadlocked in STATE_IDLE.
+                    isBuffering = false
+                    isPlaying = false
                 }
             }
         }
@@ -3077,7 +3082,10 @@ internal fun InlineVideoPlayerWithFullscreen(
                 } else {
                     activeVideoUrl.value = url
                     userPaused = false
-                    if (player.playbackState == Player.STATE_ENDED) {
+                    streamError = null
+                    if (player.playbackState == Player.STATE_IDLE || player.playerError != null) {
+                        player.prepare()
+                    } else if (player.playbackState == Player.STATE_ENDED) {
                         player.seekTo(0)
                     }
                     player.play()

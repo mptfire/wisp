@@ -146,6 +146,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.itemsIndexed
 import com.wisp.app.ui.theme.WispThemeColors
+import com.wisp.app.ui.theme.isLight
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
@@ -310,8 +311,6 @@ fun FeedScreen(
             onScrollToTopConsumed()
             if (viewModel.feedType.value != FeedType.FOR_YOU) {
                 viewModel.setFeedType(FeedType.FOR_YOU)
-                showForYouSources = true
-                forYouSourcesNonce++
                 listState.scrollToItem(0)
             } else {
                 if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
@@ -320,6 +319,8 @@ fun FeedScreen(
                     listState.scrollToItem(0)
                 }
             }
+            showForYouSources = true
+            forYouSourcesNonce++
             viewModel.resetNewNoteCount()
         }
     }
@@ -2488,10 +2489,22 @@ private fun TrendingUsersContent(
 }
 
 @Composable
+private fun forYouSourceAccentColor(source: com.wisp.app.repo.ForYouSource, isLightTheme: Boolean): Color =
+    when (source) {
+        com.wisp.app.repo.ForYouSource.FAVORITES -> if (isLightTheme) Color(0xFFDC2626) else Color(0xFFEF4444)
+        com.wisp.app.repo.ForYouSource.FOLLOWS -> if (isLightTheme) Color(0xFF0284C7) else Color(0xFF38BDF8)
+        com.wisp.app.repo.ForYouSource.REPOSTS -> if (isLightTheme) Color(0xFF15803D) else Color(0xFF22C55E)
+        com.wisp.app.repo.ForYouSource.HASHTAGS -> if (isLightTheme) Color(0xFF7E22CE) else Color(0xFFA855F7)
+        com.wisp.app.repo.ForYouSource.TRENDING -> if (isLightTheme) Color(0xFF0F766E) else Color(0xFF2DD4BF)
+        com.wisp.app.repo.ForYouSource.WOT_ZAPPED -> if (isLightTheme) Color(0xFFB45309) else Color(0xFFFACC15)
+    }
+
+@Composable
 private fun ForYouSourcesBar(
     enabledSources: Set<com.wisp.app.repo.ForYouSource>,
     onToggleSource: (com.wisp.app.repo.ForYouSource) -> Unit
 ) {
+    val isLightTheme = MaterialTheme.colorScheme.isLight
     LazyRow(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2499,30 +2512,32 @@ private fun ForYouSourcesBar(
     ) {
         items(com.wisp.app.repo.ForYouSource.entries) { source ->
             val selected = source in enabledSources
+            val accent = forYouSourceAccentColor(source, isLightTheme)
             Surface(
                 onClick = { onToggleSource(source) },
-                shape = RoundedCornerShape(16.dp),
-                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) accent.copy(alpha = if (isLightTheme) 0.14f else 0.18f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                border = null
             ) {
                 if (source == com.wisp.app.repo.ForYouSource.FAVORITES) {
                     Icon(
                         imageVector = if (selected) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = source.label,
-                        tint = if (selected) MaterialTheme.colorScheme.primary
+                        tint = if (selected) accent
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                             .size(18.dp)
                     )
                 } else {
                     Text(
                         text = source.label,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) MaterialTheme.colorScheme.primary
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) accent
                         else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
