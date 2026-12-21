@@ -68,6 +68,14 @@ class NappletStorageStore(
 
     fun keys(): List<String> = prefs.all.keys.sorted()
 
+    fun allEntriesJson(): String {
+        val obj = JSONObject()
+        prefs.all.forEach { (k, v) ->
+            if (v is String) obj.put(k, v)
+        }
+        return obj.toString()
+    }
+
     companion object {
         private const val INDEX_PREFS = "wisp_napplet_storage_index"
 

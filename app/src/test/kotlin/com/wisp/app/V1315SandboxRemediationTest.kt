@@ -12,7 +12,6 @@ import com.wisp.app.repo.NappletPromptPolicy
 import com.wisp.app.repo.NappletProtocolDispatcher
 import com.wisp.app.repo.NappletStorageStore
 import com.wisp.app.ui.component.extractYoutubeVideoId
-import com.wisp.app.ui.component.isAllowedYoutubeEmbedHost
 import com.wisp.app.ui.screen.buildOfflineNappletShellHtml
 import com.wisp.app.ui.util.MediaUploadHelper
 import org.json.JSONObject
@@ -59,17 +58,6 @@ class V1315SandboxRemediationTest {
         assertEquals("dQw4w9WgXcQ", extractYoutubeVideoId("https://m.youtube.com/shorts/dQw4w9WgXcQ"))
         assertEquals("dQw4w9WgXcQ", extractYoutubeVideoId("https://youtube.com/live/dQw4w9WgXcQ"))
         assertNull(extractYoutubeVideoId("https://example.com/watch?v=dQw4w9WgXcQ"))
-    }
-
-    @Test
-    fun `isAllowedYoutubeEmbedHost blocks non-youtube and tracker domains`() {
-        assertTrue(isAllowedYoutubeEmbedHost("www.youtube-nocookie.com"))
-        assertTrue(isAllowedYoutubeEmbedHost("i.ytimg.com"))
-        assertTrue(isAllowedYoutubeEmbedHost("rr1---sn-abc.googlevideo.com"))
-        assertFalse(isAllowedYoutubeEmbedHost("evil.com"))
-        assertFalse(isAllowedYoutubeEmbedHost("youtube-nocookie.com.evil.com"))
-        assertFalse(isAllowedYoutubeEmbedHost("doubleclick.net"))
-        assertFalse(isAllowedYoutubeEmbedHost(null))
     }
 
     // ── T8 (F-122/F-184): CrashHandler secret redaction ───────────────────────
@@ -225,10 +213,22 @@ class V1315SandboxRemediationTest {
     }
 
     @Test
-    fun `buildOfflineNappletShellHtml enforces opaque iframe sandbox and connect-src none CSP`() {
-        val shell = buildOfflineNappletShellHtml("<!doctype html><html><head></head><body>Hi</body></html>")
+    fun `buildOfflineNappletShellHtml enforces opaque iframe sandbox and injects window-napplet shim`() {
+        val shell = buildOfflineNappletShellHtml(
+            nappletHtml = "<!doctype html><html><head></head><body>Hi</body></html>",
+            isDarkTheme = true,
+            initialStorageJson = """{"best":"99"}"""
+        )
         assertTrue(shell.contains("""sandbox="allow-scripts""""))
         assertFalse(shell.contains("allow-same-origin"))
         assertFalse(shell.contains("allow-popups"))
+        // Verify injected bundle payload contains window.napplet shim + connect-src none CSP
+        val b64 = Regex("""decodeUtf8\('([^']+)'\)""").find(shell)?.groupValues?.get(1)
+        assertNotNull(b64)
+        val innerHtml = String(android.util.Base64.decode(b64!!, android.util.Base64.DEFAULT), Charsets.UTF_8)
+        assertTrue(innerHtml.contains("connect-src 'none'"))
+        assertTrue(innerHtml.contains("Object.defineProperty(window,'napplet'"))
+        assertTrue(innerHtml.contains("rootStorage.instance"))
+        assertTrue(innerHtml.contains("registerAction"))
     }
 }

@@ -14,13 +14,13 @@ fun AuthApprovalDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDeny,
-        title = { Text("Relay Authentication") },
+        title = { Text("Relay Authentication (NIP-42)") },
         text = {
             Text(
-                text = "The relay $relayUrl is requesting authentication. " +
-                    "Authenticating will reveal your identity (pubkey) to the relay operator, " +
-                    "which some relays need before serving private DMs or chat rooms. " +
-                    "Your choice (Allow or Deny) will be remembered for this relay.",
+                text = "The relay $relayUrl is requesting NIP-42 authentication.\n\n" +
+                    "• Deny (recommended for sending DMs): keeps your sender pubkey hidden from this relay operator — safe if the recipient uses other relays.\n" +
+                    "• Allow: reveals your pubkey to this relay operator, needed only if this relay blocks unauthenticated DM delivery or chat room access.\n\n" +
+                    "Your choice will be remembered for this relay.",
                 style = MaterialTheme.typography.bodyMedium
             )
         },

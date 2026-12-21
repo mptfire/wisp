@@ -6,9 +6,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,11 +35,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.wisp.app.R
 import com.wisp.app.nostr.Nip05
+import com.wisp.app.nostr.Nip19
+import com.wisp.app.nostr.NostrUriData
 import com.wisp.app.nostr.toNpub
 import com.wisp.app.repo.ContactRepository
 import com.wisp.app.repo.EventRepository
@@ -60,6 +60,18 @@ fun ContactPickerScreen(
     val selected by viewModel.selectedContacts.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
 
+    // Allow pasting a raw npub1..., nprofile1..., or 64-hex pubkey directly to DM anyone
+    val directPubkey = remember(query) {
+        val q = query.trim().removePrefix("nostr:")
+        when {
+            q.startsWith("npub1", ignoreCase = true) || q.startsWith("nprofile1", ignoreCase = true) -> {
+                (Nip19.decodeNostrUri("nostr:$q") as? NostrUriData.ProfileRef)?.pubkey?.lowercase()
+            }
+            q.length == 64 && q.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } -> q.lowercase()
+            else -> null
+        }?.takeIf { it != myPubkey.lowercase() }
+    }
+
     val filteredList = remember(followList, query) {
         if (query.isBlank()) followList
         else {
@@ -67,8 +79,8 @@ fun ContactPickerScreen(
             followList.filter { entry ->
                 val profile = eventRepo.getProfileData(entry.pubkey)
                 profile?.displayString?.lowercase()?.contains(q) == true ||
-                profile?.nip05?.lowercase()?.contains(q) == true ||
-                entry.pubkey.contains(q)
+                    profile?.nip05?.lowercase()?.contains(q) == true ||
+                    entry.pubkey.contains(q)
             }
         }
     }
@@ -77,7 +89,16 @@ fun ContactPickerScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.new_group_dm)) },
+                title = {
+                    Column {
+                        Text("New Message")
+                        Text(
+                            text = "Pick 1 person for a DM, or 2+ for a Group DM",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = {
                         viewModel.clearContactSelection()
@@ -103,7 +124,10 @@ fun ContactPickerScreen(
                         .fillMaxWidth()
                         .padding(16.dp)
                 ) {
-                    Text("Start Group DM (${selected.size} selected)")
+                    Text(
+                        if (selected.size == 1) "Start Direct Message"
+                        else "Start Group DM (${selected.size} selected)"
+                    )
                 }
             }
         }
@@ -122,53 +146,89 @@ fun ContactPickerScreen(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text(stringResource(R.string.nav_search)) },
+                    placeholder = { Text("Search contacts or paste npub1…") },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(items = filteredList, key = { it.pubkey }) { entry ->
-                val profile = remember(entry.pubkey) { eventRepo.getProfileData(entry.pubkey) }
-                val isSelected = selected.contains(entry.pubkey)
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                if (directPubkey != null && filteredList.none { it.pubkey.equals(directPubkey, ignoreCase = true) }) {
+                    item(key = "direct_$directPubkey") {
+                        val profile = remember(directPubkey) { eventRepo.getProfileData(directPubkey) }
+                        val isSelected = selected.contains(directPubkey)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.toggleContactSelection(directPubkey) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = { viewModel.toggleContactSelection(directPubkey) }
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            ProfilePicture(url = profile?.picture, size = 40)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = profile?.displayString
+                                        ?: directPubkey.toNpub().let { "${it.take(14)}…${it.takeLast(6)}" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Direct npub lookup",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                items(items = filteredList, key = { it.pubkey }) { entry ->
+                    val profile = remember(entry.pubkey) { eventRepo.getProfileData(entry.pubkey) }
+                    val isSelected = selected.contains(entry.pubkey)
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.toggleContactSelection(entry.pubkey) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Checkbox(
-                        checked = isSelected,
-                        onCheckedChange = { viewModel.toggleContactSelection(entry.pubkey) }
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    ProfilePicture(url = profile?.picture, size = 40)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = profile?.displayString
-                                ?: entry.pubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.toggleContactSelection(entry.pubkey) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { viewModel.toggleContactSelection(entry.pubkey) }
                         )
-                        if (profile?.nip05 != null) {
+                        Spacer(Modifier.width(12.dp))
+                        ProfilePicture(url = profile?.picture, size = 40)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = Nip05.formatForDisplay(profile.nip05),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = profile?.displayString
+                                    ?: entry.pubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (profile?.nip05 != null) {
+                                Text(
+                                    text = Nip05.formatForDisplay(profile.nip05),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-        } // end Column
     }
 }

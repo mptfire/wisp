@@ -121,6 +121,7 @@ fun NappletPlayerScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf<LoadedNapplet?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var consoleError by remember { mutableStateOf<String?>(null) }
     var pendingSignPrompt by remember { mutableStateOf<PendingSignPrompt?>(null) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -344,10 +345,20 @@ fun NappletPlayerScreen(
                             }
                         )
                     }
-                    val shellHtml = remember(bundle.sha256Hex, bundle.html) {
-                        buildOfflineNappletShellHtml(bundle.html)
+                    val initialStorageJson = remember(storage, bundle.sha256Hex) {
+                        storage.allEntriesJson()
+                    }
+                    val shellHtml = remember(bundle.sha256Hex, bundle.html, isDarkTheme, accountPubkeyHex, accountDisplayName, initialStorageJson) {
+                        buildOfflineNappletShellHtml(
+                            nappletHtml = bundle.html,
+                            isDarkTheme = isDarkTheme,
+                            initialStorageJson = initialStorageJson,
+                            pubkeyHex = accountPubkeyHex,
+                            displayName = accountDisplayName
+                        )
                     }
 
+                    Box(modifier = Modifier.fillMaxSize()) {
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
@@ -358,7 +369,6 @@ fun NappletPlayerScreen(
                                 settings.apply {
                                     javaScriptEnabled = true
                                     domStorageEnabled = false
-                                    databaseEnabled = false
                                     allowFileAccess = false
                                     allowContentAccess = false
                                     mediaPlaybackRequiresUserGesture = false
@@ -374,6 +384,14 @@ fun NappletPlayerScreen(
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onPermissionRequest(request: PermissionRequest?) {
                                         request?.deny()
+                                    }
+
+                                    override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                                        if (msg != null && msg.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                                            android.util.Log.e("NappletPlayer", "JS error (${game.id}): ${msg.message()} @${msg.lineNumber()}")
+                                            mainHandler.post { consoleError = msg.message() }
+                                        }
+                                        return true
                                     }
                                 }
                                 webViewClient = object : WebViewClient() {
@@ -394,7 +412,7 @@ fun NappletPlayerScreen(
                                                 200,
                                                 "OK",
                                                 mapOf(
-                                                    "Content-Security-Policy" to "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' data: blob:; child-src 'self' data: blob:;"
+                                                    "Content-Security-Policy" to "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' about: data: blob:; child-src 'self' about: data: blob:;"
                                                 ),
                                                 ByteArrayInputStream(shellHtml.toByteArray(Charsets.UTF_8))
                                             )
@@ -415,6 +433,23 @@ fun NappletPlayerScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+                    consoleError?.let { jsErr ->
+                        androidx.compose.material3.Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(8.dp)
+                        ) {
+                            Text(
+                                text = "Runtime error: $jsErr",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    }
                 }
             }
         }
@@ -426,12 +461,118 @@ fun NappletPlayerScreen(
  * `<iframe sandbox="allow-scripts" srcdoc="...">` (no `allow-same-origin`, no `allow-popups`,
  * no `@JavascriptInterface` visibility inside the iframe) and bridges JSON envelopes via postMessage.
  */
-internal fun buildOfflineNappletShellHtml(nappletHtml: String): String {
+internal fun buildOfflineNappletShellHtml(
+    nappletHtml: String,
+    isDarkTheme: Boolean = true,
+    initialStorageJson: String = "{}",
+    pubkeyHex: String? = null,
+    displayName: String? = null
+): String {
+    val mode = if (isDarkTheme) "dark" else "light"
+    val storageB64 = Base64.encodeToString(initialStorageJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    val pubkeyJson = JSONObject.quote(pubkeyHex ?: "")
+    val nameJson = JSONObject.quote(displayName ?: "")
     val cspMeta = """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none';">"""
+    // Inject the NIP-5D window.napplet capability shim BEFORE the bundle's <script type="module"> runs,
+    // bridging storage, theme, keys (keyboard shortcuts), identity, and shell cleanly over postMessage.
+    val nappletShim = """<script>(function(){
+  function decodeUtf8(b64){
+    var bin=atob(b64),arr=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(arr);
+  }
+  var mem={};
+  try{mem=JSON.parse(decodeUtf8('$storageB64'))||{};}catch(_){mem={};}
+  var themeMode='$mode';
+  var themeListeners=[];
+  var keyHandlers={};
+  function postHost(type,payload){
+    try{window.parent.postMessage({type:type,payload:payload||{}},'*');}catch(_){}
+  }
+  function makeStorage(prefix){
+    return {
+      getItem:function(k){
+        var full=prefix+String(k);
+        return Promise.resolve(Object.prototype.hasOwnProperty.call(mem,full)?mem[full]:null);
+      },
+      setItem:function(k,v){
+        var full=prefix+String(k),val=String(v);
+        mem[full]=val;
+        postHost('storage.set',{key:full,value:val});
+        return Promise.resolve();
+      },
+      removeItem:function(k){
+        var full=prefix+String(k);
+        delete mem[full];
+        postHost('storage.remove',{key:full});
+        return Promise.resolve();
+      },
+      keys:function(){
+        var out=[];
+        for(var k in mem){
+          if(Object.prototype.hasOwnProperty.call(mem,k)&&k.indexOf(prefix)===0){
+            out.push(k.slice(prefix.length));
+          }
+        }
+        return Promise.resolve(out);
+      }
+    };
+  }
+  var rootStorage=makeStorage('');
+  rootStorage.instance=makeStorage('inst:');
+  var themeApi={
+    get:function(){return Promise.resolve({mode:themeMode,colorScheme:themeMode,tokens:{},values:{}});},
+    onChanged:function(cb){
+      if(typeof cb==='function')themeListeners.push(cb);
+      return {close:function(){themeListeners=themeListeners.filter(function(fn){return fn!==cb;});}};
+    }
+  };
+  var keysApi={
+    registerAction:function(action){
+      var id=(action&&action.id)?String(action.id):'action';
+      return Promise.resolve({id:id});
+    },
+    unregisterAction:function(id){
+      delete keyHandlers[String(id)];
+      return Promise.resolve();
+    },
+    onAction:function(id,cb){
+      var k=String(id);
+      if(!keyHandlers[k])keyHandlers[k]=[];
+      if(typeof cb==='function')keyHandlers[k].push(cb);
+      return {close:function(){if(keyHandlers[k])keyHandlers[k]=keyHandlers[k].filter(function(fn){return fn!==cb;});}};
+    }
+  };
+  var identityApi={
+    getPublicKey:function(){var pk=$pubkeyJson;return Promise.resolve(pk||null);},
+    getProfile:function(){var pk=$pubkeyJson;return Promise.resolve({pubkey:pk||null,name:$nameJson});},
+    getRelays:function(){return Promise.resolve([]);}
+  };
+  var shellApi={
+    ready:function(){postHost('shell.ready',{});return Promise.resolve();}
+  };
+  var gamepadApi={
+    onState:function(){return {close:function(){}};}
+  };
+  window.addEventListener('message',function(ev){
+    var d=ev&&ev.data;
+    if(!d||typeof d!=='object')return;
+    if(d.type==='theme.changed'&&d.mode){
+      themeMode=d.mode;
+      themeListeners.forEach(function(fn){try{fn({mode:themeMode,colorScheme:themeMode,tokens:{},values:{}});}catch(_){}});
+    }
+  });
+  Object.defineProperty(window,'napplet',{
+    value:{storage:rootStorage,theme:themeApi,keys:keysApi,identity:identityApi,shell:shellApi,gamepad:gamepadApi},
+    writable:false,configurable:false
+  });
+  postHost('napplet.hello',{});
+})();</script>"""
+    val headInject = "$cspMeta$nappletShim"
     val hardenedBundle = if (nappletHtml.contains("<head>", ignoreCase = true)) {
-        nappletHtml.replaceFirst(Regex("<head>", RegexOption.IGNORE_CASE), "<head>$cspMeta")
+        nappletHtml.replaceFirst(Regex("<head>", RegexOption.IGNORE_CASE), "<head>$headInject")
     } else {
-        "$cspMeta$nappletHtml"
+        "$headInject$nappletHtml"
     }
     val b64Bundle = Base64.encodeToString(hardenedBundle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
     return """<!doctype html>

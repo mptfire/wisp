@@ -3,24 +3,20 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Soft duotone fill -->
+    <!-- Vivid sky-blue filled bubble matching gold zap punch -->
     <path
-        android:fillColor="#2638BDF8"
-        android:pathData="M5,4 L19,4 L21,6 L21,15 L19,17 L10,17 L6,20.5 L6,17 L5,17 L3,15 L3,6 Z" />
-    <!-- Chamfered sky-blue outline -->
-    <path
-        android:fillColor="@android:color/transparent"
+        android:fillColor="#38BDF8"
         android:pathData="M5,4 L19,4 L21,6 L21,15 L19,17 L10,17 L6,20.5 L6,17 L5,17 L3,15 L3,6 Z"
-        android:strokeColor="#38BDF8"
+        android:strokeColor="#0284C7"
         android:strokeLineCap="round"
         android:strokeLineJoin="miter"
-        android:strokeWidth="1.9" />
-    <!-- Inner reply arrow -->
+        android:strokeWidth="1.4" />
+    <!-- Crisp contrasting white inner reply arrow -->
     <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M11.5,8 L8.5,10.5 L11.5,13 M9,10.5 L14,10.5 C15.6,10.5 16.5,11.5 16.5,13"
-        android:strokeColor="#38BDF8"
+        android:pathData="M11.5,7.8 L8.3,10.4 L11.5,13 M8.8,10.4 L14,10.4 C15.6,10.4 16.5,11.4 16.5,13"
+        android:strokeColor="#FFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.8" />
+        android:strokeWidth="1.9" />
 </vector>

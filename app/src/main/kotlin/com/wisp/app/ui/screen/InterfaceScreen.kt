@@ -176,7 +176,6 @@ fun InterfaceScreen(
     val mobileDataSaving by InterfacePreferences.mobileDataSavingFlow(application).collectAsState()
     var mediaLayout by remember { mutableStateOf(interfacePrefs.getMediaLayoutStyle()) }
     var liveStreamsHidden by remember { mutableStateOf(interfacePrefs.isLiveStreamsHidden()) }
-    var youtubeInAppPlayer by remember { mutableStateOf(interfacePrefs.isYoutubeInAppPlayerEnabled()) }
     var notifFeedStyle by remember { mutableStateOf(interfacePrefs.getNotificationFeedStyle()) }
     var translationEnabled by remember { mutableStateOf(interfacePrefs.isTranslationEnabled()) }
     var autoTranslate by remember { mutableStateOf(interfacePrefs.isAutoTranslate()) }
@@ -1054,17 +1053,6 @@ fun InterfaceScreen(
                                     onCheckedChange = {
                                         videoLoop = it
                                         interfacePrefs.setVideoLoop(it)
-                                        onChanged()
-                                    }
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                SettingsSwitchRow(
-                                    title = "Play YouTube links in-app",
-                                    subtitle = "Open YouTube links in a modal youtube-nocookie player when Tor is off (otherwise opens externally).",
-                                    checked = youtubeInAppPlayer,
-                                    onCheckedChange = {
-                                        youtubeInAppPlayer = it
-                                        interfacePrefs.setYoutubeInAppPlayerEnabled(it)
                                         onChanged()
                                     }
                                 )

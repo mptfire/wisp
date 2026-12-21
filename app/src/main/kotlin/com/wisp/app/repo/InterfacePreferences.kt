@@ -146,9 +146,6 @@ class InterfacePreferences(context: Context) {
     fun isDmLinkPreviewsEnabled(): Boolean = prefs.getBoolean("dm_link_previews_enabled", false)
     fun setDmLinkPreviewsEnabled(enabled: Boolean) = prefs.edit().putBoolean("dm_link_previews_enabled", enabled).apply()
 
-    fun isYoutubeInAppPlayerEnabled(): Boolean = prefs.getBoolean("youtube_in_app_player", true)
-    fun setYoutubeInAppPlayerEnabled(enabled: Boolean) = prefs.edit().putBoolean("youtube_in_app_player", enabled).apply()
-
     fun isVideoAutoPlay(): Boolean = prefs.getBoolean("video_auto_play", true)
     fun setVideoAutoPlay(enabled: Boolean) = prefs.edit().putBoolean("video_auto_play", enabled).apply()
 

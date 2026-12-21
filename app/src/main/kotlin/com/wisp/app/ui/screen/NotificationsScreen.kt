@@ -429,6 +429,12 @@ fun NotificationsScreen(
                                 )
                             }
                         }
+                        val notifCtx = LocalContext.current
+                        val notifDataSaving by InterfacePreferences.mobileDataSavingFlow(notifCtx).collectAsState()
+                        com.wisp.app.ui.component.DataSaverToggleButton(
+                            enabled = notifDataSaving,
+                            onToggle = { InterfacePreferences(notifCtx).setMobileDataSaving(!notifDataSaving) }
+                        )
                         SearchActionButton(
                             active = searchExpanded,
                             onClick = {

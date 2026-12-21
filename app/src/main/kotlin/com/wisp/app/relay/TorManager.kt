@@ -148,7 +148,11 @@ object TorManager {
                 }
                 (state.first { it is State.On } as State.On).socksPort
             }
-            if (port == null) _state.value = State.Error("Tor bootstrap timed out")
+            if (port == null) {
+                // Stop stalled daemon cleanly so retrying picks fresh directory guards.
+                runCatching { rt.stopDaemonAsync() }
+                _state.value = State.Error("Tor stalled (VPN/firewall may block Tor guards). Tap to retry or turn off.")
+            }
             port
         } catch (e: Exception) {
             Log.w("TorManager", "Tor start failed", e)

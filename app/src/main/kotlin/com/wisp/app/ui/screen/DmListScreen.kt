@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -189,6 +190,12 @@ fun DmListScreen(
                                 )
                             }
                         }
+                        val dmCtx = androidx.compose.ui.platform.LocalContext.current
+                        val dmDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(dmCtx).collectAsState()
+                        com.wisp.app.ui.component.DataSaverToggleButton(
+                            enabled = dmDataSaving,
+                            onToggle = { com.wisp.app.repo.InterfacePreferences(dmCtx).setMobileDataSaving(!dmDataSaving) }
+                        )
                         SearchActionButton(
                             active = searchExpanded,
                             onClick = {
@@ -224,7 +231,7 @@ fun DmListScreen(
                     containerColor = MaterialTheme.colorScheme.primary
                 ) {
                     if (selectedTab == 0) {
-                        Icon(Icons.Outlined.GroupAdd, contentDescription = stringResource(R.string.cd_new_group_dm))
+                        Icon(Icons.Outlined.Edit, contentDescription = "New Message")
                     } else {
                         Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.cd_group_actions))
                     }

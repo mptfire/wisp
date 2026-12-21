@@ -511,6 +511,12 @@ fun UserProfileScreen(
                         }
                     },
                     actions = {
+                        val profileCtx = LocalContext.current
+                        val profileDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(profileCtx).collectAsState()
+                        com.wisp.app.ui.component.DataSaverToggleButton(
+                            enabled = profileDataSaving,
+                            onToggle = { com.wisp.app.repo.InterfacePreferences(profileCtx).setMobileDataSaving(!profileDataSaving) }
+                        )
                         if (onSearch != null || onSearchQuery != null) {
                             SearchActionButton(
                                 active = profileSearchExpanded,

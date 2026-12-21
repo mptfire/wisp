@@ -3442,16 +3442,7 @@ private fun LinkPreview(url: String) {
     }
 
     val data = ogData
-    val ytVideoId = remember(url) { extractYoutubeVideoId(url) }
-    if (ytVideoId != null && (data != null || autoLoadPreviews || manuallyLoaded)) {
-        YoutubeLinkCard(
-            url = url,
-            videoId = ytVideoId,
-            title = data?.title,
-            author = data?.description,
-            thumbnailUrl = data?.image
-        )
-    } else if (data != null && data.isSpotify) {
+    if (data != null && data.isSpotify) {
         Surface(
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

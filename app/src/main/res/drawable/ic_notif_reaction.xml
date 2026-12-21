@@ -3,23 +3,19 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Faceted heart duotone fill -->
+    <!-- Vivid coral-rose filled heart -->
     <path
-        android:fillColor="#30FB7185"
-        android:pathData="M12,20.5 L4,12.5 L4,7.5 L6.5,5 L9.8,5 L12,7.4 L14.2,5 L17.5,5 L20,7.5 L20,12.5 Z" />
-    <!-- Coral rose geometric outline -->
-    <path
-        android:fillColor="@android:color/transparent"
+        android:fillColor="#FB7185"
         android:pathData="M12,20.5 L4,12.5 L4,7.5 L6.5,5 L9.8,5 L12,7.4 L14.2,5 L17.5,5 L20,7.5 L20,12.5 Z"
-        android:strokeColor="#FB7185"
-        android:strokeLineJoin="miter"
-        android:strokeWidth="1.9" />
-    <!-- Subtle inner top-left highlight -->
-    <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M6.2,10.5 L6.2,8.2 L7.8,6.7"
-        android:strokeColor="#FDA4AF"
-        android:strokeLineCap="round"
+        android:strokeColor="#E11D48"
         android:strokeLineJoin="miter"
         android:strokeWidth="1.4" />
+    <!-- Crisp inner top-left highlight -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M6.3,10.4 L6.3,8.1 L7.9,6.7"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="miter"
+        android:strokeWidth="1.5" />
 </vector>
