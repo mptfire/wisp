@@ -1,3 +1,23 @@
+## Fire Wisp 1.3.15 (versionCode 106)
+
+- **Arcade Beta — 11 In-App Sandboxed NIP-5D Napplets**:
+  - Added a native virtual-origin (`https://<sha256>.napplet.localhost/index.html`) NIP-5D runtime (`NappletLoader`, `NappletPlayerScreen`, `ArcadeScreen`) with fail-closed SHA-256 verification, offline bundle caching, strict CSP (`connect-src 'none'`), HTTP 403 fail-closed interception on all external URLs, isolated per-account/per-game storage, host theme bridging, and explicit confirmation prompts for signing/publishing.
+  - Upgraded `ArcadeScreen` to Amethyst-style feed cards with 16:9 tappable preview stages, true full-screen `Dialog` gameplay, and collapsible sandbox permission summaries.
+- **Notifications Overhaul & Multi-Series Activity Chart**:
+  - Replaced the single-select notification filter with 6 vivid, independent toggle icons that plot all selected notification types together on a 10-second Amethyst-style multi-series activity chart without mutating persisted Settings preferences.
+  - Fixed Notifications account-switch state reset (`A3`), live follow/WoT audience filter re-evaluation (`A5`), and renamed the default Notifications selector to **Your Feed**.
+- **Animated Pepes, Fire Wisp Emotes & Chat Smiley Picker**:
+  - Bundled 7 live animated Pepes and 34 Fire Wisp emotes alongside user NIP-30 packs in a unified pack-first `WispEmojiPickerSheet`, and added a quick smiley/emote picker button (`StandardLiveChatEmotePopup`) to 1:1 DM, Group Chat, and Live Stream composers.
+- **Navigation, Top-Bar Menus, Media & Scheduled Posts**:
+  - Hardened drawer locking so the side menu never opens on cold start or when returning from system PiP; replaced the `FireWisp Favorites` pill with a heart icon; switched to slim, high-contrast Amethyst-style top-bar dropdowns with Ember Light mode fixes (adaptive white logo container and high-contrast status green).
+  - Added expandable in-place Search and Mobile Data Saver toggles across all 5 top-level tabs, upgraded DM creation (`New Message` 1:1 DM / Group DM + direct `npub1` lookup), simplified YouTube links to clean external cards, added Scheduled Posts with expiry / missed-window draft recovery, and sped up live-stream chat sends.
+- **Tor, Coil 3 Image Reliability, Spam & Security Hardening**:
+  - Fixed a Coil 3 `NetworkFetcher.Factory` lazy client-caching bug by delegating image requests through a live `okhttp3.Call.Factory`, ensuring Tor toggles rotate image clients immediately and auto-retry any mid-switch failed images with a `Tap to retry` fallback.
+  - Improved Tor daemon stop/restart recovery and updated the NIP-42 Relay Auth approval dialog with clear privacy guidance.
+  - Added unfollowed-author burst caps and deterministic spam heuristics alongside `NSpamClassifier`, stripped unused BouncyCastle PQC classes (`~1 MB` APK reduction), and closed all remaining `v1.3.14` audit findings (`A1–A18`, `A20`) plus `GHSA-qj5x-692f-v982` residuals (`F-122`, `F-140`, `F-161`, `F-184`, `F-186`).
+
+---
+
 ## Fire Wisp 1.3.14 (versionCode 105)
 
 - **Blossom Uploads & Gallery Reliability**:
