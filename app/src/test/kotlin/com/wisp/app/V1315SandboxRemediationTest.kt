@@ -15,9 +15,12 @@ import com.wisp.app.repo.NappletPromptPolicy
 import com.wisp.app.repo.NappletProtocolDispatcher
 import com.wisp.app.repo.NappletStorageStore
 import com.wisp.app.ui.component.extractYoutubeVideoId
+import android.view.ViewGroup
+import android.webkit.WebView
 import com.wisp.app.ui.screen.FireWispNappletCatalog
 import com.wisp.app.ui.screen.NAPPLET_CSP_HEADER
 import com.wisp.app.ui.screen.buildOfflineNappletDocumentHtml
+import com.wisp.app.ui.screen.configureNappletWebView
 import com.wisp.app.ui.util.MediaUploadHelper
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -266,6 +269,22 @@ class V1315SandboxRemediationTest {
         assertTrue(doc.contains("registerAction"))
         // Shim must appear inside <head> BEFORE </head>
         assertTrue(doc.indexOf("Object.defineProperty(window, 'napplet'") < doc.indexOf("</head>"))
+    }
+
+    @Test
+    fun `configureNappletWebView enforces MATCH_PARENT layoutParams and viewport settings`() {
+        val ctx: Context = RuntimeEnvironment.getApplication()
+        val webView = WebView(ctx)
+        configureNappletWebView(webView)
+        assertNotNull(webView.layoutParams)
+        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, webView.layoutParams.width)
+        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, webView.layoutParams.height)
+        assertTrue(webView.settings.javaScriptEnabled)
+        assertTrue(webView.settings.useWideViewPort)
+        assertTrue(webView.settings.loadWithOverviewMode)
+        assertFalse(webView.settings.domStorageEnabled)
+        assertFalse(webView.settings.allowFileAccess)
+        assertFalse(webView.settings.allowContentAccess)
     }
 
     @Test

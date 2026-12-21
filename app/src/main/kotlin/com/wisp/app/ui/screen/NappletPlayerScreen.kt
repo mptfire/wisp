@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -402,19 +403,7 @@ fun NappletPlayerScreen(
                             factory = { ctx ->
                                 WebView(ctx).apply {
                                     webViewRef = this
-                                    setBackgroundColor(android.graphics.Color.parseColor("#0E0E11"))
-                                    CookieManager.getInstance().setAcceptCookie(false)
-                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-                                    settings.apply {
-                                        javaScriptEnabled = true
-                                        domStorageEnabled = false
-                                        databaseEnabled = false
-                                        allowFileAccess = false
-                                        allowContentAccess = false
-                                        mediaPlaybackRequiresUserGesture = false
-                                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                        setGeolocationEnabled(false)
-                                    }
+                                    configureNappletWebView(this)
                                     addJavascriptInterface(
                                         NappletJsBridge { rawJson ->
                                             val reply = dispatcher.handleEnvelope(rawJson)
@@ -510,6 +499,40 @@ private fun blockedResponse(): WebResourceResponse = WebResourceResponse(
     emptyMap(),
     ByteArrayInputStream(ByteArray(0))
 )
+
+/**
+ * Configures an Android WebView for full-pane NIP-5D napplet execution inside Compose AndroidView:
+ * - Explicit MATCH_PARENT layoutParams prevents Compose AndroidView from measuring WebView as
+ *   WRAP_CONTENT (which collapses `height: 100vh` napplets below their 240x240 minimum pane floor).
+ * - `useWideViewPort` + `loadWithOverviewMode` ensures `<meta name="viewport">` resolves to the
+ *   real logical device CSS pixels.
+ * - Disables cookies, WebStorage, file/content access, geolocation, and mixed content.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+internal fun configureNappletWebView(webView: WebView) {
+    webView.layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT
+    )
+    webView.setBackgroundColor(android.graphics.Color.parseColor("#0E0E11"))
+    runCatching {
+        CookieManager.getInstance().setAcceptCookie(false)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+    }
+    webView.settings.apply {
+        javaScriptEnabled = true
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        domStorageEnabled = false
+        @Suppress("DEPRECATION")
+        databaseEnabled = false
+        allowFileAccess = false
+        allowContentAccess = false
+        mediaPlaybackRequiresUserGesture = false
+        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        setGeolocationEnabled(false)
+    }
+}
 
 /**
  * Hardens a SHA-256-verified NIP-5D HTML bundle for direct top-level execution on its virtual
