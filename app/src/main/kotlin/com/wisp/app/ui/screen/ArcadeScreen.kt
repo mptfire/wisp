@@ -61,6 +61,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.wisp.app.R
 import com.wisp.app.nostr.NostrSigner
@@ -79,15 +81,22 @@ fun ArcadeScreen(
     var activeGame by remember { mutableStateOf<NappletGame?>(null) }
 
     activeGame?.let { playing ->
-        NappletPlayerScreen(
-            game = playing,
-            relayPool = relayPool,
-            accountPubkeyHex = accountPubkeyHex,
-            accountDisplayName = accountDisplayName,
-            signer = signer,
-            onBack = { activeGame = null }
-        )
-        return
+        Dialog(
+            onDismissRequest = { activeGame = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            NappletPlayerScreen(
+                game = playing,
+                relayPool = relayPool,
+                accountPubkeyHex = accountPubkeyHex,
+                accountDisplayName = accountDisplayName,
+                signer = signer,
+                onBack = { activeGame = null }
+            )
+        }
     }
 
     Scaffold(
