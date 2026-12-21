@@ -1,3 +1,20 @@
+## Fire Wisp 1.3.16 (versionCode 107)
+
+- **Notifications Overhaul & Grouped-by-Note View**:
+  - Removed duplicate per-type Notification Filter toggles from Settings (leaving **Feed style**, **Notification sound**, and **Chat rooms**), cleared stale legacy filter preferences without touching notification sound settings, and fixed group-chat notifications disappearing when summary filters are active.
+  - Added a persisted **Grouped-by-Note / Flat** toggle button right next to Mobile Data on Notifications: collapses multi-zap, repost, and reaction bursts on the same note into Amethyst-style grouped cards with total sats, zapper avatars + individual sat chips, and an expandable full zapper breakdown.
+- **Faster Startup & Relay Reliability**:
+  - Fixed rapid open-then-kick relay cycles from resetting backoff every 3 seconds (now resets only after a stable 30s session, with cooldowns for non-WebSocket HTTP `200`/`404`/`410`, `429`, and repeated DNS failures).
+  - Reduced concurrent inbox relay subscriptions below the 10-subscription cap (removing duplicate zap engagement and background live-stream discovery subs, auto-closing `"relay-lists"`, and splitting `"notif"` into separate replies/zaps and reposts/reactions filters so reaction bursts never evict replies or zaps).
+  - Offloaded `RelayHealthTracker`, `RelayHintStore`, and `RelayScoreBoard` cache parsing off the main thread onto parallel `Dispatchers.IO`, and made `Nip46Signer` `secp256k1` initialization lazy for snappier cold starts.
+- **Home Feed Polish, Live Stream Pills, Video Recovery & Scroop Emote**:
+  - Fixed tapping the bottom-left **Home** tab to always reveal the Home feed source bar; replaced monochrome orange bordered pills with clean, borderless color-coded source chips (Red heart, Sky Blue Follows, Green Reposts, Purple Hashtags, Teal Trending, Zap Gold WoT-Zapped).
+  - Restyled `LiveNowRow` streaming pills to a clean neutral charcoal/light surface with a crimson live avatar ring (zero orange tint).
+  - Fixed inline video Play recovery when a VOD clip hits a transient load error (`STATE_IDLE` now cleanly re-prepares on tap instead of requiring an app restart).
+  - Added `:lol_scroop:` (Scroop) to Fire Wisp's built-in emoticon set across quick reactions, chat/DM pickers, emoji library, and shortcode autocomplete.
+
+---
+
 ## Fire Wisp 1.3.15 (versionCode 106)
 
 - **Arcade Beta — 11 In-App Sandboxed NIP-5D Napplets**:
