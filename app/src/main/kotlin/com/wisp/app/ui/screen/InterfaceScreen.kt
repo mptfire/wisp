@@ -36,21 +36,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AlternateEmail
-import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EmojiEmotions
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.LiveTv
-import androidx.compose.material.icons.outlined.MailOutline
-import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -112,7 +106,6 @@ import com.wisp.app.repo.LocaleRepository
 import com.wisp.app.repo.TranslationRepository
 import com.wisp.app.ui.theme.isLight
 import com.wisp.app.ui.theme.wispSwitchColors
-import com.wisp.app.viewmodel.NotificationFilter
 import com.wisp.app.viewmodel.NotificationsViewModel
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -895,71 +888,11 @@ fun InterfaceScreen(
                                 )
 
                                 if (notificationsViewModel != null) {
-                                    val enabledTypes by notificationsViewModel.enabledTypes.collectAsState()
                                     val chatRoomsEnabled by notificationsViewModel.chatRoomsEnabled.collectAsState()
                                     HorizontalDivider(
                                         modifier = Modifier.padding(vertical = 12.dp),
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                                     )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            stringResource(R.string.notif_filter_title),
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(onClick = { notificationsViewModel.enableAll() }) {
-                                                Text(stringResource(R.string.notif_enable_all))
-                                            }
-                                            TextButton(onClick = { notificationsViewModel.disableAll() }) {
-                                                Text(stringResource(R.string.notif_disable_all))
-                                            }
-                                        }
-                                    }
-
-                                    NotificationFilter.entries.forEach { filter ->
-                                        val enabled = filter in enabledTypes
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { notificationsViewModel.toggleType(filter) }
-                                                .padding(vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            val iconTint = if (enabled) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.outline
-                                            if (filter == NotificationFilter.ZAPS) {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_bolt),
-                                                    contentDescription = null,
-                                                    tint = iconTint,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            } else {
-                                                Icon(
-                                                    notifFilterIcon(filter),
-                                                    contentDescription = null,
-                                                    tint = iconTint,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                            Spacer(Modifier.width(12.dp))
-                                            Text(
-                                                stringResource(filter.labelResId),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Switch(
-                                                checked = enabled,
-                                                onCheckedChange = { notificationsViewModel.toggleType(filter) },
-                                                colors = wispSwitchColors()
-                                            )
-                                        }
-                                    }
-
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1839,14 +1772,4 @@ private fun SettingsSwitchRow(
             )
         }
     }
-}
-
-private fun notifFilterIcon(filter: NotificationFilter): ImageVector = when (filter) {
-    NotificationFilter.REPLIES -> Icons.Outlined.ChatBubbleOutline
-    NotificationFilter.REACTIONS -> Icons.Outlined.FavoriteBorder
-    NotificationFilter.ZAPS -> Icons.Outlined.FavoriteBorder
-    NotificationFilter.REPOSTS -> Icons.Outlined.Repeat
-    NotificationFilter.MENTIONS -> Icons.Outlined.AlternateEmail
-    NotificationFilter.VOTES -> Icons.Outlined.BarChart
-    NotificationFilter.DMS -> Icons.Outlined.MailOutline
 }

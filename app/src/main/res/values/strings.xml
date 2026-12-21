@@ -303,6 +303,8 @@
     <string name="cd_filter_notifications">Filter notifications</string>
     <string name="cd_notif_style_compact">Switch to compact notifications</string>
     <string name="cd_notif_style_expanded">Switch to expanded notifications</string>
+    <string name="cd_notif_group_by_note">Group notifications by note</string>
+    <string name="cd_notif_ungroup">Show individual notifications</string>
     <string name="filter_all">All</string>
     <string name="filter_replies">Replies</string>
     <string name="filter_zaps">Zaps</string>

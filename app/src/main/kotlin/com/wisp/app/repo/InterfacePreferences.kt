@@ -188,6 +188,10 @@ class InterfacePreferences(context: Context) {
     fun setNotificationFeedStyle(style: NotificationFeedStyle) =
         prefs.edit().putString(KEY_NOTIFICATION_FEED_STYLE, style.key).apply()
 
+    fun isNotificationsGrouped(): Boolean = prefs.getBoolean(KEY_NOTIFICATIONS_GROUPED, false)
+    fun setNotificationsGrouped(grouped: Boolean) =
+        prefs.edit().putBoolean(KEY_NOTIFICATIONS_GROUPED, grouped).apply()
+
     fun getLanguage(): String = prefs.getString("language", "system") ?: "system"
     fun setLanguage(language: String) = prefs.edit().putString("language", language).apply()
 
@@ -247,6 +251,7 @@ class InterfacePreferences(context: Context) {
          * filter their `OnSharedPreferenceChangeListener` callbacks by it.
          */
         const val KEY_NOTIFICATION_FEED_STYLE = "notification_feed_style"
+        const val KEY_NOTIFICATIONS_GROUPED = "notifications_grouped"
 
         @Volatile
         private var _mobileDataSavingFlow: MutableStateFlow<Boolean>? = null
@@ -321,6 +326,7 @@ class InterfacePreferences(context: Context) {
             .remove("blockheight_tag_enabled")
             .remove("quick_zap_amount_fiat")
             .remove(KEY_NOTIFICATION_FEED_STYLE)
+            .remove(KEY_NOTIFICATIONS_GROUPED)
             .apply()
         getOrInitDataSavingFlow(prefs).value = false
         getOrInitWalletInBottomBarFlow(prefs).value = false

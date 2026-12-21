@@ -82,8 +82,8 @@ done
 
 TARGET="${TARGET:-all}"
 
-ANDROID_REPO="/home/mynameissteve/Blitzwolf/dev/wisp"
-WEB_REPO="/home/mynameissteve/Blitzwolf/dev/firewisp-web"
+ANDROID_REPO="/home/mynameissteve/dev/wisp"
+WEB_REPO="/home/mynameissteve/dev/firewisp-web"
 CANONICAL_RELAY="wss://relay.firewisp.de"
 LEGACY_RELAY="wss://firewisp.relay.rtard.de"
 GRASP_SERVER="git.firewisp.de"

@@ -196,11 +196,11 @@ class FeedViewModel(
     val relayPool = RelayPool(
         prefs = app.getSharedPreferences("relay_auth_prefs_$pubkeyHex", android.content.Context.MODE_PRIVATE)
     )
-    val healthTracker = RelayHealthTracker(app, pubkeyHex)
+    val healthTracker = RelayHealthTracker(app, pubkeyHex, eagerLoad = false)
     val profileRepo = ProfileRepository(app)
     val muteRepo = MuteRepository(app, pubkeyHex)
     val nip05Repo = Nip05Repository()
-    val relayHintStore = RelayHintStore(app)
+    val relayHintStore = RelayHintStore(app, eagerLoad = false)
     val deletedEventsRepo = DeletedEventsRepository(app, pubkeyHex)
     val eventPersistence: EventPersistence? = if (WispObjectBox.isInitialized) {
         EventPersistence(pubkeyHex)
@@ -230,8 +230,17 @@ class FeedViewModel(
     val blossomRepo = BlossomRepository(app, pubkeyHex)
     val interestRepo = InterestRepository(app, pubkeyHex, deletedEventsRepo)
     val relayInfoRepo = RelayInfoRepository()
-    val relayScoreBoard = RelayScoreBoard(app, relayListRepo, contactRepo, pubkeyHex)
+    val relayScoreBoard = RelayScoreBoard(app, relayListRepo, contactRepo, pubkeyHex, eagerLoad = false)
     val outboxRouter = OutboxRouter(relayPool, relayListRepo, relayHintStore, relayScoreBoard)
+
+    /** Offload the three heaviest synchronous SharedPreferences cache parses off Main onto parallel IO. */
+    private val startupPreloadJob: kotlinx.coroutines.Job = viewModelScope.launch(Dispatchers.IO) {
+        coroutineScope {
+            launch { healthTracker.ensureLoaded() }
+            launch { relayHintStore.ensureLoaded() }
+            launch { relayScoreBoard.ensureLoaded() }
+        }
+    }
 
     private fun startPublications() {
         val account = getUserPubkey()
@@ -419,7 +428,8 @@ class FeedViewModel(
         getUserPubkey = { getUserPubkey() },
         registerAuthSigner = { registerAuthSigner() },
         fetchEmojiSets = { listCrud.fetchEmojiSets() },
-        getSigner = { signer }
+        getSigner = { signer },
+        awaitPreload = { startupPreloadJob.join() }
     )
 
     // -- Exposed state --
@@ -463,7 +473,6 @@ class FeedViewModel(
             "live-activities",
             Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), since = nowSec - 12 * 3600L, limit = 50)
         )
-        relayPool.sendToReadRelays(activityMsg)
         for (url in Nip53.LIVE_DISCOVERY_RELAYS) {
             relayPool.sendToRelayOrEphemeral(url, activityMsg)
         }
@@ -472,7 +481,6 @@ class FeedViewModel(
             "live-chat-discovery",
             Filter(kinds = listOf(Nip53.KIND_LIVE_CHAT_MESSAGE), since = since, limit = 500)
         )
-        relayPool.sendToReadRelays(chatMsg)
         for (url in Nip53.LIVE_DISCOVERY_RELAYS) {
             relayPool.sendToRelayOrEphemeral(url, chatMsg)
         }
@@ -603,6 +611,7 @@ class FeedViewModel(
         pendingSwitchJob = viewModelScope.launch {
             // Join every old producer before changing the key or any repository owner.
             coroutineScope {
+                launch { startupPreloadJob.join() }
                 launch { lifecycleManager.stopAndJoin() }
                 launch { accountScope.stop() }
             }
@@ -636,6 +645,7 @@ class FeedViewModel(
         clearSigner()
         pendingSwitchJob = viewModelScope.launch {
             coroutineScope {
+                launch { startupPreloadJob.join() }
                 launch { lifecycleManager.stopAndJoin() }
                 launch { accountScope.stop() }
             }

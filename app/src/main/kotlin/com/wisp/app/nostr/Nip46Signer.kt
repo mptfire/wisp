@@ -68,7 +68,7 @@ class Nip46Signer(
     override val pubkeyHex: String = session.userPubkeyHex.lowercase()
 
     private val clientPrivkey: ByteArray = session.clientPrivkeyBytes()
-    private val clientPubkeyHex: String = session.clientPubkeyHex()
+    private val clientPubkeyHex: String by lazy { session.clientPubkeyHex() }
     @Volatile private var useNip04: Boolean = session.useNip04
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -85,7 +85,7 @@ class Nip46Signer(
     private val inFlightPayloads = ConcurrentHashMap<String, String>()
     private val authTriggeredIds = ConcurrentHashMap.newKeySet<String>()
     private val lastResubscribeAtMs = ConcurrentHashMap<String, Long>()
-    private val subId = "nip46-${clientPubkeyHex.take(8)}"
+    private val subId: String by lazy { "nip46-${clientPubkeyHex.take(8)}" }
 
     @Volatile private var started = false
     @Volatile private var disposed = false

@@ -1176,7 +1176,7 @@ class RelayPool(
                 if (relay === localRelay) {
                     // Local relay failures are handled synchronously by bindLocalRelayCallbacks()
                     // and must never enter ephemeral cooldown or persistent healthTracker bad-relay lists.
-                    Log.d("RelayPool", "Failure on local relay ${relay.config.url} (${failure.message}), will retry in 3s")
+                    Log.d("RelayPool", "Failure on local relay ${relay.config.url} (${failure.message}), reconnect scheduled with backoff")
                     return@collect
                 }
                 val isEphemeral = ephemeralRelays.containsKey(relay.config.url)
@@ -1186,7 +1186,11 @@ class RelayPool(
                 if (appIsActive && !isEphemeral) {
                     when {
                         failure.httpCode == 429 -> healthTracker?.onRateLimitHit(relay.config.url)
-                        failure.httpCode != null && failure.httpCode in 500..599 ->
+                        failure.httpCode != null && (
+                            failure.httpCode in 500..599 ||
+                                ((failure.httpCode == 200 || failure.httpCode == 404 || failure.httpCode == 410) &&
+                                    relay.config.url !in pinnedRelayUrls)
+                            ) ->
                             healthTracker?.onServerError(relay.config.url, failure.httpCode)
                     }
                 }
@@ -1203,7 +1207,7 @@ class RelayPool(
                     clearRelayAuthSession(relay.config.url)
                     Log.d("RelayPool", "Cooldown ${cooldownMs / 1000}s for ephemeral ${relay.config.url} (http=${failure.httpCode})")
                 } else {
-                    Log.d("RelayPool", "Failure on relay ${relay.config.url} (http=${failure.httpCode}), will retry in 3s")
+                    Log.d("RelayPool", "Failure on relay ${relay.config.url} (http=${failure.httpCode}), reconnect scheduled with backoff")
                 }
             }
         }

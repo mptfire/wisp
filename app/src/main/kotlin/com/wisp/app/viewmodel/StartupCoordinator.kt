@@ -108,8 +108,10 @@ class StartupCoordinator(
     private val getUserPubkey: () -> String?,
     private val registerAuthSigner: () -> Unit,
     private val fetchEmojiSets: () -> Unit,
-    private val getSigner: () -> NostrSigner?
+    private val getSigner: () -> NostrSigner?,
+    private val awaitPreload: suspend () -> Unit = {}
 ) {
+    private var initJob: Job? = null
     private var eventProcessingJob: Job? = null
     private var metadataSweepJob: Job? = null
     private var ephemeralCleanupJob: Job? = null
@@ -128,6 +130,7 @@ class StartupCoordinator(
 
     fun resetForAccountSwitch(clearPersisted: Boolean = false) {
         // Cancel all background jobs
+        initJob?.cancel()
         eventProcessingJob?.cancel()
         metadataSweepJob?.cancel()
         ephemeralCleanupJob?.cancel()
@@ -213,15 +216,16 @@ class StartupCoordinator(
         if (relaysInitialized) { Log.d("StartupCoord", "initRelays: already initialized, returning"); return }
         relaysInitialized = true
 
-        if (TorPreferences.isEnabled()) {
-            // Process restarted with Tor on: relays must not attempt connections until
-            // the daemon is bootstrapped — the fail-closed proxy would refuse every
-            // attempt and burn through the per-relay backoff budget.
-            scope.launch {
+        initJob?.cancel()
+        initJob = scope.launch {
+            awaitPreload()
+            if (TorPreferences.isEnabled()) {
+                // Process restarted with Tor on: relays must not attempt connections until
+                // the daemon is bootstrapped — the fail-closed proxy would refuse every
+                // attempt and burn through the per-relay backoff budget.
                 TorManager.awaitOnIfEnabled()
-                initRelaysInternal()
             }
-        } else {
+            if (!relaysInitialized) return@launch
             initRelaysInternal()
         }
     }
@@ -418,6 +422,7 @@ class StartupCoordinator(
                 if (authors.isNotEmpty() && !relayListRepo.isSyncFresh()) {
                     outboxRouter.requestAllRelayLists(authors)
                     delay(15_000)
+                    subManager.closeSubscription("relay-lists")
                     recomputeAndMergeRelays()
                     relayListRepo.markSyncComplete()
                 }
@@ -838,14 +843,23 @@ class StartupCoordinator(
             Log.d("StartupCoord", "DM subscription (re)established")
         }
 
-        val notifFilter = Filter(
-            kinds = listOf(1, Nip22.KIND_COMMENT, 6, 7, 9735),
-            pTags = listOf(myPubkey),
-            limit = 300
+        // Split into 2 filters inside the single "notif" REQ so high-volume kind-7 reaction
+        // floods cannot crowd out replies, comments, and zaps under a shared limit.
+        val notifFilters = listOf(
+            Filter(
+                kinds = listOf(1, Nip22.KIND_COMMENT, 9735),
+                pTags = listOf(myPubkey),
+                limit = 200
+            ),
+            Filter(
+                kinds = listOf(6, 7),
+                pTags = listOf(myPubkey),
+                limit = 200
+            )
         )
         // Notifications come from OUR inbox relays only — no pool-wide read
         // broadcast, no scored-relay safety net.
-        outboxRouter.subscribeToUserInboxStrict("notif", myPubkey, listOf(notifFilter))
+        outboxRouter.subscribeToUserInboxStrict("notif", myPubkey, notifFilters)
 
         // Fetch private zap receipts from DM relays
         if (relayPool.hasDmRelays()) {
@@ -879,33 +893,6 @@ class StartupCoordinator(
             refreshNotifRepliesEtag(myPubkey)
 
             feedSub.subscribeNotifEngagement()
-        }
-
-        subscribeLiveStreams(myPubkey)
-    }
-
-    private fun subscribeLiveStreams(myPubkey: String) {
-        // Bypass dedup for live chat subs — the discovery sub and per-stream sub both
-        // receive kind 1311 events and must each reach EventRouter independently.
-        // Without this, whichever sub wins the dedup race silently drops the other copy.
-        relayPool.registerDedupBypass("live-chat-")
-
-        // Subscription 1: discover live activities across read relays + zap.stream discovery relays
-        val nowSec = System.currentTimeMillis() / 1000L
-        val activityFilter = Filter(kinds = listOf(30311), since = nowSec - 12 * 3600L, limit = 50)
-        val activityMsg = ClientMessage.req("live-activities", activityFilter)
-        relayPool.sendToReadRelays(activityMsg)
-        for (url in com.wisp.app.nostr.Nip53.LIVE_DISCOVERY_RELAYS) {
-            relayPool.sendToRelayOrEphemeral(url, activityMsg)
-        }
-
-        // Subscription 2: global chat discovery — find streams with recent chat activity
-        val since = System.currentTimeMillis() / 1000 - 3600
-        val chatFilter = Filter(kinds = listOf(1311), since = since, limit = 500)
-        val chatMsg = ClientMessage.req("live-chat-discovery", chatFilter)
-        relayPool.sendToReadRelays(chatMsg)
-        for (url in com.wisp.app.nostr.Nip53.LIVE_DISCOVERY_RELAYS) {
-            relayPool.sendToRelayOrEphemeral(url, chatMsg)
         }
     }
 
@@ -949,7 +936,10 @@ class StartupCoordinator(
      * Bootstrap follow data: fetch relay lists (kind 10002) AND profiles (kind 0)
      * for all follows in a single REQ.
      */
-    fun fetchRelayListsForFollows(includeProfiles: Boolean = false): Boolean {
+    fun fetchRelayListsForFollows(
+        includeProfiles: Boolean = false,
+        autoClose: Boolean = !includeProfiles
+    ): Boolean {
         val authors = contactRepo.getFollowList().map { it.pubkey }
         if (authors.isEmpty()) {
             Log.d("StartupCoord", "fetchRelayListsForFollows: follow list empty")
@@ -959,6 +949,12 @@ class StartupCoordinator(
             outboxRouter.requestRelayListsAndProfiles(authors, profileRepo) != null
         } else {
             outboxRouter.requestMissingRelayLists(authors) != null
+        }
+        if (sent && autoClose) {
+            scope.launch {
+                subManager.awaitEoseWithTimeout("relay-lists", timeoutMs = 10_000)
+                subManager.closeSubscription("relay-lists")
+            }
         }
         Log.d("StartupCoord", "fetchRelayListsForFollows: ${authors.size} follows, includeProfiles=$includeProfiles, subscription sent=$sent")
         return sent

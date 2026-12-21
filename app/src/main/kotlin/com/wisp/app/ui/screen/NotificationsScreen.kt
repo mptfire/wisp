@@ -46,8 +46,10 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.AddReaction
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.ViewStream
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -153,6 +155,7 @@ import com.wisp.app.ui.theme.WispThemeColors
 import com.wisp.app.ui.theme.isLight
 import com.wisp.app.viewmodel.NotificationAudienceFilter
 import com.wisp.app.viewmodel.NotificationChartPoint
+import com.wisp.app.viewmodel.NotificationDisplayRow
 import com.wisp.app.viewmodel.NotificationFilter
 import com.wisp.app.viewmodel.NotificationTimeframe
 import com.wisp.app.viewmodel.NotificationsViewModel
@@ -221,7 +224,8 @@ fun NotificationsScreen(
     blossomRepo: com.wisp.app.repo.BlossomRepository? = null,
     signer: com.wisp.app.nostr.NostrSigner? = null,
 ) {
-    val notifications by viewModel.filteredFlatNotifications.collectAsState()
+    val displayRows by viewModel.displayRows.collectAsState()
+    val groupedByNote by viewModel.groupedByNote.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val selectedSummaryFilters by viewModel.selectedSummaryFilters.collectAsState()
     val summary by viewModel.summary.collectAsState()
@@ -431,6 +435,34 @@ fun NotificationsScreen(
                         }
                         val notifCtx = LocalContext.current
                         val notifDataSaving by InterfacePreferences.mobileDataSavingFlow(notifCtx).collectAsState()
+                        val isLightTheme = MaterialTheme.colorScheme.isLight
+                        val groupActiveDotColor = if (isLightTheme) Color(0xFF047857) else Color(0xFF22C55E)
+                        IconButton(
+                            onClick = { viewModel.toggleGroupedByNote() },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (groupedByNote) Icons.Outlined.Layers else Icons.Outlined.ViewStream,
+                                    contentDescription = stringResource(
+                                        if (groupedByNote) R.string.cd_notif_ungroup
+                                        else R.string.cd_notif_group_by_note
+                                    ),
+                                    tint = if (groupedByNote) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                if (groupedByNote) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(groupActiveDotColor)
+                                    )
+                                }
+                            }
+                        }
                         com.wisp.app.ui.component.DataSaverToggleButton(
                             enabled = notifDataSaving,
                             onToggle = { InterfacePreferences(notifCtx).setMobileDataSaving(!notifDataSaving) }
@@ -520,7 +552,7 @@ fun NotificationsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-        if (notifications.isEmpty()) {
+        if (displayRows.isEmpty()) {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -616,69 +648,101 @@ fun NotificationsScreen(
                         }
                     }
                 }
-                itemsIndexed(items = notifications, key = { _, it -> it.id }, contentType = { _, _ -> "notification" }) { index, item ->
-                    val isExpanded = viewModel.isRowExpanded(item, feedStyle, collapsedIds, expandedId)
+                itemsIndexed(
+                    items = displayRows,
+                    key = { _, it -> it.key },
+                    contentType = { _, row ->
+                        when (row) {
+                            is NotificationDisplayRow.Single -> "notification"
+                            is NotificationDisplayRow.GroupedNoteActivity -> "notification_grouped"
+                        }
+                    }
+                ) { index, row ->
                     val itemIndex = index + 3 // +1 summary, +1 chart, +1 block clock header
-                    val coroutineScope = rememberCoroutineScope()
-                    ZenNotificationRow(
-                        item = item,
-                        resolveProfile = { viewModel.getProfileData(it) },
-                        eventRepo = eventRepo,
-                        isExpanded = isExpanded,
-                        inlineReplies = inlineReplies[item.replyEventId ?: ""] ?: emptyList(),
-                        inlineDmReplies = inlineDmReplies[item.dmPeerPubkey ?: ""] ?: emptyList(),
-                        userPubkey = userPubkey,
-                        postCardParams = postCardParams,
-                        resolvedEmojis = resolvedEmojis,
-                        onClick = {
-                            if (item.type == NotificationType.DM_REACTION && item.dmPeerPubkey != null) {
-                                onDmConversationClick(item.dmPeerPubkey)
-                            } else {
-                                viewModel.toggleRowExpansion(item)
-                            }
-                        },
-                        onProfileClick = onProfileClick,
-                        onSendReply = { replyToEvent, content ->
-                            val key = item.replyEventId ?: ""
-                            val existing = inlineReplies[key] ?: emptyList()
-                            inlineReplies = inlineReplies + (key to (existing + content))
-                            onSendReply(replyToEvent, content)
-                        },
-                        onSendDm = { peerPubkey, content ->
-                            onSendDm(peerPubkey, content)
-                            val existing = inlineDmReplies[peerPubkey] ?: emptyList()
-                            inlineDmReplies = inlineDmReplies + (peerPubkey to (existing + content))
-                        },
-                        onDmReact = onDmReact,
-                        onDmZap = onDmZap,
-                        dmZapSats = dmZapSats,
-                        onUploadMedia = onUploadMedia,
-                        onOpenBlossomGallery = blossomGalleryOpener,
-                        onReplyFocused = {
-                            coroutineScope.launch {
-                                // Wait for keyboard to appear and layout to settle
-                                kotlinx.coroutines.delay(300)
-                                // Find how tall this item is in the current layout
-                                val itemInfo = listState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.key == item.id }
-                                val itemHeight = itemInfo?.size ?: 0
-                                // Visible height after keyboard takes ~half the screen
-                                val visibleHeight = listState.layoutInfo.viewportSize.height
-                                // Offset so the bottom of the item (where composer is)
-                                // aligns with the bottom of the visible area
-                                val offset = (itemHeight - visibleHeight * 3 / 5).coerceAtLeast(0)
-                                listState.animateScrollToItem(index = itemIndex, scrollOffset = offset)
-                            }
-                        },
-                        mentionQuery = mentionQuery,
-                        mentionCandidates = mentionCandidates,
-                        onMentionDetect = { tfv -> viewModel.detectMentionQuery(tfv) },
-                        onMentionSelect = { candidate, text, cursor -> viewModel.selectMention(candidate, text, cursor) },
-                        onMentionClear = { viewModel.clearMentionState() },
-                        resolveDisplayName = resolveDisplayName,
-                        onGroupNotificationClick = onGroupNotificationClick,
-                        resolveGroupMessage = resolveGroupMessage
-                    )
+                    when (row) {
+                        is NotificationDisplayRow.Single -> {
+                            val item = row.item
+                            val isExpanded = viewModel.isRowExpanded(item, feedStyle, collapsedIds, expandedId)
+                            val coroutineScope = rememberCoroutineScope()
+                            ZenNotificationRow(
+                                item = item,
+                                resolveProfile = { viewModel.getProfileData(it) },
+                                eventRepo = eventRepo,
+                                isExpanded = isExpanded,
+                                inlineReplies = inlineReplies[item.replyEventId ?: ""] ?: emptyList(),
+                                inlineDmReplies = inlineDmReplies[item.dmPeerPubkey ?: ""] ?: emptyList(),
+                                userPubkey = userPubkey,
+                                postCardParams = postCardParams,
+                                resolvedEmojis = resolvedEmojis,
+                                onClick = {
+                                    if (item.type == NotificationType.DM_REACTION && item.dmPeerPubkey != null) {
+                                        onDmConversationClick(item.dmPeerPubkey)
+                                    } else {
+                                        viewModel.toggleRowExpansion(item)
+                                    }
+                                },
+                                onProfileClick = onProfileClick,
+                                onSendReply = { replyToEvent, content ->
+                                    val key = item.replyEventId ?: ""
+                                    val existing = inlineReplies[key] ?: emptyList()
+                                    inlineReplies = inlineReplies + (key to (existing + content))
+                                    onSendReply(replyToEvent, content)
+                                },
+                                onSendDm = { peerPubkey, content ->
+                                    onSendDm(peerPubkey, content)
+                                    val existing = inlineDmReplies[peerPubkey] ?: emptyList()
+                                    inlineDmReplies = inlineDmReplies + (peerPubkey to (existing + content))
+                                },
+                                onDmReact = onDmReact,
+                                onDmZap = onDmZap,
+                                dmZapSats = dmZapSats,
+                                onUploadMedia = onUploadMedia,
+                                onOpenBlossomGallery = blossomGalleryOpener,
+                                onReplyFocused = {
+                                    coroutineScope.launch {
+                                        // Wait for keyboard to appear and layout to settle
+                                        kotlinx.coroutines.delay(300)
+                                        // Find how tall this item is in the current layout
+                                        val itemInfo = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == item.id }
+                                        val itemHeight = itemInfo?.size ?: 0
+                                        // Visible height after keyboard takes ~half the screen
+                                        val visibleHeight = listState.layoutInfo.viewportSize.height
+                                        // Offset so the bottom of the item (where composer is)
+                                        // aligns with the bottom of the visible area
+                                        val offset = (itemHeight - visibleHeight * 3 / 5).coerceAtLeast(0)
+                                        listState.animateScrollToItem(index = itemIndex, scrollOffset = offset)
+                                    }
+                                },
+                                mentionQuery = mentionQuery,
+                                mentionCandidates = mentionCandidates,
+                                onMentionDetect = { tfv -> viewModel.detectMentionQuery(tfv) },
+                                onMentionSelect = { candidate, text, cursor -> viewModel.selectMention(candidate, text, cursor) },
+                                onMentionClear = { viewModel.clearMentionState() },
+                                resolveDisplayName = resolveDisplayName,
+                                onGroupNotificationClick = onGroupNotificationClick,
+                                resolveGroupMessage = resolveGroupMessage
+                            )
+                        }
+                        is NotificationDisplayRow.GroupedNoteActivity -> {
+                            val isExpanded = viewModel.isRowKeyExpanded(
+                                rowKey = row.key,
+                                autoExpand = true,
+                                style = feedStyle,
+                                collapsedIds = collapsedIds,
+                                expandedId = expandedId
+                            )
+                            GroupedNoteActivityRow(
+                                group = row,
+                                resolveProfile = { viewModel.getProfileData(it) },
+                                eventRepo = eventRepo,
+                                isExpanded = isExpanded,
+                                postCardParams = postCardParams,
+                                onClick = { viewModel.toggleRowKeyExpansion(row.key, autoExpand = true) },
+                                onProfileClick = onProfileClick
+                            )
+                        }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
                 }
             }
@@ -697,6 +761,300 @@ private fun NotificationFilter.icon(): androidx.compose.ui.graphics.vector.Image
     NotificationFilter.MENTIONS -> Icons.Outlined.AlternateEmail
     NotificationFilter.VOTES -> Icons.Outlined.BarChart
     NotificationFilter.DMS -> Icons.Outlined.MailOutline
+}
+
+// ── Grouped Note Activity Row (Amethyst-style per-note aggregation) ─────
+
+private const val MAX_GROUPED_AVATARS = 6
+
+@Composable
+private fun GroupedNoteActivityRow(
+    group: NotificationDisplayRow.GroupedNoteActivity,
+    resolveProfile: (String) -> ProfileData?,
+    eventRepo: EventRepository?,
+    isExpanded: Boolean,
+    postCardParams: NotifPostCardParams?,
+    onClick: () -> Unit,
+    onProfileClick: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val quotedVersion = eventRepo?.quotedEventVersion?.collectAsState()?.value ?: 0
+    val referencedEvent = remember(group.referencedEventId, quotedVersion) {
+        eventRepo?.getEvent(group.referencedEventId)
+    }
+    LaunchedEffect(eventRepo, group.referencedEventId) {
+        if (eventRepo != null && eventRepo.getEvent(group.referencedEventId) == null) {
+            eventRepo.requestQuotedEvent(group.referencedEventId)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Header row: summary counts + timestamp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (group.zaps.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_bolt),
+                                contentDescription = stringResource(R.string.cd_zaps),
+                                tint = WispThemeColors.zapColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${com.wisp.app.ui.util.AmountFormatter.formatShort(group.totalZapSats, context)} sats (${group.zaps.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WispThemeColors.zapColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (group.reposts.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Repeat,
+                                contentDescription = stringResource(R.string.cd_repost),
+                                tint = WispThemeColors.repostColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${group.reposts.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WispThemeColors.repostColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (group.reactions.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Favorite,
+                                contentDescription = stringResource(R.string.cd_reaction),
+                                tint = Color(0xFFEC4899),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${group.reactions.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFEC4899),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = formatNotifTimestamp(group.latestTimestamp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Zappers avatar strip with individual sat chips
+            if (group.zaps.isNotEmpty()) {
+                val visibleZaps = group.zaps.take(MAX_GROUPED_AVATARS)
+                val overflow = group.zaps.size - visibleZaps.size
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    visibleZaps.forEach { zap ->
+                        val prof = com.wisp.app.ui.component.rememberProfile(eventRepo, zap.actorPubkey)
+                            ?: remember(zap.actorPubkey) { resolveProfile(zap.actorPubkey) }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = WispThemeColors.zapColor.copy(alpha = 0.14f),
+                            modifier = Modifier.clickable { onProfileClick(zap.actorPubkey) }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 2.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)
+                            ) {
+                                ProfilePicture(url = prof?.picture, size = 24)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = com.wisp.app.ui.util.AmountFormatter.formatShort(zap.totalZapSats, context),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WispThemeColors.zapColor,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    if (overflow > 0) {
+                        Text(
+                            text = "+$overflow",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Reposters avatar strip
+            if (group.reposts.isNotEmpty()) {
+                GroupedAvatarStrip(
+                    items = group.reposts,
+                    eventRepo = eventRepo,
+                    resolveProfile = resolveProfile,
+                    badgeIcon = Icons.Outlined.Repeat,
+                    badgeTint = WispThemeColors.repostColor,
+                    onProfileClick = onProfileClick
+                )
+            }
+
+            // Reactors avatar strip
+            if (group.reactions.isNotEmpty()) {
+                GroupedAvatarStrip(
+                    items = group.reactions,
+                    eventRepo = eventRepo,
+                    resolveProfile = resolveProfile,
+                    badgeIcon = Icons.Outlined.Favorite,
+                    badgeTint = Color(0xFFEC4899),
+                    onProfileClick = onProfileClick
+                )
+            }
+
+            // Compact note preview when collapsed
+            if (!isExpanded) {
+                CompactPreviewText(referencedEvent?.content)
+            }
+        }
+
+        // Expanded section: referenced note + full zapper breakdown
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = expandVertically(),
+            exit = shrinkVertically()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (postCardParams != null) {
+                    ReferencedNotePostCard(
+                        eventId = group.referencedEventId,
+                        params = postCardParams
+                    )
+                }
+                if (group.zaps.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        group.zaps.forEach { zap ->
+                            val prof = com.wisp.app.ui.component.rememberProfile(eventRepo, zap.actorPubkey)
+                                ?: remember(zap.actorPubkey) { resolveProfile(zap.actorPubkey) }
+                            val name = prof?.displayString
+                                ?: zap.actorPubkey.toNpub().let { "${it.take(10)}...${it.takeLast(4)}" }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onProfileClick(zap.actorPubkey) }
+                            ) {
+                                ProfilePicture(url = prof?.picture, size = 24)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "${com.wisp.app.ui.util.AmountFormatter.formatShort(zap.totalZapSats, context)} sats",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WispThemeColors.zapColor,
+                                    maxLines = 1
+                                )
+                                val msg = zap.zapMessage.trim()
+                                if (msg.isNotEmpty()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "\u201C$msg\u201D",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupedAvatarStrip(
+    items: List<FlatNotificationItem>,
+    eventRepo: EventRepository?,
+    resolveProfile: (String) -> ProfileData?,
+    badgeIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    badgeTint: Color,
+    onProfileClick: (String) -> Unit
+) {
+    val distinctActors = remember(items) { items.distinctBy { it.actorPubkey } }
+    val visible = distinctActors.take(MAX_GROUPED_AVATARS)
+    val overflow = distinctActors.size - visible.size
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = badgeIcon,
+            contentDescription = null,
+            tint = badgeTint,
+            modifier = Modifier.size(15.dp)
+        )
+        visible.forEach { item ->
+            val prof = com.wisp.app.ui.component.rememberProfile(eventRepo, item.actorPubkey)
+                ?: remember(item.actorPubkey) { resolveProfile(item.actorPubkey) }
+            ProfilePicture(
+                url = prof?.picture,
+                size = 26,
+                modifier = Modifier.clickable { onProfileClick(item.actorPubkey) }
+            )
+        }
+        if (overflow > 0) {
+            Text(
+                text = "+$overflow",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
 
 // ── Zen Notification Row ────────────────────────────────────────────────

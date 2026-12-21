@@ -53,9 +53,39 @@ class Relay(
         private const val ATTEMPT_WINDOW_MS = 60_000L       // Track attempts in the last 60s
         private const val MAX_ATTEMPTS_IN_WINDOW = 20        // Threshold before backing off
         private const val BACKOFF_COOLDOWN_MS = 5 * 60_000L  // 5 min cooldown when threshold hit
+        internal const val STABLE_CONNECTION_MS = 30_000L
+        internal const val PERMANENT_HTTP_COOLDOWN_MS = 15 * 60_000L
+        internal const val RATE_LIMIT_COOLDOWN_MS = 60_000L
+        internal const val DNS_FAILURE_COOLDOWN_MS = 5 * 60_000L
+        internal const val DNS_FAILURE_THRESHOLD = 3
 
         /** Updated by RelayLifecycleManager from ConnectivityFlow; pauses remote reconnect churn offline. */
         @Volatile var isNetworkAvailable: Boolean = true
+
+        /**
+         * Only reset reconnect backoff after a session actually stayed open long enough
+         * to be considered healthy — prevents rapid open→kick loops from hammering relays
+         * every 3 seconds indefinitely.
+         */
+        internal fun shouldResetBackoffAfterSession(
+            connectedAtMs: Long,
+            endedAtMs: Long
+        ): Boolean = connectedAtMs > 0L && (endedAtMs - connectedAtMs) >= STABLE_CONNECTION_MS
+
+        /**
+         * Extra failure-specific cooldown applied on top of exponential backoff for
+         * non-WebSocket / gone endpoints, explicit rate limiting, and repeated DNS failures.
+         */
+        internal fun failureCooldownMs(
+            httpCode: Int?,
+            isDnsFailure: Boolean,
+            consecutiveDnsFailures: Int
+        ): Long = when {
+            httpCode == 200 || httpCode == 404 || httpCode == 410 -> PERMANENT_HTTP_COOLDOWN_MS
+            httpCode == 429 -> RATE_LIMIT_COOLDOWN_MS
+            isDnsFailure && consecutiveDnsFailures >= DNS_FAILURE_THRESHOLD -> DNS_FAILURE_COOLDOWN_MS
+            else -> 0L
+        }
 
         /**
          * Exponential backoff (3s → 60s) with ±15% jitter, floored by any active storm-breaker cooldown.
@@ -189,9 +219,8 @@ class Relay(
                         }
                         Log.d("RLC", "[Relay] ws#$socketId onOpen ${config.url} | isConnected was=$isConnected")
                         isConnected = true
-                        // Successful connection — reset attempt tracking
-                        synchronized(attemptLock) { connectAttempts.clear() }
-                        consecutiveFailures.set(0)
+                        connectedAtMs = System.currentTimeMillis()
+                        consecutiveDnsFailures.set(0)
                         onConnectionStateChanged?.invoke(true)
                         _connectionState.tryEmit(true)
                         drainPendingMessages(webSocket)
@@ -238,6 +267,7 @@ class Relay(
                             }
                             onConnectionStateChanged?.invoke(false)
                             _connectionState.tryEmit(false)
+                            recordDisconnect(httpCode = response?.code, throwable = t)
                             reconnect()
                         }
                     }
@@ -270,7 +300,10 @@ class Relay(
                                         message = if (reason.isNotBlank()) "Code $code: $reason" else "Code $code"
                                     ))
                                 }
+                                recordDisconnect()
                                 reconnect()
+                            } else {
+                                recordDisconnect()
                             }
                         }
                     }
@@ -292,6 +325,7 @@ class Relay(
                     _failures.tryEmit(failure)
                     onFailureEvent?.invoke(failure)
                 }
+                recordDisconnect(throwable = t)
                 reconnect()
             }
         }
@@ -382,14 +416,39 @@ class Relay(
     /** Reset backoff state — call when user explicitly reconnects */
     fun resetBackoff() {
         cooldownUntil = 0L
+        connectedAtMs = 0L
         consecutiveFailures.set(0)
+        consecutiveDnsFailures.set(0)
         synchronized(attemptLock) { connectAttempts.clear() }
     }
 
     @Volatile private var pendingReconnect: ScheduledFuture<*>? = null
     @Volatile private var pendingReconnectJob: Job? = null
+    @Volatile private var connectedAtMs: Long = 0L
 
     private val consecutiveFailures = java.util.concurrent.atomic.AtomicInteger(0)
+    private val consecutiveDnsFailures = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun recordDisconnect(httpCode: Int? = null, throwable: Throwable? = null) {
+        val started = connectedAtMs
+        connectedAtMs = 0L
+        val now = System.currentTimeMillis()
+        if (shouldResetBackoffAfterSession(started, now)) {
+            consecutiveFailures.set(0)
+            synchronized(attemptLock) { connectAttempts.clear() }
+        }
+        val isDns = throwable is java.net.UnknownHostException
+        val dnsCount = if (isDns) {
+            consecutiveDnsFailures.incrementAndGet()
+        } else {
+            consecutiveDnsFailures.set(0)
+            0
+        }
+        val extraCooldown = failureCooldownMs(httpCode, isDns, dnsCount)
+        if (extraCooldown > 0L) {
+            cooldownUntil = maxOf(cooldownUntil, now + extraCooldown)
+        }
+    }
 
     /** Exponential backoff (3s → 60s + ±15% jitter) for all relays to prevent reconnect storms. */
     private fun reconnectDelayMs(): Long {
@@ -401,10 +460,12 @@ class Relay(
     private fun reconnect() {
         if (!autoReconnect || !reconnectEnabled) return
         if (!isNetworkAvailable && !RelayConfig.isLocalRelayUrl(config.url)) return
+        val delayMs = reconnectDelayMs()
+        Log.d("RLC", "[Relay] scheduling reconnect for ${config.url} in ${delayMs}ms (attempt=${consecutiveFailures.get()})")
         if (scope != null) {
             pendingReconnectJob?.cancel()
             pendingReconnectJob = scope.launch {
-                delay(reconnectDelayMs())
+                delay(delayMs)
                 if (!isConnected) connect()
             }
         } else {
@@ -412,7 +473,7 @@ class Relay(
             // blocking a thread from the shared OkHttp dispatcher pool
             pendingReconnect = reconnectScheduler.schedule({
                 if (!isConnected) connect()
-            }, reconnectDelayMs(), TimeUnit.MILLISECONDS)
+            }, delayMs, TimeUnit.MILLISECONDS)
         }
     }
 

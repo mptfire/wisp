@@ -17,7 +17,8 @@ import com.wisp.app.repo.BoundedExpiryCache
  */
 class RelayHealthTracker(
     private val context: Context,
-    pubkeyHex: String?
+    pubkeyHex: String?,
+    eagerLoad: Boolean = true
 ) {
     companion object {
         private const val TAG = "RelayHealthTracker"
@@ -69,9 +70,20 @@ class RelayHealthTracker(
     private val badRelays = BoundedExpiryCache<String, String>(capacity = 128, ttlMillis = BAD_RELAY_EXPIRY_MS)
 
     var onBadRelaysChanged: (() -> Unit)? = null
+    @Volatile private var loaded = false
 
     init {
-        loadFromPrefs()
+        if (eagerLoad) ensureLoaded()
+    }
+
+    /** Idempotent cache load — safe to invoke from Dispatchers.IO during startup preload. */
+    fun ensureLoaded() {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            loadFromPrefs()
+            loaded = true
+        }
     }
 
     // -- Session lifecycle --
@@ -182,6 +194,7 @@ class RelayHealthTracker(
 
     // -- Query --
 
+    @Synchronized
     fun isBad(url: String): Boolean {
         val markedAt = badRelays.markedAt(url) ?: return false
         if (System.currentTimeMillis() - markedAt > BAD_RELAY_EXPIRY_MS) {
@@ -193,6 +206,7 @@ class RelayHealthTracker(
         return true
     }
 
+    @Synchronized
     fun getBadRelays(): Set<String> {
         val now = System.currentTimeMillis()
         for (url in badRelays.expiredKeys(now)) {
@@ -204,29 +218,42 @@ class RelayHealthTracker(
     }
 
     fun clearBadRelay(url: String) {
-        if (badRelays.remove(url)) {
-            sessionHistory.remove(url)
-            saveToPrefs()
+        val removed = synchronized(this) {
+            if (badRelays.remove(url)) {
+                sessionHistory.remove(url)
+                saveToPrefs()
+                true
+            } else false
+        }
+        if (removed) {
             onBadRelaysChanged?.invoke()
             Log.d(TAG, "Cleared bad relay: $url")
         }
     }
 
     fun clearAllBadRelays() {
-        if (badRelays.size() > 0) {
-            val count = badRelays.size()
-            badRelays.clear()
-            sessionHistory.clear()
-            saveToPrefs()
+        val count = synchronized(this) {
+            val c = badRelays.size()
+            if (c > 0) {
+                badRelays.clear()
+                sessionHistory.clear()
+                saveToPrefs()
+            }
+            c
+        }
+        if (count > 0) {
             onBadRelaysChanged?.invoke()
             Log.d(TAG, "Cleared all $count bad relays")
         }
     }
 
+    @Synchronized
     fun getStats(url: String): RelayStats? = lifetimeStats[url]
 
+    @Synchronized
     fun getAllStats(): Map<String, RelayStats> = lifetimeStats.toMap()
 
+    @Synchronized
     fun getBadRelayReason(url: String): String? = badRelays.get(url, System.currentTimeMillis())
 
     // -- Session history exposure --
@@ -258,22 +285,28 @@ class RelayHealthTracker(
         )
     }
 
+    @Synchronized
     fun getAllTrackedUrls(): Set<String> = lifetimeStats.keys.toSet()
 
     // -- Account management --
 
+    @Synchronized
     fun clear(clearPersisted: Boolean = true) {
         activeSessions.clear()
         sessionHistory.clear()
         lifetimeStats.clear()
         badRelays.clear()
+        loaded = true
         if (clearPersisted) prefs.edit().clear().apply()
     }
 
+    @Synchronized
     fun reload(pubkeyHex: String?) {
         clear(clearPersisted = false)
         prefs = context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
+        loaded = false
         loadFromPrefs()
+        loaded = true
     }
 
     // -- Internal --

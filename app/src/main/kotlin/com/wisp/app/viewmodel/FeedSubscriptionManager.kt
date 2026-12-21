@@ -1334,17 +1334,14 @@ class FeedSubscriptionManager(
         }
         outboxRouter.subscribeToUserInboxStrict("engage-notif", myPubkey, engagementFilters)
 
-        val zapSubId = "engage-notif-zap"
-        activeEngagementSubIds.add(zapSubId)
-        val zapFilters = eventIds.chunked(OutboxRouter.MAX_ETAGS_PER_FILTER).map { chunk ->
-            Filter(kinds = listOf(9735), eTags = chunk, since = since)
-        }
-        outboxRouter.subscribeToUserInboxStrict(zapSubId, myPubkey, zapFilters)
-
-        // Also fetch private zap receipts from DM relays
+        // Also fetch private zap receipts from DM relays (public kind-9735 zaps are
+        // already covered by "engage-notif" above, avoiding a duplicate inbox sub).
         if (relayPool.hasDmRelays()) {
             val dmZapSubId = "engage-notif-zap-dm"
             activeEngagementSubIds.add(dmZapSubId)
+            val zapFilters = eventIds.distinct().chunked(OutboxRouter.MAX_ETAGS_PER_FILTER).map { chunk ->
+                Filter(kinds = listOf(9735), eTags = chunk, since = since)
+            }
             val dmZapMsg = if (zapFilters.size == 1) ClientMessage.req(dmZapSubId, zapFilters[0])
             else ClientMessage.req(dmZapSubId, zapFilters)
             relayPool.sendToDmRelays(dmZapMsg)

@@ -80,6 +80,28 @@ data class NotificationChartPoint(
     val value: Long
 )
 
+sealed interface NotificationDisplayRow {
+    val key: String
+    val latestTimestamp: Long
+
+    data class Single(val item: FlatNotificationItem) : NotificationDisplayRow {
+        override val key: String get() = item.id
+        override val latestTimestamp: Long get() = item.timestamp
+    }
+
+    data class GroupedNoteActivity(
+        val referencedEventId: String,
+        val zaps: List<FlatNotificationItem>,
+        val reposts: List<FlatNotificationItem>,
+        val reactions: List<FlatNotificationItem>,
+        override val latestTimestamp: Long
+    ) : NotificationDisplayRow {
+        override val key: String get() = "group:$referencedEventId"
+        val totalZapSats: Long get() = zaps.sumOf { it.totalZapSats }
+        val totalInteractions: Int get() = zaps.size + reposts.size + reactions.size
+    }
+}
+
 class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settingsPrefs = app.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
@@ -88,7 +110,81 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         private const val PREF_NOTIFICATION_FILTER = "notification_filter"
         private const val PREF_ENABLED_NOTIF_TYPES = "enabled_notif_types"
         private const val PREF_CHAT_ROOMS_NOTIF_ENABLED = "chat_rooms_notif_enabled"
-        private val ALL_TYPES = NotificationFilter.entries.toSet()
+
+        /**
+         * Remove legacy per-type notification filter keys written by older builds so
+         * stale filter selections can never silently hide notifications, while leaving
+         * the active `notif_sound_enabled` preference untouched.
+         */
+        internal fun clearLegacyNotificationFilterPrefs(prefs: SharedPreferences) {
+            if (prefs.contains(PREF_ENABLED_NOTIF_TYPES) || prefs.contains(PREF_NOTIFICATION_FILTER)) {
+                prefs.edit()
+                    .remove(PREF_ENABLED_NOTIF_TYPES)
+                    .remove(PREF_NOTIFICATION_FILTER)
+                    .apply()
+            }
+        }
+
+        internal fun filterFlatNotifications(
+            scoped: List<FlatNotificationItem>,
+            chatEnabled: Boolean,
+            summarySelected: Set<NotificationFilter>
+        ): List<FlatNotificationItem> = scoped
+            .filter { item ->
+                if (item.groupChatId != null && !chatEnabled) return@filter false
+                if (summarySelected.isEmpty()) true
+                else filterForType(item.type) in summarySelected
+            }
+            .sortedByDescending { it.timestamp }
+
+        fun groupNotificationsByNote(items: List<FlatNotificationItem>): List<NotificationDisplayRow> {
+            val groupedBuckets = LinkedHashMap<String, MutableList<FlatNotificationItem>>()
+            val singles = mutableListOf<NotificationDisplayRow.Single>()
+
+            for (item in items) {
+                val canGroup = (item.type == NotificationType.ZAP ||
+                    item.type == NotificationType.REPOST ||
+                    item.type == NotificationType.REACTION) &&
+                    item.referencedEventId.isNotBlank() &&
+                    item.groupChatId == null &&
+                    item.zapPollOptionIndex == null
+                if (canGroup) {
+                    groupedBuckets.getOrPut(item.referencedEventId) { mutableListOf() }.add(item)
+                } else {
+                    singles.add(NotificationDisplayRow.Single(item))
+                }
+            }
+
+            val rows = ArrayList<NotificationDisplayRow>(singles.size + groupedBuckets.size)
+            rows.addAll(singles)
+            for ((eventId, bucket) in groupedBuckets) {
+                if (bucket.size == 1) {
+                    rows.add(NotificationDisplayRow.Single(bucket[0]))
+                } else {
+                    val zaps = bucket
+                        .filter { it.type == NotificationType.ZAP }
+                        .sortedWith(compareByDescending<FlatNotificationItem> { it.totalZapSats }.thenByDescending { it.timestamp })
+                    val reposts = bucket
+                        .filter { it.type == NotificationType.REPOST }
+                        .sortedByDescending { it.timestamp }
+                    val reactions = bucket
+                        .filter { it.type == NotificationType.REACTION }
+                        .sortedByDescending { it.timestamp }
+                    val latestTs = bucket.maxOf { it.timestamp }
+                    rows.add(
+                        NotificationDisplayRow.GroupedNoteActivity(
+                            referencedEventId = eventId,
+                            zaps = zaps,
+                            reposts = reposts,
+                            reactions = reactions,
+                            latestTimestamp = latestTs
+                        )
+                    )
+                }
+            }
+            rows.sortByDescending { it.latestTimestamp }
+            return rows
+        }
 
         fun filterForType(type: NotificationType): NotificationFilter = when (type) {
             NotificationType.REPLY -> NotificationFilter.REPLIES
@@ -269,9 +365,6 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing
 
-    private val _enabledTypes = MutableStateFlow(loadEnabledTypes())
-    val enabledTypes: StateFlow<Set<NotificationFilter>> = _enabledTypes
-
     /** In-memory summary-bar toggle selection (never mutates persisted Settings prefs). */
     private val _selectedSummaryFilters = MutableStateFlow<Set<NotificationFilter>>(emptySet())
     val selectedSummaryFilters: StateFlow<Set<NotificationFilter>> = _selectedSummaryFilters
@@ -279,11 +372,11 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     private val _chatRoomsEnabled = MutableStateFlow(settingsPrefs.getBoolean(PREF_CHAT_ROOMS_NOTIF_ENABLED, true))
     val chatRoomsEnabled: StateFlow<Boolean> = _chatRoomsEnabled
 
-    private val _filteredNotifications = MutableStateFlow<List<NotificationGroup>>(emptyList())
-    val filteredNotifications: StateFlow<List<NotificationGroup>> = _filteredNotifications
-
     private val _filteredFlatNotifications = MutableStateFlow<List<FlatNotificationItem>>(emptyList())
     val filteredFlatNotifications: StateFlow<List<FlatNotificationItem>> = _filteredFlatNotifications
+
+    private val _displayRows = MutableStateFlow<List<NotificationDisplayRow>>(emptyList())
+    val displayRows: StateFlow<List<NotificationDisplayRow>> = _displayRows
 
     private var notifRepo: NotificationRepository? = null
     private var eventRepo: EventRepository? = null
@@ -313,6 +406,9 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     private val _feedStyle = MutableStateFlow(interfacePrefs.getNotificationFeedStyle())
     val feedStyle: StateFlow<InterfacePreferences.NotificationFeedStyle> = _feedStyle
 
+    private val _groupedByNote = MutableStateFlow(interfacePrefs.isNotificationsGrouped())
+    val groupedByNote: StateFlow<Boolean> = _groupedByNote
+
     /**
      * Rows the user manually folded shut while the feed is
      * [InterfacePreferences.NotificationFeedStyle.EXPANDED] — the inverse of
@@ -338,19 +434,53 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
      * notifications screen — holding the value from when it was created.
      */
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == InterfacePreferences.KEY_NOTIFICATION_FEED_STYLE) {
-            val style = interfacePrefs.getNotificationFeedStyle()
-            if (style != _feedStyle.value) applyFeedStyle(style)
+        when (key) {
+            InterfacePreferences.KEY_NOTIFICATION_FEED_STYLE -> {
+                val style = interfacePrefs.getNotificationFeedStyle()
+                if (style != _feedStyle.value) applyFeedStyle(style)
+            }
+            InterfacePreferences.KEY_NOTIFICATIONS_GROUPED -> {
+                val grouped = interfacePrefs.isNotificationsGrouped()
+                if (grouped != _groupedByNote.value) {
+                    _groupedByNote.value = grouped
+                    _collapsedItemIds.value = emptySet()
+                    _expandedItemId.value = null
+                }
+            }
         }
     }
 
     init {
+        clearLegacyNotificationFilterPrefs(settingsPrefs)
         settingsPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
     }
 
     override fun onCleared() {
         settingsPrefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onCleared()
+    }
+
+    fun isRowKeyExpanded(
+        rowKey: String,
+        autoExpand: Boolean,
+        style: InterfacePreferences.NotificationFeedStyle,
+        collapsedIds: Set<String>,
+        expandedId: String?
+    ): Boolean =
+        if (style == InterfacePreferences.NotificationFeedStyle.EXPANDED && autoExpand) {
+            rowKey !in collapsedIds
+        } else {
+            expandedId == rowKey
+        }
+
+    fun toggleRowKeyExpansion(rowKey: String, autoExpand: Boolean) {
+        if (_feedStyle.value == InterfacePreferences.NotificationFeedStyle.EXPANDED && autoExpand) {
+            val collapsed = _collapsedItemIds.value
+            _collapsedItemIds.value =
+                if (rowKey in collapsed) collapsed - rowKey else collapsed + rowKey
+        } else {
+            _expandedItemId.value = if (_expandedItemId.value == rowKey) null else rowKey
+        }
     }
 
     /**
@@ -366,22 +496,20 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         style: InterfacePreferences.NotificationFeedStyle,
         collapsedIds: Set<String>,
         expandedId: String?
-    ): Boolean =
-        if (style == InterfacePreferences.NotificationFeedStyle.EXPANDED && autoExpands(item)) {
-            item.id !in collapsedIds
-        } else {
-            expandedId == item.id
-        }
+    ): Boolean = isRowKeyExpanded(item.id, autoExpands(item), style, collapsedIds, expandedId)
 
     /** Flip [item]'s open/closed state within the current style. */
-    fun toggleRowExpansion(item: FlatNotificationItem) {
-        if (_feedStyle.value == InterfacePreferences.NotificationFeedStyle.EXPANDED && autoExpands(item)) {
-            val collapsed = _collapsedItemIds.value
-            _collapsedItemIds.value =
-                if (item.id in collapsed) collapsed - item.id else collapsed + item.id
-        } else {
-            _expandedItemId.value = if (_expandedItemId.value == item.id) null else item.id
-        }
+    fun toggleRowExpansion(item: FlatNotificationItem) =
+        toggleRowKeyExpansion(item.id, autoExpands(item))
+
+    fun toggleGroupedByNote() = setGroupedByNote(!_groupedByNote.value)
+
+    fun setGroupedByNote(grouped: Boolean) {
+        if (grouped == _groupedByNote.value) return
+        _groupedByNote.value = grouped
+        _collapsedItemIds.value = emptySet()
+        _expandedItemId.value = null
+        interfacePrefs.setNotificationsGrouped(grouped)
     }
 
     /**
@@ -475,23 +603,6 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     private val dmNotifications: StateFlow<List<FlatNotificationItem>>
         get() = dmRepo?.dmNotifications ?: emptyFlatFlow
 
-    private fun notifTypeToFilter(type: NotificationType): NotificationFilter? = when (type) {
-        NotificationType.REPLY -> NotificationFilter.REPLIES
-        NotificationType.REACTION, NotificationType.DM_REACTION -> NotificationFilter.REACTIONS
-        NotificationType.ZAP, NotificationType.DM_ZAP, NotificationType.PROFILE_ZAP -> NotificationFilter.ZAPS
-        NotificationType.REPOST -> NotificationFilter.REPOSTS
-        NotificationType.MENTION, NotificationType.QUOTE -> NotificationFilter.MENTIONS
-        NotificationType.VOTE -> NotificationFilter.VOTES
-        NotificationType.DM -> NotificationFilter.DMS
-    }
-
-    private fun isItemEnabled(item: FlatNotificationItem, enabled: Set<NotificationFilter>, chatEnabled: Boolean): Boolean {
-        val filter = notifTypeToFilter(item.type) ?: return true
-        if (filter !in enabled) return false
-        if (item.groupChatId != null && !chatEnabled) return false
-        return true
-    }
-
     private data class AudienceCriteria(
         val audience: NotificationAudienceFilter,
         val selectedList: FollowSet?,
@@ -537,45 +648,23 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             combine(
-                notifications,
-                _enabledTypes
-            ) { notifs: List<NotificationGroup>, enabled: Set<NotificationFilter> ->
-                notifs.filter { group ->
-                    when (group) {
-                        is NotificationGroup.ReplyNotification -> NotificationFilter.REPLIES in enabled
-                        is NotificationGroup.ReactionGroup -> {
-                            val hasZap = NotificationGroup.ZAP_EMOJI in group.reactions
-                            val hasRepost = NotificationGroup.REPOST_EMOJI in group.reactions
-                            when {
-                                hasZap -> NotificationFilter.ZAPS in enabled
-                                hasRepost -> NotificationFilter.REPOSTS in enabled
-                                else -> NotificationFilter.REACTIONS in enabled
-                            }
-                        }
-                        is NotificationGroup.MentionNotification -> NotificationFilter.MENTIONS in enabled
-                        is NotificationGroup.QuoteNotification -> NotificationFilter.MENTIONS in enabled
-                    }
-                }
-            }.collect { filtered -> _filteredNotifications.value = filtered }
+                _scopedFlatNotifications,
+                _chatRoomsEnabled,
+                _selectedSummaryFilters
+            ) { scoped, chatEnabled, summarySelected ->
+                collapseSameActorZapSpam(
+                    filterFlatNotifications(scoped, chatEnabled, summarySelected)
+                )
+            }.collect { filtered -> _filteredFlatNotifications.value = filtered }
         }
         viewModelScope.launch {
             combine(
-                _scopedFlatNotifications,
-                _enabledTypes,
-                _chatRoomsEnabled,
-                _selectedSummaryFilters
-            ) { scoped, enabled, chatEnabled, summarySelected ->
-                collapseSameActorZapSpam(
-                    scoped
-                        .filter { item ->
-                            val passesSettings = isItemEnabled(item, enabled, chatEnabled)
-                            if (!passesSettings) return@filter false
-                            if (summarySelected.isEmpty()) true
-                            else isItemEnabled(item, summarySelected, false)
-                        }
-                        .sortedByDescending { it.timestamp }
-                )
-            }.collect { filtered -> _filteredFlatNotifications.value = filtered }
+                _filteredFlatNotifications,
+                _groupedByNote
+            ) { flat, grouped ->
+                if (grouped) groupNotificationsByNote(flat)
+                else flat.map { NotificationDisplayRow.Single(it) }
+            }.collect { rows -> _displayRows.value = rows }
         }
     }
 
@@ -642,14 +731,7 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     ): List<NotificationChartPoint> =
         computeChartBuckets(_scopedFlatNotifications.value, filter, tf)
 
-    fun toggleType(type: NotificationFilter) {
-        val current = _enabledTypes.value.toMutableSet()
-        if (type in current) current.remove(type) else current.add(type)
-        _enabledTypes.value = current
-        saveEnabledTypes(current)
-    }
-
-    /** Independent 1-tap toggle for the 6 Notifications summary icons (in-memory only; never clobbers Settings). */
+    /** Independent 1-tap toggle for the 6 Notifications summary icons (in-memory only; never mutates Settings). */
     fun toggleSummaryFilter(filter: NotificationFilter) {
         val current = _selectedSummaryFilters.value
         _selectedSummaryFilters.value = if (filter in current) current - filter else current + filter
@@ -659,47 +741,6 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         val newValue = !_chatRoomsEnabled.value
         _chatRoomsEnabled.value = newValue
         settingsPrefs.edit().putBoolean(PREF_CHAT_ROOMS_NOTIF_ENABLED, newValue).apply()
-    }
-
-    fun enableAll() {
-        _enabledTypes.value = ALL_TYPES
-        _chatRoomsEnabled.value = true
-        saveEnabledTypes(ALL_TYPES)
-        settingsPrefs.edit().putBoolean(PREF_CHAT_ROOMS_NOTIF_ENABLED, true).apply()
-    }
-
-    fun disableAll() {
-        _enabledTypes.value = emptySet()
-        _chatRoomsEnabled.value = false
-        saveEnabledTypes(emptySet())
-        settingsPrefs.edit().putBoolean(PREF_CHAT_ROOMS_NOTIF_ENABLED, false).apply()
-    }
-
-    private fun saveEnabledTypes(types: Set<NotificationFilter>) {
-        settingsPrefs.edit().putStringSet(PREF_ENABLED_NOTIF_TYPES, types.map { it.name }.toSet()).apply()
-    }
-
-    private fun loadEnabledTypes(): Set<NotificationFilter> {
-        val saved = settingsPrefs.getStringSet(PREF_ENABLED_NOTIF_TYPES, null)
-        if (saved != null) {
-            return saved.mapNotNull { name ->
-                try { NotificationFilter.valueOf(name) } catch (_: IllegalArgumentException) { null }
-            }.toSet()
-        }
-        // Migrate from old single-filter pref
-        val oldFilter = settingsPrefs.getString(PREF_NOTIFICATION_FILTER, null)
-        if (oldFilter != null) {
-            settingsPrefs.edit().remove(PREF_NOTIFICATION_FILTER).apply()
-        }
-        // Migrate from old global sound toggle
-        val soundEnabled = settingsPrefs.getBoolean("notif_sound_enabled", true)
-        if (!soundEnabled) {
-            settingsPrefs.edit().remove("notif_sound_enabled").apply()
-            val empty = emptySet<NotificationFilter>()
-            saveEnabledTypes(empty)
-            return empty
-        }
-        return ALL_TYPES
     }
 
     fun isFollowing(pubkey: String): Boolean {

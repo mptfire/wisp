@@ -12,7 +12,8 @@ class RelayScoreBoard(
     private val context: Context,
     private val relayListRepo: RelayListRepository,
     private val contactRepo: ContactRepository,
-    pubkeyHex: String? = null
+    pubkeyHex: String? = null,
+    eagerLoad: Boolean = true
 ) {
     private var prefs: SharedPreferences =
         context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
@@ -37,8 +38,20 @@ class RelayScoreBoard(
             if (pubkeyHex != null) "wisp_relay_scores_$pubkeyHex" else "wisp_relay_scores"
     }
 
+    @Volatile private var loaded = false
+
     init {
-        loadFromPrefs()
+        if (eagerLoad) ensureLoaded()
+    }
+
+    /** Idempotent cache load — safe to run on Dispatchers.IO during startup preload. */
+    fun ensureLoaded() {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            loadFromPrefs()
+            loaded = true
+        }
     }
 
     /**
@@ -256,13 +269,16 @@ class RelayScoreBoard(
         authorToRelays = mutableMapOf()
         hintAuthorRelays = mutableMapOf()
         cachedFollowSet = emptySet()
+        loaded = true
         if (clearPersisted) prefs.edit().clear().apply()
     }
 
     @Synchronized fun reload(pubkeyHex: String?) {
         clear(clearPersisted = false)
         prefs = context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
+        loaded = false
         loadFromPrefs()
+        loaded = true
     }
 
     private fun saveToPrefs() {

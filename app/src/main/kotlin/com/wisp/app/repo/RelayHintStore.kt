@@ -13,7 +13,10 @@ import com.wisp.app.relay.RelayConfig
  * delivered an event). Used as a fallback tier when no kind 10002 relay list
  * is available for a given pubkey.
  */
-class RelayHintStore(context: Context) {
+class RelayHintStore(
+    context: Context,
+    eagerLoad: Boolean = true
+) {
     companion object {
         private const val TAG = "RelayHintStore"
         private const val PREFS_NAME = "wisp_relay_hints"
@@ -26,9 +29,21 @@ class RelayHintStore(context: Context) {
     private val cache = LruCache<String, MutableSet<String>>(5000)
     @Volatile
     private var dirty = false
+    @Volatile
+    private var loaded = false
 
     init {
-        loadFromPrefs()
+        if (eagerLoad) ensureLoaded()
+    }
+
+    /** Idempotent cache load — safe to run on Dispatchers.IO during startup preload. */
+    fun ensureLoaded() {
+        if (loaded) return
+        synchronized(cache) {
+            if (loaded) return
+            loadFromPrefs()
+            loaded = true
+        }
     }
 
     /** Add a single relay hint for a pubkey. */
@@ -36,10 +51,12 @@ class RelayHintStore(context: Context) {
         if (relayUrl.isBlank() || !RelayConfig.isValidUrl(relayUrl)) return
         @Suppress("NAME_SHADOWING")
         val relayUrl = relayUrl.trimEnd('/')
-        val hints = cache.get(pubkey)
-            ?: mutableSetOf<String>().also { cache.put(pubkey, it) }
-        if (hints.size >= MAX_HINTS_PER_PUBKEY && relayUrl !in hints) return
-        if (hints.add(relayUrl)) dirty = true
+        synchronized(cache) {
+            val hints = cache.get(pubkey)
+                ?: mutableSetOf<String>().also { cache.put(pubkey, it) }
+            if (hints.size >= MAX_HINTS_PER_PUBKEY && relayUrl !in hints) return
+            if (hints.add(relayUrl)) dirty = true
+        }
     }
 
     /** Record that an author publishes on this relay (event was delivered from it). */
@@ -58,19 +75,22 @@ class RelayHintStore(context: Context) {
     }
 
     /** Return accumulated hints for a pubkey. */
-    fun getHints(pubkey: String): Set<String> =
+    fun getHints(pubkey: String): Set<String> = synchronized(cache) {
         cache.get(pubkey)?.toSet() ?: emptySet()
+    }
 
     /** Batch-persist dirty hints to SharedPreferences. Call from periodic cleanup loop. */
     fun flush() {
-        if (!dirty) return
-        dirty = false
-        val snapshot = cache.snapshot()
-        // Cap persisted entries to avoid unbounded growth
-        val entries = if (snapshot.size > MAX_PERSISTED) {
-            snapshot.entries.take(MAX_PERSISTED)
-        } else {
-            snapshot.entries
+        val entries: List<Pair<String, List<String>>> = synchronized(cache) {
+            if (!dirty) return
+            dirty = false
+            val snapshot = cache.snapshot()
+            val list = if (snapshot.size > MAX_PERSISTED) {
+                snapshot.entries.take(MAX_PERSISTED)
+            } else {
+                snapshot.entries.toList()
+            }
+            list.map { (pubkey, urls) -> pubkey to urls.toList() }
         }
         val serialized = entries.joinToString("\n") { (pubkey, urls) ->
             "$pubkey\t${urls.joinToString(",")}"
@@ -81,8 +101,11 @@ class RelayHintStore(context: Context) {
 
     /** Clear all hints (e.g. on logout). */
     fun clear() {
-        cache.evictAll()
-        dirty = false
+        synchronized(cache) {
+            cache.evictAll()
+            dirty = false
+            loaded = true
+        }
         prefs.edit().clear().apply()
     }
 
@@ -94,9 +117,17 @@ class RelayHintStore(context: Context) {
             val parts = line.split("\t", limit = 2)
             if (parts.size != 2) continue
             val pubkey = parts[0]
-            val urls = parts[1].split(",").filter { it.isNotBlank() }.toMutableSet()
+            val urls = parts[1].split(",").filter { it.isNotBlank() }
             if (urls.isEmpty()) continue
-            cache.put(pubkey, urls)
+            val existing = cache.get(pubkey)
+            if (existing != null) {
+                for (url in urls) {
+                    if (existing.size >= MAX_HINTS_PER_PUBKEY) break
+                    existing.add(url)
+                }
+            } else {
+                cache.put(pubkey, urls.take(MAX_HINTS_PER_PUBKEY).toMutableSet())
+            }
             count++
         }
         if (count > 0) Log.d(TAG, "Loaded $count hint entries from cache")

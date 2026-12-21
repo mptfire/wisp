@@ -653,11 +653,9 @@ fun WispNavHost(
     var isReplyAnimating by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         notificationsViewModel.replyReceived.collect {
-            if (NotificationFilter.REPLIES in notificationsViewModel.enabledTypes.value) {
-                isReplyAnimating = true
-                kotlinx.coroutines.delay(1000)
-                isReplyAnimating = false
-            }
+            isReplyAnimating = true
+            kotlinx.coroutines.delay(1000)
+            isReplyAnimating = false
         }
     }
 
@@ -670,44 +668,32 @@ fun WispNavHost(
     LaunchedEffect(Unit) { HapticHelper.init(context) }
     val currentNotifSoundEnabled by rememberUpdatedState(notifSoundEnabled)
     LaunchedEffect(Unit) {
-        notificationsViewModel.notifReceived.collect { kind ->
+        notificationsViewModel.notifReceived.collect {
             if (!currentNotifSoundEnabled) return@collect
-            val enabled = notificationsViewModel.enabledTypes.value
-            val filter = when (kind) {
-                7 -> NotificationFilter.REACTIONS
-                6, 16 -> NotificationFilter.REPOSTS
-                1 -> NotificationFilter.MENTIONS
-                Nip88.KIND_POLL_RESPONSE -> NotificationFilter.VOTES
-                else -> null
-            }
-            if (filter == null || filter in enabled) {
-                notifBlipSound.play()
-                HapticHelper.blip()
-            }
+            notifBlipSound.play()
+            HapticHelper.blip()
         }
     }
     LaunchedEffect(Unit) {
         notificationsViewModel.zapReceived.collect {
-            if (currentNotifSoundEnabled && NotificationFilter.ZAPS in notificationsViewModel.enabledTypes.value) {
+            if (currentNotifSoundEnabled) {
                 HapticHelper.zapBuzz()
             }
         }
     }
     LaunchedEffect(Unit) {
         notificationsViewModel.replyReceived.collect {
-            if (currentNotifSoundEnabled && NotificationFilter.REPLIES in notificationsViewModel.enabledTypes.value) {
+            if (currentNotifSoundEnabled) {
                 HapticHelper.pulse()
             }
         }
     }
     LaunchedEffect(Unit) {
         notificationsViewModel.dmReceived.collect {
-            if (NotificationFilter.DMS in notificationsViewModel.enabledTypes.value) {
-                isReplyAnimating = true
-                kotlinx.coroutines.delay(1000)
-                isReplyAnimating = false
-            }
-            if (currentNotifSoundEnabled && NotificationFilter.DMS in notificationsViewModel.enabledTypes.value) {
+            isReplyAnimating = true
+            kotlinx.coroutines.delay(1000)
+            isReplyAnimating = false
+            if (currentNotifSoundEnabled) {
                 HapticHelper.pulse()
             }
         }
