@@ -5,9 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
@@ -17,10 +20,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.wisp.app.relay.HttpClientFactory
 
 /**
  * Inline carousel for posts containing two or more media items. Mirrors the
@@ -101,6 +114,17 @@ private fun CarouselTile(
     onTap: () -> Unit
 ) {
     val meta = item.meta
+    val clientGen by HttpClientFactory.clientGeneration.collectAsState()
+    var retryKey by remember(meta.url) { mutableIntStateOf(0) }
+    var hasError by remember(meta.url, retryKey) { mutableStateOf(false) }
+
+    LaunchedEffect(clientGen) {
+        if (hasError) {
+            hasError = false
+            retryKey++
+        }
+    }
+
     val placeholder = rememberMediaPlaceholderPainter(meta.thumbhash, meta.blurhash, meta.dimension)
     val tileShape = RoundedCornerShape(12.dp)
 
@@ -110,19 +134,47 @@ private fun CarouselTile(
             .aspectRatio(4f / 5f)
             .clip(tileShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable { onTap() },
+            .clickable {
+                if (hasError && item !is CarouselItem.Video) {
+                    hasError = false
+                    retryKey++
+                } else {
+                    onTap()
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         when (item) {
             is CarouselItem.Image, is CarouselItem.Unknown -> {
-                AsyncImage(
-                    model = meta.url,
-                    contentDescription = meta.alt,
-                    contentScale = ContentScale.Crop,
-                    placeholder = placeholder,
-                    error = placeholder,
-                    modifier = Modifier.fillMaxSize()
-                )
+                key(retryKey) {
+                    AsyncImage(
+                        model = meta.url,
+                        contentDescription = meta.alt,
+                        contentScale = ContentScale.Crop,
+                        placeholder = placeholder,
+                        error = placeholder,
+                        onLoading = { hasError = false },
+                        onSuccess = { hasError = false },
+                        onError = { hasError = true },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (hasError) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Retry loading image",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Tap to retry",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
             is CarouselItem.Video -> {
                 if (meta.image != null) {

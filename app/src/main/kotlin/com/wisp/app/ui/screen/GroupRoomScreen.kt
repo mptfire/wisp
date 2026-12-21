@@ -76,6 +76,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -149,6 +150,7 @@ import com.wisp.app.ui.component.insertEmojiShortcode
 import com.wisp.app.ui.component.NoteActions
 import com.wisp.app.ui.component.ProfilePicture
 import com.wisp.app.ui.component.RichContent
+import com.wisp.app.ui.component.StandardLiveChatEmotePopup
 import com.wisp.app.ui.theme.WispThemeColors
 import com.wisp.app.viewmodel.GroupRoomViewModel
 import java.text.SimpleDateFormat
@@ -833,6 +835,54 @@ fun GroupRoomScreen(
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                 }
+                                            }
+                                        }
+                                        var showGroupEmotePicker by remember { mutableStateOf(false) }
+                                        Box {
+                                            Surface(
+                                                onClick = { showGroupEmotePicker = true },
+                                                enabled = uploadProgress == null && !sending,
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.SentimentSatisfied,
+                                                        contentDescription = "Insert emote",
+                                                        tint = if (uploadProgress == null && !sending) {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                                        },
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (showGroupEmotePicker) {
+                                                StandardLiveChatEmotePopup(
+                                                    resolvedEmojis = resolvedEmojis,
+                                                    onSelect = { emoji ->
+                                                        val text = textFieldState.text.toString()
+                                                        val start = textFieldState.selection.start.coerceIn(0, text.length)
+                                                        val end = textFieldState.selection.end.coerceIn(start, text.length)
+                                                        val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
+                                                        val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
+                                                        val updated = text.substring(0, start) + insert + text.substring(end)
+                                                        val nextCursor = start + insert.length
+                                                        textFieldState.edit {
+                                                            replace(0, length, updated)
+                                                            selection = TextRange(nextCursor)
+                                                        }
+                                                        tfv = TextFieldValue(updated, TextRange(nextCursor))
+                                                        viewModel.updateText(updated)
+                                                        showGroupEmotePicker = false
+                                                    },
+                                                    onDismiss = { showGroupEmotePicker = false }
+                                                )
                                             }
                                         }
                                         MessageComposerField(

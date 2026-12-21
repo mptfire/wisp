@@ -63,7 +63,7 @@ object FireWispNappletCatalog {
             title = "Proof of Puzzle",
             description = "Rotate circuit tiles to connect the Firewisp source to every relay target on a daily seeded board.",
             iconUrl = "https://napplets.firewisp.de/media/proof-of-puzzle.png",
-            naddr = "naddr1qvzqqqyf8ypzp3yjmr32ulvlulrhw20dv2hhur79mh36ap7w3fx9c2g3ltzlzm39qythwumn8ghj7un9d3shjtnxd9ex2amfwdczuer9qqxv6tjv4mkjums94c8ymm0vckk7e3dwp6h57nvv5t3asy4"
+            naddr = "naddr1qvzqqqyf8ypzp3yjmr32ulvlulrhw20dv2hhur79mh36ap7w3fx9c2g3ltzlzm39qythwumn8ghj7un9d3shjtnxd9ex2amfwdczuer9qqvxv6tjv4mkjums94c8ymm0vckk7e3dwp6h57nvv5t3asy4"
         ),
         NappletGame(
             id = "relay-architect",

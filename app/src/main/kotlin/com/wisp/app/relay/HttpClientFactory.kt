@@ -18,6 +18,9 @@ import okhttp3.ConnectionSpec
 import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -43,6 +46,13 @@ object HttpClientFactory {
     }
 
     @Volatile private var torSocks: TorSocks = TorSocks.Off
+
+    /**
+     * Increments whenever HTTP clients rotate into a usable state (Tor Ready or Tor Off)
+     * so UI image loaders that failed while Tor was Pending/switching can auto-retry.
+     */
+    private val _clientGeneration = MutableStateFlow(0)
+    val clientGeneration: StateFlow<Int> = _clientGeneration.asStateFlow()
 
     fun isTorActive(): Boolean = torSocks != TorSocks.Off
 
@@ -130,6 +140,9 @@ object HttpClientFactory {
         }
         thread(name = "tor-client-shutdown") {
             old.forEach { runCatching { safeShutdownClient(it) } }
+        }
+        if (mode is TorSocks.Ready || mode == TorSocks.Off) {
+            _clientGeneration.value = _clientGeneration.value + 1
         }
     }
 

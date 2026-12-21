@@ -110,7 +110,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import coil3.compose.AsyncImage
-import coil3.compose.AsyncImagePainter
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.runtime.key
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -3636,8 +3637,21 @@ private fun LoadingAsyncImage(
     onLongClick: (() -> Unit)? = null,
     onLoaded: ((width: Int, height: Int) -> Unit)? = null,
 ) {
-    var isLoading by remember(model) { mutableStateOf(true) }
-    var showSpinner by remember(model) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val clientGen by HttpClientFactory.clientGeneration.collectAsState()
+    var retryKey by remember(model) { mutableIntStateOf(0) }
+    var isLoading by remember(model, retryKey) { mutableStateOf(true) }
+    var hasError by remember(model, retryKey) { mutableStateOf(false) }
+    var showSpinner by remember(model, retryKey) { mutableStateOf(false) }
+
+    // Auto-retry images that failed while Tor was bootstrapping/toggling once the live client rotates.
+    LaunchedEffect(clientGen) {
+        if (hasError) {
+            hasError = false
+            isLoading = true
+            retryKey++
+        }
+    }
 
     LaunchedEffect(isLoading) {
         if (isLoading) {
@@ -3649,32 +3663,45 @@ private fun LoadingAsyncImage(
     }
 
     Box(modifier = modifier) {
-        AsyncImage(
-            model = model,
-            contentDescription = contentDescription,
-            contentScale = contentScale,
-            placeholder = blurPainter,
-            onLoading = { isLoading = true },
-            onSuccess = {
-                isLoading = false
-                showSpinner = false
-                onLoaded?.invoke(it.result.image.width, it.result.image.height)
-            },
-            onError = {
-                isLoading = false
-                showSpinner = false
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (onClick != null || onLongClick != null) {
-                        Modifier.combinedClickable(
-                            onClick = onClick ?: {},
-                            onLongClick = onLongClick
-                        )
-                    } else Modifier
-                )
-        )
+        key(retryKey) {
+            AsyncImage(
+                model = model,
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                placeholder = blurPainter,
+                onLoading = {
+                    isLoading = true
+                    hasError = false
+                },
+                onSuccess = {
+                    isLoading = false
+                    hasError = false
+                    showSpinner = false
+                    onLoaded?.invoke(it.result.image.width, it.result.image.height)
+                },
+                onError = {
+                    isLoading = false
+                    hasError = true
+                    showSpinner = false
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (hasError) {
+                            Modifier.clickable {
+                                hasError = false
+                                isLoading = true
+                                retryKey++
+                            }
+                        } else if (onClick != null || onLongClick != null) {
+                            Modifier.combinedClickable(
+                                onClick = onClick ?: {},
+                                onLongClick = onLongClick
+                            )
+                        } else Modifier
+                    )
+            )
+        }
 
         if (isLoading && showSpinner) {
             Box(
@@ -3686,6 +3713,28 @@ private fun LoadingAsyncImage(
                     strokeWidth = 2.dp,
                     color = if (blurPainter != null) Color.White else MaterialTheme.colorScheme.primary
                 )
+            }
+        } else if (hasError) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Retry loading image",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Tap to retry",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

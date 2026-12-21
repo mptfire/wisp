@@ -13,9 +13,14 @@ import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -229,7 +234,9 @@ object NappletLoader {
                 }
             }
 
-            val manifest = latestEvent?.let { parseManifest(it) }?.also { saveCachedManifest(context, it) }
+            val manifest = (latestEvent ?: fetchManifestDirect(relays, decoded.author.lowercase(), decoded.dTag))
+                ?.let { parseManifest(it) }
+                ?.also { saveCachedManifest(context, it) }
                 ?: readCachedManifest(context, decoded.dTag)
                 ?: throw IllegalStateException("Could not load napplet manifest from relays (check connection)")
 
@@ -294,12 +301,77 @@ object NappletLoader {
             throw (lastErr ?: IllegalStateException("Failed to fetch napplet bundle from Blossom"))
         }
     }
+
+    /**
+     * Direct single-shot Tor-aware WebSocket fallback when RelayPool skips an ephemeral
+     * query due to active subscription capacity limits.
+     */
+    private suspend fun fetchManifestDirect(
+        relays: List<String>,
+        authorHex: String,
+        dTag: String
+    ): NostrEvent? {
+        val timeoutMs = if (HttpClientFactory.isTorActive()) 10_000L else 5_000L
+        val wsClient = HttpClientFactory.getRelayClient()
+        for (relayUrl in relays.take(3)) {
+            val result = CompletableDeferred<NostrEvent?>()
+            val subId = "nap-${dTag.take(10)}"
+            val filterJson = JSONObject().apply {
+                put("kinds", JSONArray().put(KIND_NAPPLET_NAMED_MANIFEST))
+                put("authors", JSONArray().put(authorHex))
+                put("#d", JSONArray().put(dTag))
+                put("limit", 1)
+            }
+            val reqMsg = JSONArray().put("REQ").put(subId).put(filterJson).toString()
+            var best: NostrEvent? = null
+            var ws: WebSocket? = null
+            try {
+                val request = Request.Builder().url(relayUrl).build()
+                ws = wsClient.newWebSocket(request, object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send(reqMsg)
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val arr = runCatching { JSONArray(text) }.getOrNull() ?: return
+                        val kindTag = arr.optString(0)
+                        if (kindTag == "EVENT" && arr.length() >= 3) {
+                            val evObj = arr.optJSONObject(2) ?: return
+                            val ev = runCatching { NostrEvent.fromJson(evObj.toString()) }.getOrNull() ?: return
+                            if (ev.kind == KIND_NAPPLET_NAMED_MANIFEST && ev.pubkey.equals(authorHex, ignoreCase = true)) {
+                                if (best == null || ev.created_at > best!!.created_at) {
+                                    best = ev
+                                }
+                            }
+                        } else if (kindTag == "EOSE") {
+                            result.complete(best)
+                        }
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        result.complete(best)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        result.complete(best)
+                    }
+                })
+                val found = withTimeoutOrNull(timeoutMs) { result.await() } ?: best
+                if (found != null) return found
+            } catch (_: Throwable) {
+                // try next relay
+            } finally {
+                runCatching { ws?.close(1000, "done") }
+            }
+        }
+        return null
+    }
 }
 
 /**
  * Pure-Kotlin NIP-5D / NAP JSON envelope dispatcher.
  * Enforces capability sandboxing, per-account storage isolation, theme/identity reads,
- * and Amethyst-style PromptPolicy gating for signing requests.
+ * and Amethyst-style PromptPolicy gating for signing & outbox publishing requests.
  */
 class NappletProtocolDispatcher(
     private val storage: NappletStorageStore,
@@ -308,8 +380,28 @@ class NappletProtocolDispatcher(
     private val displayNameProvider: () -> String?,
     private val relayUrlsProvider: () -> List<String>,
     private val promptPolicy: NappletPromptPolicy = NappletPromptPolicy.FULLSCREEN,
-    private val onSignEventRequested: ((reqId: String?, eventJson: JSONObject) -> Unit)? = null
+    private val onSignEventRequested: ((reqId: String?, eventJson: JSONObject, publishToOutbox: Boolean) -> Unit)? = null
 ) {
+    private fun themeObject(): JSONObject {
+        val dark = isDarkTheme()
+        val colors = JSONObject().apply {
+            put("background", if (dark) "#0E0E11" else "#FAF6F0")
+            put("surface", if (dark) "#17171C" else "#FFFFFF")
+            put("primary", if (dark) "#F59E0B" else "#D97706")
+            put("accent", if (dark) "#F59E0B" else "#D97706")
+            put("text", if (dark) "#F5F2EB" else "#1C1917")
+            put("muted", if (dark) "#A8A29E" else "#57534E")
+            put("border", if (dark) "#2E2B28" else "#E7E0D6")
+        }
+        return JSONObject().apply {
+            put("mode", if (dark) "dark" else "light")
+            put("colorScheme", if (dark) "dark" else "light")
+            put("colors", colors)
+            put("tokens", colors)
+            put("values", JSONObject())
+        }
+    }
+
     fun handleEnvelope(rawJson: String): String? {
         val msg = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
         val type = msg.optString("type", "")
@@ -332,13 +424,12 @@ class NappletProtocolDispatcher(
 
         return when (type) {
             "napplet.hello", "shell.ready" -> {
-                val mode = if (isDarkTheme()) "dark" else "light"
                 val pk = pubkeyHexProvider()
                 reply(
                     "shell.init",
                     JSONObject().apply {
-                        put("theme", JSONObject().put("mode", mode))
-                        put("capabilities", JSONArray(listOf("shell", "storage", "theme", "identity", "keys")))
+                        put("theme", themeObject())
+                        put("capabilities", JSONArray(listOf("shell", "storage", "theme", "identity", "keys", "outbox", "gamepad")))
                         put("identity", JSONObject().apply {
                             put("mode", if (pk != null) "user" else "anonymous")
                             put("pubkey", pk ?: "")
@@ -347,8 +438,7 @@ class NappletProtocolDispatcher(
                 )
             }
             "theme.get", "napplet.theme" -> {
-                val mode = if (isDarkTheme()) "dark" else "light"
-                reply("theme.get.result", JSONObject().put("mode", mode))
+                reply("theme.get.result", themeObject())
             }
             "storage.get" -> {
                 val key = payload.optString("key", "")
@@ -383,13 +473,20 @@ class NappletProtocolDispatcher(
                     put("name", displayNameProvider() ?: "")
                 })
             }
-            "identity.getRelays" -> {
-                reply("identity.getRelays.result", JSONObject().put("relays", JSONArray(relayUrlsProvider())))
+            "identity.getRelays", "outbox.resolveRelays" -> {
+                reply("${type}.result", JSONObject().put("relays", JSONArray(relayUrlsProvider())))
             }
-            "keys.signEvent" -> {
+            "outbox.query" -> {
+                reply("outbox.query.result", JSONObject().put("events", JSONArray()))
+            }
+            "outbox.getEvent" -> {
+                reply("outbox.getEvent.result", JSONObject().put("event", JSONObject.NULL))
+            }
+            "keys.signEvent", "outbox.publish" -> {
+                val publishToOutbox = type == "outbox.publish"
                 if (promptPolicy == NappletPromptPolicy.INLINE_SUPPRESSED || pubkeyHexProvider() == null || onSignEventRequested == null) {
                     reply(
-                        "keys.signEvent.error",
+                        "${type}.error",
                         JSONObject().put(
                             "error",
                             if (promptPolicy == NappletPromptPolicy.INLINE_SUPPRESSED) {
@@ -401,7 +498,7 @@ class NappletProtocolDispatcher(
                     )
                 } else {
                     val eventObj = payload.optJSONObject("event") ?: payload
-                    onSignEventRequested.invoke(id?.toString(), eventObj)
+                    onSignEventRequested.invoke(id?.toString(), eventObj, publishToOutbox)
                     null // asynchronous reply once user approves or denies confirmation dialog
                 }
             }

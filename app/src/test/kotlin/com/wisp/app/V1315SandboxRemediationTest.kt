@@ -2,9 +2,12 @@ package com.wisp.app
 
 import android.app.Application
 import android.content.Context
+import com.wisp.app.nostr.Nip19
 import com.wisp.app.nostr.NostrEvent
+import com.wisp.app.nostr.NostrUriData
 import com.wisp.app.nostr.toHex
 import java.security.MessageDigest
+import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.repo.BuiltinEmotes
 import com.wisp.app.repo.KIND_NAPPLET_NAMED_MANIFEST
 import com.wisp.app.repo.NappletLoader
@@ -12,7 +15,9 @@ import com.wisp.app.repo.NappletPromptPolicy
 import com.wisp.app.repo.NappletProtocolDispatcher
 import com.wisp.app.repo.NappletStorageStore
 import com.wisp.app.ui.component.extractYoutubeVideoId
-import com.wisp.app.ui.screen.buildOfflineNappletShellHtml
+import com.wisp.app.ui.screen.FireWispNappletCatalog
+import com.wisp.app.ui.screen.NAPPLET_CSP_HEADER
+import com.wisp.app.ui.screen.buildOfflineNappletDocumentHtml
 import com.wisp.app.ui.util.MediaUploadHelper
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -192,14 +197,18 @@ class V1315SandboxRemediationTest {
 
         // Fullscreen mode invokes explicit confirmation callback instead of auto-signing
         var promptCaptured = false
+        var publishCaptured = false
         val fullDispatcher = NappletProtocolDispatcher(
             storage = storeA,
             isDarkTheme = { true },
             pubkeyHexProvider = { "aaaa111122223333" },
             displayNameProvider = { "Alice" },
-            relayUrlsProvider = { emptyList() },
+            relayUrlsProvider = { listOf("wss://relay.firewisp.de") },
             promptPolicy = NappletPromptPolicy.FULLSCREEN,
-            onSignEventRequested = { _, _ -> promptCaptured = true }
+            onSignEventRequested = { _, _, publishToOutbox ->
+                promptCaptured = true
+                if (publishToOutbox) publishCaptured = true
+            }
         )
         val pendingReply = fullDispatcher.handleEnvelope(
             """{"id":6,"type":"keys.signEvent","payload":{"event":{"kind":30000,"content":"score"}}}"""
@@ -207,28 +216,73 @@ class V1315SandboxRemediationTest {
         assertNull(pendingReply)
         assertTrue(promptCaptured)
 
+        val pendingPublish = fullDispatcher.handleEnvelope(
+            """{"id":7,"type":"outbox.publish","payload":{"event":{"kind":1,"content":"highscore"}}}"""
+        )
+        assertNull(pendingPublish)
+        assertTrue(publishCaptured)
+
+        // Theme returns full colors object required by Minefield / Relay Rush / Zap Runner
+        val themeRes = JSONObject(fullDispatcher.handleEnvelope("""{"id":8,"type":"theme.get"}""")!!)
+        val colors = themeRes.getJSONObject("payload").getJSONObject("colors")
+        assertTrue(colors.getString("background").startsWith("#"))
+        assertTrue(colors.getString("text").startsWith("#"))
+        assertTrue(colors.getString("primary").startsWith("#"))
+
         // Clear account A storage leaves B intact
         NappletStorageStore.clearForAccount(ctx, "aaaa111122223333")
         assertNull(storeA.get("best"))
     }
 
     @Test
-    fun `buildOfflineNappletShellHtml enforces opaque iframe sandbox and injects window-napplet shim`() {
-        val shell = buildOfflineNappletShellHtml(
-            nappletHtml = "<!doctype html><html><head></head><body>Hi</body></html>",
+    fun `all 11 FireWispNappletCatalog entries decode cleanly to kind 35129 AddressRef`() {
+        assertEquals(11, FireWispNappletCatalog.games.size)
+        FireWispNappletCatalog.games.forEach { game ->
+            val decoded = Nip19.decodeNostrUri("nostr:${game.naddr}") as? NostrUriData.AddressRef
+            assertNotNull("Failed to decode naddr for ${game.id}", decoded)
+            assertEquals("Wrong kind for ${game.id}", KIND_NAPPLET_NAMED_MANIFEST, decoded!!.kind)
+            assertEquals("Wrong dTag for ${game.id}", "firewisp-${game.id}", decoded.dTag)
+            assertTrue("Missing author for ${game.id}", !decoded.author.isNullOrBlank())
+        }
+    }
+
+    @Test
+    fun `buildOfflineNappletDocumentHtml enforces CSP deletes NappletHost and injects full NIP-5D shim`() {
+        val doc = buildOfflineNappletDocumentHtml(
+            nappletHtml = "<!doctype html><html><head><title>Game</title></head><body><div id='app'></div></body></html>",
             isDarkTheme = true,
-            initialStorageJson = """{"best":"99"}"""
+            initialStorageJson = """{"best":"99"}""",
+            pubkeyHex = "abcd",
+            displayName = "Tester",
+            relays = listOf("wss://relay.firewisp.de")
         )
-        assertTrue(shell.contains("""sandbox="allow-scripts""""))
-        assertFalse(shell.contains("allow-same-origin"))
-        assertFalse(shell.contains("allow-popups"))
-        // Verify injected bundle payload contains window.napplet shim + connect-src none CSP
-        val b64 = Regex("""decodeUtf8\('([^']+)'\)""").find(shell)?.groupValues?.get(1)
-        assertNotNull(b64)
-        val innerHtml = String(android.util.Base64.decode(b64!!, android.util.Base64.DEFAULT), Charsets.UTF_8)
-        assertTrue(innerHtml.contains("connect-src 'none'"))
-        assertTrue(innerHtml.contains("Object.defineProperty(window,'napplet'"))
-        assertTrue(innerHtml.contains("rootStorage.instance"))
-        assertTrue(innerHtml.contains("registerAction"))
+        assertTrue(doc.contains(NAPPLET_CSP_HEADER))
+        assertTrue(doc.contains("connect-src 'none'"))
+        assertTrue(doc.contains("delete window.NappletHost"))
+        assertTrue(doc.contains("Object.defineProperty(window, 'napplet'"))
+        assertTrue(doc.contains("rootStorage.instance"))
+        assertTrue(doc.contains("outbox: outboxApi"))
+        assertTrue(doc.contains("colors:"))
+        assertTrue(doc.contains("registerAction"))
+        // Shim must appear inside <head> BEFORE </head>
+        assertTrue(doc.indexOf("Object.defineProperty(window, 'napplet'") < doc.indexOf("</head>"))
+    }
+
+    @Test
+    fun `HttpClientFactory Tor toggle increments clientGeneration and rotates image client`() {
+        val beforeGen = HttpClientFactory.clientGeneration.value
+        val beforeClient = HttpClientFactory.getImageClient()
+        try {
+            HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Pending)
+            val pendingClient = HttpClientFactory.getImageClient()
+            assertTrue(pendingClient !== beforeClient)
+            HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Ready(9050))
+            assertEquals(beforeGen + 1, HttpClientFactory.clientGeneration.value)
+            val readyClient = HttpClientFactory.getImageClient()
+            assertTrue(readyClient !== pendingClient)
+        } finally {
+            HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Off)
+        }
+        assertEquals(beforeGen + 2, HttpClientFactory.clientGeneration.value)
     }
 }

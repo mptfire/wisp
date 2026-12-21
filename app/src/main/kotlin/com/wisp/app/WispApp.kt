@@ -99,7 +99,19 @@ class WispApp : Application(), SingletonImageLoader.Factory {
             .components {
                 add(AnimatedImageDecoder.Factory())
                 add(VideoFrameDecoder.Factory())
-                add(OkHttpNetworkFetcherFactory(callFactory = { HttpClientFactory.getImageClient() }))
+                // Coil3's NetworkFetcher.Factory caches callFactory via kotlin.Lazy once per
+                // process. Wrap in a delegating okhttp3.Call.Factory so every image request
+                // resolves the live HttpClientFactory.getImageClient() across Tor toggles
+                // instead of hitting a shut-down pre-toggle OkHttpClient.
+                add(
+                    OkHttpNetworkFetcherFactory(
+                        callFactory = {
+                            okhttp3.Call.Factory { request ->
+                                HttpClientFactory.getImageClient().newCall(request)
+                            }
+                        }
+                    )
+                )
                 add(BlossomUriInterceptor(resolver))
             }
             .memoryCache {
