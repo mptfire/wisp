@@ -117,17 +117,13 @@ fun WispDrawerContent(
     showWalletInBottomBar: Boolean = false,
     onToggleWalletInBottomBar: (Boolean) -> Unit = {},
 ) {
-    ModalDrawerSheet(
-        drawerContainerColor = MaterialTheme.colorScheme.surface,
-        windowInsets = androidx.compose.foundation.layout.WindowInsets(0)
-    ) {
-        val scrollState = rememberScrollState()
-        val scope = rememberCoroutineScope()
-        val canSign = LocalCanSign.current
-        Column(modifier = Modifier
-            .fillMaxHeight()
-            .statusBarsPadding()
-            .verticalScroll(scrollState)
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val canSign = LocalCanSign.current
+    Column(modifier = Modifier
+        .fillMaxHeight()
+        .statusBarsPadding()
+        .verticalScroll(scrollState)
         ) {
         var showProfileQr by remember { mutableStateOf(false) }
         var showAccountSwitcher by remember { mutableStateOf(false) }
@@ -580,7 +576,6 @@ fun WispDrawerContent(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
             )
-        }
         }
     }
 }

@@ -120,6 +120,10 @@ android {
         // Also required by kmp-tor so libtor.so is extracted to nativeLibraryDir
         // (W^X prevents executing from app data storage on API 29+).
         jniLibs.useLegacyPackaging = true
+        // Strip ~1.22 MB of unused BouncyCastle Post-Quantum Picnic binary tables.
+        resources.excludes += setOf(
+            "org/bouncycastle/pqc/**"
+        )
     }
 
     testOptions {

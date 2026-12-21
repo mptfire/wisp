@@ -269,81 +269,11 @@ private val imageMimeTypes = setOf("image/jpeg", "image/png", "image/gif", "imag
 private val videoMimeTypes = setOf("video/mp4", "video/quicktime", "video/webm", "application/vnd.apple.mpegurl", "application/x-mpegurl")
 private val audioMimeTypes = setOf("audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4", "audio/flac", "audio/aac", "audio/x-wav")
 
-// Matches a bare SHA-256 hex hash as the URL path (no extension)
-private val blossomPathRegex = Regex("""^/(?:media/)?[0-9a-f]{64}$""", RegexOption.IGNORE_CASE)
-
 private fun classifyByMime(mime: String): String? = when {
     imageMimeTypes.any { mime.startsWith(it) } -> "image"
     videoMimeTypes.any { mime.startsWith(it) } -> "video"
     audioMimeTypes.any { mime.startsWith(it) } -> "audio"
     else -> null
-}
-
-private fun isBlossomUrl(url: String): Boolean {
-    return try {
-        val uri = Uri.parse(url)
-        val path = uri.path ?: return false
-        blossomPathRegex.matches(path)
-    } catch (_: Exception) {
-        false
-    }
-}
-
-private val combinedRegex = Regex("""nostr:(note1|nevent1|npub1|nprofile1|naddr1)[a-z0-9]+|(?<!\w)(npub1[a-z0-9]{58})(?!\w|\.[a-zA-Z])|(?:https?|wss?)://\S+|blossom:\S+|(?<![\p{L}\p{M}\p{Nd}_@.])((?:[\p{L}\p{M}0-9](?:[\p{L}\p{M}0-9-]*[\p{L}\p{M}0-9])?\.)+(?:${IANA_TLD_ALTERNATION})(?:/\S*)?)(?![\p{L}\p{M}\p{Nd}_])|(?<!\w)#([\p{L}0-9_][\p{L}\p{M}0-9_-]*)|(?<!\w)((?:note1|nevent1|nprofile1|naddr1)[a-z0-9]{10,})(?!\w)""", RegexOption.IGNORE_CASE)
-
-private val emojiShortcodeRegex = Regex(""":([a-zA-Z0-9_-]+):""")
-
-private fun isStandaloneUrl(content: String, matchRange: IntRange): Boolean {
-    // Look back: only whitespace between previous newline (or start) and match start
-    val before = content.substring(0, matchRange.first)
-    val lineStart = before.lastIndexOf('\n') + 1
-    val prefix = before.substring(lineStart)
-    if (prefix.isNotBlank()) return false
-
-    // Look forward: only whitespace between match end and next newline (or end)
-    val after = content.substring(matchRange.last + 1)
-    val lineEnd = after.indexOf('\n')
-    val suffix = if (lineEnd == -1) after else after.substring(0, lineEnd)
-    if (suffix.isNotBlank()) return false
-
-    return true
-}
-
-// Strip share/analytics tracking params that sites append when links are copied,
-// while preserving meaningful query params. `utm_*` plus the well-known click-ids below
-// are stripped on every host; the YouTube-specific share params (si/feature/pp) only on
-// YouTube hosts, since `si` is meaningful elsewhere (e.g. Spotify).
-private val youtubeHostRegex = Regex(
-    """^(?:https?://)?(?:[\w-]+\.)*(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:[/?#]|$)""",
-    RegexOption.IGNORE_CASE
-)
-private val youtubeTrackingParams = setOf("si", "feature", "pp")
-private val globalTrackingParams = setOf(
-    "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", // Google / Facebook ads
-    "msclkid", "yclid", "twclid", "ttclid", "igshid", "igsh", // Bing / Yandex / X / TikTok / Instagram
-    "mc_cid", "mc_eid", "_hsenc", "_hsmi", "mkt_tok", "vero_id", "oly_enc_id", "oly_anon_id", // email marketing
-    "spm", "scm" // Alibaba/AliExpress
-)
-
-private fun isTrackingParam(key: String, isYoutube: Boolean): Boolean {
-    val k = key.lowercase()
-    return k.startsWith("utm_") ||
-        k in globalTrackingParams ||
-        (isYoutube && k in youtubeTrackingParams)
-}
-
-internal fun stripTrackingParams(url: String): String {
-    val queryStart = url.indexOf('?')
-    if (queryStart < 0) return url
-    val isYoutube = youtubeHostRegex.containsMatchIn(url)
-    val fragmentStart = url.indexOf('#', queryStart)
-    val base = url.substring(0, queryStart)
-    val queryEnd = if (fragmentStart >= 0) fragmentStart else url.length
-    val fragment = if (fragmentStart >= 0) url.substring(fragmentStart) else ""
-    val params = url.substring(queryStart + 1, queryEnd).split('&')
-    val kept = params.filter { it.isNotEmpty() && !isTrackingParam(it.substringBefore('='), isYoutube) }
-    if (kept.size == params.size) return url
-    return if (kept.isEmpty()) base + fragment else "$base?${kept.joinToString("&")}$fragment"
 }
 
 internal fun parseContent(content: String, emojiMap: Map<String, String> = emptyMap(), imetaMap: Map<String, MediaMeta> = emptyMap(), trimBlankLines: Boolean = true): List<ContentSegment> {
@@ -3512,7 +3442,16 @@ private fun LinkPreview(url: String) {
     }
 
     val data = ogData
-    if (data != null && data.isSpotify) {
+    val ytVideoId = remember(url) { extractYoutubeVideoId(url) }
+    if (ytVideoId != null && (data != null || autoLoadPreviews || manuallyLoaded)) {
+        YoutubeLinkCard(
+            url = url,
+            videoId = ytVideoId,
+            title = data?.title,
+            author = data?.description,
+            thumbnailUrl = data?.image
+        )
+    } else if (data != null && data.isSpotify) {
         Surface(
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

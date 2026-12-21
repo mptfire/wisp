@@ -140,12 +140,23 @@ fun StandardLiveChatEmotePopup(
             FlowRow(
                 modifier = Modifier
                     .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .heightIn(max = 220.dp)
+                    .heightIn(max = 240.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.Start,
                 verticalArrangement = Arrangement.Center
             ) {
+                // Always surface the 7 animated Pepes first, then Fire Wisp + user NIP-30 custom emotes
+                val orderedCustom = LinkedHashMap<String, String>()
+                com.wisp.app.repo.BuiltinEmotes.ANIMATED_PEPE_EMOTES.forEach { emote ->
+                    orderedCustom[emote.shortcode] = resolvedEmojis[emote.shortcode] ?: emote.url
+                }
+                com.wisp.app.repo.BuiltinEmotes.FIREWISP_EMOTES.forEach { emote ->
+                    orderedCustom.putIfAbsent(emote.shortcode, resolvedEmojis[emote.shortcode] ?: emote.url)
+                }
                 resolvedEmojis.entries.forEach { (shortcode, url) ->
+                    orderedCustom.putIfAbsent(shortcode, url)
+                }
+                orderedCustom.entries.forEach { (shortcode, url) ->
                     if (url.startsWith("https://", ignoreCase = true)) {
                         Box(
                             modifier = Modifier
@@ -153,13 +164,13 @@ fun StandardLiveChatEmotePopup(
                                     onSelect(":$shortcode:")
                                     onDismiss()
                                 }
-                                .padding(8.dp),
+                                .padding(7.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             AsyncImage(
                                 model = url,
                                 contentDescription = ":$shortcode:",
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
@@ -815,9 +816,31 @@ fun WispNavHost(
     // On non-FEED app screens: pop the back stack, falling back to FEED if empty.
     // On FEED: move task to back instead of finishing MainActivity so warm re-entry is instant.
     val isAppRoute = currentRoute != null && currentRoute !in nonAppRoutes
-    // Non-saveable DrawerState guarantees the navigation drawer never restores open after Activity recreation.
-    val rootDrawerState = remember { androidx.compose.material3.DrawerState(DrawerValue.Closed) }
+    val inSystemPip by PipController.isInSystemPip.collectAsState()
+    // Mathematical invariant (T1): drawer can ONLY open when explicitly requested via openDrawer()
+    // on an active app route outside System PiP. Prevents Material 3 0px/PiP resize anchor snaps.
+    var drawerOpenRequested by remember { mutableStateOf(false) }
+    val rootDrawerState = remember {
+        androidx.compose.material3.DrawerState(
+            initialValue = DrawerValue.Closed,
+            confirmStateChange = { target ->
+                if (target == DrawerValue.Open) {
+                    val allowed = drawerOpenRequested
+                    drawerOpenRequested = false
+                    allowed
+                } else {
+                    true
+                }
+            }
+        )
+    }
     val rootScope = rememberCoroutineScope()
+    val openDrawer: () -> Unit = {
+        if (isAppRoute && !inSystemPip) {
+            drawerOpenRequested = true
+            rootScope.launch { rootDrawerState.open() }
+        }
+    }
     var pendingFeedPicker by remember { mutableStateOf<UnifiedFeedChoice?>(null) }
     var liveProbeResults by remember { mutableStateOf<Map<String, com.wisp.app.repo.LiveProbeResult>>(emptyMap()) }
 
@@ -898,13 +921,13 @@ fun WispNavHost(
         }
     }
 
-    LaunchedEffect(isAppRoute) {
-        if (!isAppRoute && rootDrawerState.isOpen) {
-            rootDrawerState.snapTo(DrawerValue.Closed)
-        }
+    LaunchedEffect(isAppRoute, inSystemPip) {
+        drawerOpenRequested = false
+        rootDrawerState.snapTo(DrawerValue.Closed)
     }
     LaunchedEffect(closeDrawerNonce) {
         if (closeDrawerNonce > 0 && rootDrawerState.isOpen) {
+            drawerOpenRequested = false
             rootDrawerState.snapTo(DrawerValue.Closed)
         }
     }
@@ -939,6 +962,7 @@ fun WispNavHost(
                     groupListViewModel.reset()
                     notificationsViewModel.resetForAccountSwitch()
                     scheduledPostRepo.clear(clearPersisted = true)
+                    com.wisp.app.repo.NappletStorageStore.clearForAccount(appContext, loggedOutPubkey)
                     walletViewModel.suspendForAccountSwitch()
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         com.wisp.app.relay.VideoCache.clear(context)
@@ -971,8 +995,13 @@ fun WispNavHost(
 
     ModalNavigationDrawer(
         drawerState = rootDrawerState,
-        gesturesEnabled = isAppRoute && rootDrawerState.isOpen,
+        gesturesEnabled = isAppRoute && !inSystemPip && rootDrawerState.isOpen,
         drawerContent = {
+            androidx.compose.material3.ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surface,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                modifier = Modifier.width(304.dp)
+            ) {
             if (isAppRoute) {
                 val drawerPubkey = feedViewModel.getUserPubkey()
                 val drawerProfileVersion by remember(drawerPubkey) {
@@ -1053,11 +1082,11 @@ fun WispNavHost(
                         navController.navigate(Routes.ARCADE)
                     },
                     onInterfaceSettings = {
-                        rootScope.launch { rootDrawerState.close() }
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
                         navController.navigate(Routes.INTERFACE_SETTINGS)
                     },
                     onLogout = {
-                        rootScope.launch { rootDrawerState.close() }
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
                         onLogoutAction()
                     },
                     torState = torState,
@@ -1081,10 +1110,11 @@ fun WispNavHost(
                     userStatus = drawerUserStatus,
                     onUpdateStatus = { status -> feedViewModel.publishUserStatus(status) },
                     onScanResult = { route ->
-                        rootScope.launch { rootDrawerState.close() }
+                        rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
                         navController.navigate(route)
                     }
                 )
+            }
             }
         }
     ) {
@@ -1318,11 +1348,12 @@ fun WispNavHost(
         composable(Routes.FEED) {
             FeedScreen(
                 viewModel = feedViewModel,
-                onOpenDrawer = { rootScope.launch { rootDrawerState.open() } },
+                onOpenDrawer = openDrawer,
                 pendingScrollToTop = pendingFeedScrollToTop,
                 onScrollToTopConsumed = { pendingFeedScrollToTop = false },
                 pendingFeedPicker = pendingFeedPicker,
                 onPendingFeedPickerConsumed = { pendingFeedPicker = null },
+                onManageEmojiPacks = { navController.navigate(Routes.CUSTOM_EMOJIS) },
                 onCompose = if (signingMode == SigningMode.READ_ONLY) null else {
                     {
                         replyTarget = null
@@ -1673,20 +1704,10 @@ fun WispNavHost(
                 liveNowStreams = feedViewModel.liveNowStreams.collectAsState().value
             )
             if (showProfileEmojiLibrary) {
-                com.wisp.app.ui.component.EmojiLibrarySheet(
-                    currentEmojis = profileUnicodeEmojis,
-                    customEmojiMap = profileResolvedEmojis,
-                    onAddEmojis = { emojis ->
-                        emojis.forEach { feedViewModel.customEmojiRepo.addUnicodeEmoji(it) }
-                        if (emojis.isNotEmpty()) pendingEmojiReactCallback?.invoke(emojis.first())
-                        pendingEmojiReactCallback = null
-                    },
-                    onCustomEmojiPick = { shortcode ->
-                        pendingEmojiReactCallback?.invoke(":$shortcode:")
-                        pendingEmojiReactCallback = null
-                        showProfileEmojiLibrary = false
-                    },
-                    onDismiss = { showProfileEmojiLibrary = false; pendingEmojiReactCallback = null }
+                com.wisp.app.ui.component.WispEmojiPickerSheet(
+                    customEmojiRepo = feedViewModel.customEmojiRepo,
+                    onOpenManagePacks = { navController.navigate(Routes.CUSTOM_EMOJIS) },
+                    onDismiss = { showProfileEmojiLibrary = false }
                 )
             }
         }
@@ -1823,7 +1844,7 @@ fun WispNavHost(
                 onScrollToTopConsumed = { pendingChatScrollToTop = false },
                 userPubkey = feedViewModel.getUserPubkey(),
                 signer = activeSigner,
-                onOpenDrawer = { rootScope.launch { rootDrawerState.open() } },
+                onOpenDrawer = openDrawer,
                 onSearch = {
                     navController.navigate(Routes.SEARCH) {
                         popUpTo(Routes.FEED) { saveState = true }
@@ -1928,22 +1949,10 @@ fun WispNavHost(
                 blossomRepo = feedViewModel.blossomRepo
             )
             if (showDmEmojiLibrary) {
-                val dmSheetUnicodeEmojis by feedViewModel.customEmojiRepo.unicodeEmojis.collectAsState()
-                val dmSheetResolvedEmojis by feedViewModel.customEmojiRepo.resolvedEmojis.collectAsState()
-                com.wisp.app.ui.component.EmojiLibrarySheet(
-                    currentEmojis = dmSheetUnicodeEmojis,
-                    customEmojiMap = dmSheetResolvedEmojis,
-                    onAddEmojis = { emojis ->
-                        emojis.forEach { feedViewModel.customEmojiRepo.addUnicodeEmoji(it) }
-                        if (emojis.isNotEmpty()) pendingEmojiReactCallback?.invoke(emojis.first())
-                        pendingEmojiReactCallback = null
-                    },
-                    onCustomEmojiPick = { shortcode ->
-                        pendingEmojiReactCallback?.invoke(":$shortcode:")
-                        pendingEmojiReactCallback = null
-                        showDmEmojiLibrary = false
-                    },
-                    onDismiss = { showDmEmojiLibrary = false; pendingEmojiReactCallback = null }
+                com.wisp.app.ui.component.WispEmojiPickerSheet(
+                    customEmojiRepo = feedViewModel.customEmojiRepo,
+                    onOpenManagePacks = { navController.navigate(Routes.CUSTOM_EMOJIS) },
+                    onDismiss = { showDmEmojiLibrary = false }
                 )
             }
         }
@@ -2016,22 +2025,10 @@ fun WispNavHost(
                 blossomRepo = feedViewModel.blossomRepo
             )
             if (showDmGroupEmojiLibrary) {
-                val dmGroupSheetUnicodeEmojis by feedViewModel.customEmojiRepo.unicodeEmojis.collectAsState()
-                val dmGroupSheetResolvedEmojis by feedViewModel.customEmojiRepo.resolvedEmojis.collectAsState()
-                com.wisp.app.ui.component.EmojiLibrarySheet(
-                    currentEmojis = dmGroupSheetUnicodeEmojis,
-                    customEmojiMap = dmGroupSheetResolvedEmojis,
-                    onAddEmojis = { emojis ->
-                        emojis.forEach { feedViewModel.customEmojiRepo.addUnicodeEmoji(it) }
-                        if (emojis.isNotEmpty()) pendingEmojiReactCallback?.invoke(emojis.first())
-                        pendingEmojiReactCallback = null
-                    },
-                    onCustomEmojiPick = { shortcode ->
-                        pendingEmojiReactCallback?.invoke(":$shortcode:")
-                        pendingEmojiReactCallback = null
-                        showDmGroupEmojiLibrary = false
-                    },
-                    onDismiss = { showDmGroupEmojiLibrary = false; pendingEmojiReactCallback = null }
+                com.wisp.app.ui.component.WispEmojiPickerSheet(
+                    customEmojiRepo = feedViewModel.customEmojiRepo,
+                    onOpenManagePacks = { navController.navigate(Routes.CUSTOM_EMOJIS) },
+                    onDismiss = { showDmGroupEmojiLibrary = false }
                 )
             }
         }
@@ -2269,22 +2266,10 @@ fun WispNavHost(
                 onEmojiUsed = { feedViewModel.customEmojiRepo.recordEmojiUsage(it) }
             )
             if (showGroupRoomEmojiLibrary) {
-                val groupRoomSheetUnicodeEmojis by feedViewModel.customEmojiRepo.unicodeEmojis.collectAsState()
-                val groupRoomSheetResolvedEmojis by feedViewModel.customEmojiRepo.resolvedEmojis.collectAsState()
-                com.wisp.app.ui.component.EmojiLibrarySheet(
-                    currentEmojis = groupRoomSheetUnicodeEmojis,
-                    customEmojiMap = groupRoomSheetResolvedEmojis,
-                    onAddEmojis = { emojis ->
-                        emojis.forEach { feedViewModel.customEmojiRepo.addUnicodeEmoji(it) }
-                        if (emojis.isNotEmpty()) pendingEmojiReactCallback?.invoke(emojis.first())
-                        pendingEmojiReactCallback = null
-                    },
-                    onCustomEmojiPick = { shortcode ->
-                        pendingEmojiReactCallback?.invoke(":$shortcode:")
-                        pendingEmojiReactCallback = null
-                        showGroupRoomEmojiLibrary = false
-                    },
-                    onDismiss = { showGroupRoomEmojiLibrary = false; pendingEmojiReactCallback = null }
+                com.wisp.app.ui.component.WispEmojiPickerSheet(
+                    customEmojiRepo = feedViewModel.customEmojiRepo,
+                    onOpenManagePacks = { navController.navigate(Routes.CUSTOM_EMOJIS) },
+                    onDismiss = { showGroupRoomEmojiLibrary = false }
                 )
             }
         }
@@ -2528,20 +2513,10 @@ fun WispNavHost(
             )
 
             if (showThreadEmojiLibrary) {
-                com.wisp.app.ui.component.EmojiLibrarySheet(
-                    currentEmojis = threadUnicodeEmojis,
-                    customEmojiMap = threadResolvedEmojis,
-                    onAddEmojis = { emojis ->
-                        emojis.forEach { feedViewModel.customEmojiRepo.addUnicodeEmoji(it) }
-                        if (emojis.isNotEmpty()) pendingEmojiReactCallback?.invoke(emojis.first())
-                        pendingEmojiReactCallback = null
-                    },
-                    onCustomEmojiPick = { shortcode ->
-                        pendingEmojiReactCallback?.invoke(":$shortcode:")
-                        pendingEmojiReactCallback = null
-                        showThreadEmojiLibrary = false
-                    },
-                    onDismiss = { showThreadEmojiLibrary = false; pendingEmojiReactCallback = null }
+                com.wisp.app.ui.component.WispEmojiPickerSheet(
+                    customEmojiRepo = feedViewModel.customEmojiRepo,
+                    onOpenManagePacks = { navController.navigate(Routes.CUSTOM_EMOJIS) },
+                    onDismiss = { showThreadEmojiLibrary = false }
                 )
             }
         }
@@ -3013,20 +2988,10 @@ fun WispNavHost(
             )
 
             if (showArticleEmojiLibrary) {
-                com.wisp.app.ui.component.EmojiLibrarySheet(
-                    currentEmojis = articleUnicodeEmojis,
-                    customEmojiMap = articleResolvedEmojis,
-                    onAddEmojis = { emojis ->
-                        emojis.forEach { feedViewModel.customEmojiRepo.addUnicodeEmoji(it) }
-                        if (emojis.isNotEmpty()) pendingEmojiReactCallback?.invoke(emojis.first())
-                        pendingEmojiReactCallback = null
-                    },
-                    onCustomEmojiPick = { shortcode ->
-                        pendingEmojiReactCallback?.invoke(":$shortcode:")
-                        pendingEmojiReactCallback = null
-                        showArticleEmojiLibrary = false
-                    },
-                    onDismiss = { showArticleEmojiLibrary = false; pendingEmojiReactCallback = null }
+                com.wisp.app.ui.component.WispEmojiPickerSheet(
+                    customEmojiRepo = feedViewModel.customEmojiRepo,
+                    onOpenManagePacks = { navController.navigate(Routes.CUSTOM_EMOJIS) },
+                    onDismiss = { showArticleEmojiLibrary = false }
                 )
             }
         }
@@ -3042,7 +3007,7 @@ fun WispNavHost(
                 probeResults = liveProbeResults,
                 pendingScrollToTop = pendingLiveScrollToTop,
                 onScrollToTopConsumed = { pendingLiveScrollToTop = false },
-                onOpenDrawer = { rootScope.launch { rootDrawerState.open() } },
+                onOpenDrawer = openDrawer,
                 onToggleDataSaver = { feedViewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) },
                 onSearchQuery = navigateToSearchQuery,
                 isFollowing = { pk -> feedViewModel.contactRepo.isFollowing(pk) },
@@ -3063,7 +3028,13 @@ fun WispNavHost(
         }
 
         composable(Routes.ARCADE) {
+            val arcadePubkey = feedViewModel.getUserPubkey()
+            val arcadeDisplayName = arcadePubkey?.let { feedViewModel.eventRepo.getProfileData(it)?.displayString }
             com.wisp.app.ui.screen.ArcadeScreen(
+                relayPool = feedViewModel.relayPool,
+                accountPubkeyHex = arcadePubkey,
+                accountDisplayName = arcadeDisplayName,
+                signer = activeSigner,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -3810,7 +3781,7 @@ fun WispNavHost(
                 pendingScrollToTop = pendingNotifScrollToTop,
                 onScrollToTopConsumed = { pendingNotifScrollToTop = false },
                 userPubkey = feedViewModel.getUserPubkey(),
-                onOpenDrawer = { rootScope.launch { rootDrawerState.open() } },
+                onOpenDrawer = openDrawer,
                 onSearch = {
                     navController.navigate(Routes.SEARCH) {
                         popUpTo(Routes.FEED) { saveState = true }
@@ -4001,20 +3972,10 @@ fun WispNavHost(
             )
 
             if (showNotifEmojiLibrary) {
-                com.wisp.app.ui.component.EmojiLibrarySheet(
-                    currentEmojis = notifUnicodeEmojis,
-                    customEmojiMap = notifResolvedEmojis,
-                    onAddEmojis = { emojis ->
-                        emojis.forEach { feedViewModel.customEmojiRepo.addUnicodeEmoji(it) }
-                        if (emojis.isNotEmpty()) pendingEmojiReactCallback?.invoke(emojis.first())
-                        pendingEmojiReactCallback = null
-                    },
-                    onCustomEmojiPick = { shortcode ->
-                        pendingEmojiReactCallback?.invoke(":$shortcode:")
-                        pendingEmojiReactCallback = null
-                        showNotifEmojiLibrary = false
-                    },
-                    onDismiss = { showNotifEmojiLibrary = false; pendingEmojiReactCallback = null }
+                com.wisp.app.ui.component.WispEmojiPickerSheet(
+                    customEmojiRepo = feedViewModel.customEmojiRepo,
+                    onOpenManagePacks = { navController.navigate(Routes.CUSTOM_EMOJIS) },
+                    onDismiss = { showNotifEmojiLibrary = false }
                 )
             }
         }

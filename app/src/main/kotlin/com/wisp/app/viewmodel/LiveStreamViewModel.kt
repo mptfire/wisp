@@ -447,7 +447,7 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                 val accepted = CompletableDeferred<Boolean>()
                 val targetSet = writeTargets.toSet()
                 val okRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-                val rejectedRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+                val failedOrRejected = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
                 val resultJob = launch(start = CoroutineStart.UNDISPATCHED) {
                     pool.publishResults.collect { res ->
@@ -457,8 +457,8 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                                 accepted.complete(true)
                             } else {
                                 Log.w("LiveStreamVM", "Relay ${res.relayUrl} rejected kind 1311: ${res.message}")
-                                rejectedRelays.add(res.relayUrl)
-                                if (okRelays.isEmpty() && rejectedRelays.size >= targetSet.size) {
+                                failedOrRejected.add(res.relayUrl)
+                                if (okRelays.isEmpty() && failedOrRejected.size >= targetSet.size) {
                                     accepted.complete(false)
                                 }
                             }
@@ -466,17 +466,24 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                val sentFlags = coroutineScope {
-                    writeTargets.map { url ->
-                        async { pool.sendPublicationToRelay(url, event, bypassCooldown = true) }
-                    }.awaitAll()
+                // T11: Fan out to all target relays concurrently WITHOUT blocking behind awaitAll(),
+                // so the spinner clears the instant the first live relay returns OK true (~80-150ms)
+                // instead of stalling on the slowest/deadest relay in the 14-relay list.
+                writeTargets.forEach { url ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val sent = runCatching {
+                            pool.sendPublicationToRelay(url, event, bypassCooldown = true)
+                        }.getOrDefault(false)
+                        if (!sent) {
+                            failedOrRejected.add(url)
+                            if (okRelays.isEmpty() && failedOrRejected.size >= targetSet.size) {
+                                accepted.complete(false)
+                            }
+                        }
+                    }
                 }
                 val timeout = if (HttpClientFactory.isTorActive()) 12_000L else 6_000L
-                val delivered = if (sentFlags.any { it }) {
-                    withTimeoutOrNull(timeout) { accepted.await() } ?: (okRelays.isNotEmpty())
-                } else {
-                    false
-                }
+                val delivered = withTimeoutOrNull(timeout) { accepted.await() } ?: (okRelays.isNotEmpty())
                 resultJob.cancel()
 
                 if (delivered) {

@@ -1,6 +1,7 @@
 package com.wisp.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
@@ -11,12 +12,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import com.wisp.app.repo.InterfacePreferences
+
+/** True when the active Material 3 color scheme has a light background (e.g. Ember Light). */
+val ColorScheme.isLight: Boolean
+    get() = background.luminance() > 0.5f
 
 val LocalWispColors = androidx.compose.runtime.staticCompositionLocalOf {
     WispColors(

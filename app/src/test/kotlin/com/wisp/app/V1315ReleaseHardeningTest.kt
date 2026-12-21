@@ -614,8 +614,9 @@ class V1315ReleaseHardeningTest {
 
         val emojiRepo = CustomEmojiRepository(app, "test_pepe_pk")
         emojiRepo.resolveEmojis()
-        assertEquals(6, CustomEmojiRepository.BUILTIN_ANIMATED_PEPE_EMOTES.size)
-        assertEquals("https://firewisp.de/emotes/webp/pepejam.webp", emojiRepo.resolvedEmojis.value["pepejam"])
+        assertEquals(7, CustomEmojiRepository.BUILTIN_ANIMATED_PEPE_EMOTES.size)
+        assertEquals("https://firewisp.de/emotes/standard/PepeLaugh.webp", emojiRepo.resolvedEmojis.value["pepelaugh"])
+        assertEquals("https://firewisp.de/emotes/webp/maxi.webp", emojiRepo.resolvedEmojis.value["fw_maxi"])
 
         assertEquals(11, FireWispNappletCatalog.games.size)
         assertTrue(FireWispNappletCatalog.games.all { it.playerUrl.startsWith("https://napplets.firewisp.de/play/?naddr=naddr1") })

@@ -12,10 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,13 +33,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -49,12 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,9 +58,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.app.R
+import com.wisp.app.ui.theme.isLight
 import com.wisp.app.viewmodel.FeedType
 
 /**
@@ -78,7 +74,7 @@ fun TopBarLogoButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val isLightTheme = MaterialTheme.colorScheme.isLight
     Surface(
         onClick = onClick,
         shape = CircleShape,
@@ -100,30 +96,10 @@ fun TopBarLogoButton(
     }
 }
 
-private val EmberWordmarkBrushDark = Brush.verticalGradient(
-    listOf(
-        Color(0xFFFFDE7D),
-        Color(0xFFFF9126),
-        Color(0xFFE05A00)
-    )
-)
-
-// High-contrast ember gradient for Ember Light (#FAF6F0) >= 5.5:1 across all stops (audit A10).
-private val EmberWordmarkBrushLight = Brush.verticalGradient(
-    listOf(
-        Color(0xFFB45309),
-        Color(0xFF9A3412),
-        Color(0xFF7C2D12)
-    )
-)
-
-private val EmberChevronDark = Color(0xFFFF7A1A)
-private val EmberChevronLight = Color(0xFF9A3412)
-
 /**
- * Centered borderless dropdown trigger with Fire Wisp adaptive display typography
- * and downward ember chevron (no underline, no pill capsule, >= 48dp touch target,
- * Role.DropdownList, safe scaling at large fontScale).
+ * Amethyst-style light & whippy centered top-bar selector trigger:
+ * clean solid 18sp SemiBold label + small ember chevron, no gradient,
+ * no pill capsule, no underline, >= 48dp touch target, Role.DropdownList.
  */
 @Composable
 fun NonPillDropdownTrigger(
@@ -131,8 +107,9 @@ fun NonPillDropdownTrigger(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val fontSize = if (label.length > 14) 19.sp else if (label.length > 10) 21.sp else 23.sp
+    val isLightTheme = MaterialTheme.colorScheme.isLight
+    val textColor = if (isLightTheme) Color(0xFF1C1917) else Color(0xFFF5F0EB)
+    val chevronColor = MaterialTheme.colorScheme.primary
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -145,32 +122,23 @@ fun NonPillDropdownTrigger(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.headlineSmall.copy(
-                fontSize = fontSize,
-                lineHeight = (fontSize.value + 4f).sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-0.4).sp,
-                brush = if (isLightTheme) EmberWordmarkBrushLight else EmberWordmarkBrushDark,
-                shadow = if (isLightTheme) {
-                    null
-                } else {
-                    Shadow(
-                        color = Color(0x80000000),
-                        offset = Offset(0f, 2f),
-                        blurRadius = 4f
-                    )
-                }
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 18.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.1).sp,
+                color = textColor
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
         )
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(3.dp))
         Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,
             contentDescription = label,
-            tint = if (isLightTheme) EmberChevronLight else EmberChevronDark,
-            modifier = Modifier.size(24.dp)
+            tint = chevronColor,
+            modifier = Modifier.size(20.dp)
         )
     }
 }
@@ -184,7 +152,7 @@ fun DataSaverToggleButton(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val isLightTheme = MaterialTheme.colorScheme.isLight
     val activeDotColor = if (isLightTheme) Color(0xFF047857) else Color(0xFF22C55E)
     IconButton(
         onClick = onToggle,
@@ -373,6 +341,7 @@ enum class UnifiedFeedChoice {
     HASHTAGS
 }
 
+@Immutable
 data class WispDropdownOption<T>(
     val value: T,
     val label: String,
@@ -380,12 +349,10 @@ data class WispDropdownOption<T>(
 )
 
 /**
- * Top-anchored adaptive dropdown menu that opens directly beneath the header trigger.
- * Light Mode: pure white card + 1.dp #E7E5E4 hairline border + crisp #1C1917 text with an
- * ember active bar. Dark Mode: warm obsidian #17120F + warm white/gold text with a gold hairline.
- * Place inside the same Box as the NonPillDropdownTrigger so DropdownMenu anchors beneath it.
+ * Option M1 Amethyst-style slim top-anchored floating popover menu.
+ * Anchored directly under the centered header trigger with crisp Light/Dark contrast,
+ * compact 44dp single-line rows, subtle active checkmark, and zero bottom-sheet chrome.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun <T> WispTextDropdownMenu(
     expanded: Boolean,
@@ -393,71 +360,49 @@ fun <T> WispTextDropdownMenu(
     selectedValue: T?,
     onDismiss: () -> Unit,
     onSelect: (T) -> Unit,
-    sheetTitle: String? = null
+    @Suppress("UNUSED_PARAMETER") sheetTitle: String? = null
 ) {
-    if (!expanded) return
-    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val containerColor = if (isLightTheme) Color.White else Color(0xFF17120F)
-    val hairline = if (isLightTheme) Color(0xFFE7E5E4) else Color(0x4DFFD066)
-    val selectedBg = if (isLightTheme) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    } else {
-        Color(0x28FF7A1A)
-    }
-    val selectedAccent = if (isLightTheme) MaterialTheme.colorScheme.primary else Color(0xFFFF7A1A)
-    val selectedText = if (isLightTheme) Color(0xFF7C2D12) else Color(0xFFFFD066)
-    val normalText = if (isLightTheme) Color(0xFF1C1917) else Color(0xFFFFF7EE)
-    val subtitleColor = if (isLightTheme) Color(0xFF57534E) else Color(0xFFB7A99C)
+    val isLightTheme = MaterialTheme.colorScheme.isLight
+    val containerColor = if (isLightTheme) Color.White else Color(0xFF1C1917)
+    val borderColor = if (isLightTheme) Color(0xFFE7E5E4) else Color(0xFF2E2A27)
+    val selectedBg = MaterialTheme.colorScheme.primary.copy(alpha = if (isLightTheme) 0.10f else 0.16f)
+    val selectedAccent = MaterialTheme.colorScheme.primary
+    val normalText = if (isLightTheme) Color(0xFF1C1917) else Color(0xFFF5F0EB)
+    val subtitleColor = if (isLightTheme) Color(0xFF57534E) else Color(0xFFA8A29E)
 
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(12.dp),
+        offset = DpOffset(0.dp, 4.dp),
+        shape = RoundedCornerShape(14.dp),
         containerColor = containerColor,
         tonalElevation = 0.dp,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.dp, hairline),
-        modifier = Modifier.widthIn(min = 200.dp, max = 300.dp)
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.widthIn(min = 192.dp, max = 240.dp)
     ) {
-        if (!sheetTitle.isNullOrBlank()) {
-            Text(
-                text = sheetTitle,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = subtitleColor,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-            )
-        }
         options.forEach { option ->
             val isSelected = option.value == selectedValue
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .height(IntrinsicSize.Min)
+                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(if (isSelected) selectedBg else Color.Transparent)
                     .clickable {
                         onDismiss()
                         onSelect(option.value)
                     }
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(4.dp)
-                        .fillMaxHeight()
-                        .background(if (isSelected) selectedAccent else Color.Transparent)
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = option.label,
-                        fontSize = if (isSelected) 16.sp else 15.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) selectedText else normalText,
+                        color = if (isSelected) selectedAccent else normalText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -472,13 +417,12 @@ fun <T> WispTextDropdownMenu(
                     }
                 }
                 if (isSelected) {
+                    Spacer(Modifier.width(8.dp))
                     Icon(
                         imageVector = Icons.Filled.Check,
                         contentDescription = null,
                         tint = selectedAccent,
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .size(18.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -487,7 +431,7 @@ fun <T> WispTextDropdownMenu(
 }
 
 /**
- * Shared dropdown selector listing every feed destination on the Home top bar.
+ * Shared top-anchored selector listing every feed destination on the Home top bar.
  */
 @Composable
 fun UnifiedFeedDropdownMenu(

@@ -115,6 +115,19 @@ object HttpClientFactory {
             relayClient = null
         }
         com.wisp.app.nostr.Nip11.clearCache()
+        // F-140: when Tor switches ON (Pending/Ready), immediately tear down any active
+        // ExoPlayer holding a pre-Tor clearnet OkHttpClient on the Android Main looper.
+        if (mode != TorSocks.Off) {
+            runCatching {
+                val mainLooper = android.os.Looper.getMainLooper()
+                if (mainLooper != null) {
+                    android.os.Handler(mainLooper).post {
+                        runCatching { com.wisp.app.ui.component.PipController.exitPip() }
+                        runCatching { com.wisp.app.ui.component.AudioPlayerController.close() }
+                    }
+                }
+            }
+        }
         thread(name = "tor-client-shutdown") {
             old.forEach { runCatching { safeShutdownClient(it) } }
         }

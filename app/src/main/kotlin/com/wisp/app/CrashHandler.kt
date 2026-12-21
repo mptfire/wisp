@@ -40,10 +40,16 @@ object CrashHandler {
         Regex("nsec1[a-z0-9]{58}", RegexOption.IGNORE_CASE) to "nsec1[REDACTED]",
         Regex("ncryptsec1[a-z0-9]{50,}", RegexOption.IGNORE_CASE) to "ncryptsec1[REDACTED]",
         Regex("(?:nostr\\+walletconnect|nwc)://\\S+", RegexOption.IGNORE_CASE) to "nostr+walletconnect://[REDACTED]",
+        // F-122/F-184: redact NIP-46 bunker/nostrconnect URIs (contain secret/relay tokens).
+        Regex("(?:bunker|nostrconnect)://\\S+", RegexOption.IGNORE_CASE) to "bunker://[REDACTED]",
         Regex("Authorization\\s*:\\s*(?:Nostr|Bearer)\\s+[A-Za-z0-9._~+/=-]+", RegexOption.IGNORE_CASE) to "Authorization: [REDACTED]",
         Regex("Bearer\\s+[A-Za-z0-9._~+/=-]+", RegexOption.IGNORE_CASE) to "Bearer [REDACTED]",
         Regex("Nostr\\s+[A-Za-z0-9._~+/=-]{20,}", RegexOption.IGNORE_CASE) to "Nostr [REDACTED]",
-        Regex("(secret|privkey|mnemonic|passphrase|password|pin|token|authorization)\\s*[=:]\\s*[^\\s,&\"']+", RegexOption.IGNORE_CASE) to "$1=[REDACTED]"
+        // F-122/F-184: redact 12/24-word BIP-39 mnemonic phrases after seed/mnemonic labels or quoted runs.
+        Regex("(?:mnemonic|seed|recovery\\s*phrase)\\s*[=:]\\s*(?:[a-z]{3,10}\\s+){11,23}[a-z]{3,10}", RegexOption.IGNORE_CASE) to "mnemonic=[REDACTED]",
+        Regex("(secret|privkey|mnemonic|passphrase|password|pin|token|authorization)\\s*[=:]\\s*[^\\s,&\"']+", RegexOption.IGNORE_CASE) to "$1=[REDACTED]",
+        // F-122/F-184: redact bare 64-hex private key material when prefixed by key/hex context or standalone 64-hex token.
+        Regex("\\b[0-9a-f]{64}\\b", RegexOption.IGNORE_CASE) to "[HEX64_REDACTED]"
     )
 
     internal fun redactSecrets(text: String): String {

@@ -72,13 +72,22 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                     ImageTarget.PICTURE -> "Uploading avatar..."
                     ImageTarget.BANNER -> "Uploading banner..."
                 }
-                val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw Exception("Cannot read file")
-                val srcMime = contentResolver.getType(uri) ?: "application/octet-stream"
+                // F-186: validate URI, enforce bounded read cap, and reject non-image uploads.
+                val app = getApplication<Application>()
+                com.wisp.app.ui.util.MediaUploadHelper.validateReadableUri(app, uri)
+                val raw = com.wisp.app.ui.util.MediaUploadHelper.openUriBytes(app, uri)
+                val reportedMime = contentResolver.getType(uri) ?: "application/octet-stream"
+                val srcMime = if (reportedMime == "application/octet-stream") {
+                    MediaCompressor.sniffImageMime(raw.copyOf(minOf(16, raw.size))) ?: reportedMime
+                } else {
+                    reportedMime
+                }
+                if (!srcMime.startsWith("image/", ignoreCase = true)) {
+                    throw IllegalArgumentException("Only image files can be used for profile pictures and banners")
+                }
                 val (bytes, mime, ext) = when {
-                    srcMime == "image/gif" -> GifToMp4Converter.convert(raw, getApplication())
-                    srcMime.startsWith("image/") -> MediaCompressor.compressForProfile(raw, srcMime).asTriple()
-                    else -> Triple(raw, srcMime, MimeTypeMap.getSingleton().getExtensionFromMimeType(srcMime) ?: "bin")
+                    srcMime.equals("image/gif", ignoreCase = true) -> GifToMp4Converter.convert(raw, app)
+                    else -> MediaCompressor.compressForProfile(raw, srcMime).asTriple()
                 }
                 val url = blossomRepo.uploadMedia(bytes, mime, ext, signer)
                 when (target) {

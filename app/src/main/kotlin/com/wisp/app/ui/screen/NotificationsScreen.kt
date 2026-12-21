@@ -150,6 +150,7 @@ import com.wisp.app.nostr.Nip19
 import com.wisp.app.repo.MentionCandidate
 import com.wisp.app.ui.component.ProfilePicture
 import com.wisp.app.ui.theme.WispThemeColors
+import com.wisp.app.ui.theme.isLight
 import com.wisp.app.viewmodel.NotificationAudienceFilter
 import com.wisp.app.viewmodel.NotificationChartPoint
 import com.wisp.app.viewmodel.NotificationFilter
@@ -222,7 +223,7 @@ fun NotificationsScreen(
 ) {
     val notifications by viewModel.filteredFlatNotifications.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
-    val enabledTypes by viewModel.enabledTypes.collectAsState()
+    val selectedSummaryFilters by viewModel.selectedSummaryFilters.collectAsState()
     val summary by viewModel.summary.collectAsState()
     val timeframe by viewModel.timeframe.collectAsState()
     val audienceFilter by viewModel.audienceFilter.collectAsState()
@@ -234,7 +235,7 @@ fun NotificationsScreen(
     var showListPickerDialog by remember { mutableStateOf(false) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedChartFilter by rememberSaveable { mutableStateOf<NotificationFilter?>(null) }
+    var showSummaryChart by remember { mutableStateOf(false) }
     var chartNonce by remember { mutableIntStateOf(0) }
     val blockHeight by com.wisp.app.repo.BlockClockRepository.blockHeightFlow.collectAsState()
     var showBlockClock by remember { mutableStateOf(true) }
@@ -243,11 +244,13 @@ fun NotificationsScreen(
         delay(10_000L)
         showBlockClock = false
     }
-    // Auto-hide the activity chart after 10 seconds without mutating persisted filter settings (audit A4).
-    LaunchedEffect(selectedChartFilter, chartNonce) {
-        if (selectedChartFilter != null) {
+    // Auto-hide the multi-series activity chart after 10 seconds without mutating persisted filter settings.
+    LaunchedEffect(showSummaryChart, chartNonce, selectedSummaryFilters) {
+        if (selectedSummaryFilters.isEmpty()) {
+            showSummaryChart = false
+        } else if (showSummaryChart) {
             delay(10_000L)
-            selectedChartFilter = null
+            showSummaryChart = false
         }
     }
 
@@ -485,33 +488,23 @@ fun NotificationsScreen(
             )
         }
         val scopedFlat by viewModel.scopedFlatNotifications.collectAsState()
-        val chartPoints = remember(selectedChartFilter, timeframe, scopedFlat) {
-            selectedChartFilter?.let { viewModel.computeChartData(it, timeframe) } ?: emptyList()
+        val orderedActiveFilters = remember(selectedSummaryFilters) {
+            SUMMARY_FILTER_ORDER.filter { it in selectedSummaryFilters }
         }
-        val sixSummaryFilters = remember {
-            setOf(
-                NotificationFilter.REPLIES,
-                NotificationFilter.REACTIONS,
-                NotificationFilter.ZAPS,
-                NotificationFilter.REPOSTS,
-                NotificationFilter.MENTIONS,
-                NotificationFilter.DMS
-            )
-        }
-        val onSummaryFilterSelect: (NotificationFilter) -> Unit = { filter ->
-            val activeSix = enabledTypes.intersect(sixSummaryFilters)
-            if (filter in activeSix && activeSix.size == 1) {
-                // Turning off the last active type restores all types so the screen never strands empty.
-                viewModel.enableAllTypes()
-            } else {
-                viewModel.toggleType(filter)
+        val chartSeriesMap = remember(orderedActiveFilters, timeframe, scopedFlat) {
+            orderedActiveFilters.associateWith { filter ->
+                viewModel.computeChartData(filter, timeframe)
             }
-            // Show the 10-second activity chart for the tapped metric without clobbering Settings prefs.
-            selectedChartFilter = filter
-            chartNonce++
         }
-        val onSelectAllSummaryTypes: () -> Unit = {
-            viewModel.enableAllTypes()
+        val onSummaryFilterToggle: (NotificationFilter) -> Unit = { filter ->
+            val willBeEmpty = filter in selectedSummaryFilters && selectedSummaryFilters.size == 1
+            viewModel.toggleSummaryFilter(filter)
+            if (willBeEmpty) {
+                showSummaryChart = false
+            } else {
+                showSummaryChart = true
+                chartNonce++
+            }
         }
 
         PullToRefreshBox(
@@ -530,22 +523,20 @@ fun NotificationsScreen(
                     summary = summary,
                     timeframe = timeframe,
                     onTimeframeSelect = { viewModel.setTimeframe(it) },
-                    enabledTypes = enabledTypes,
-                    selectedChartFilter = selectedChartFilter,
-                    onFilterSelect = onSummaryFilterSelect,
-                    onSelectAll = onSelectAllSummaryTypes
+                    selectedFilters = selectedSummaryFilters,
+                    onFilterToggle = onSummaryFilterToggle
                 )
                 AnimatedVisibility(
-                    visible = selectedChartFilter != null,
+                    visible = showSummaryChart && orderedActiveFilters.isNotEmpty(),
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut()
                 ) {
-                    selectedChartFilter?.let { activeFilter ->
+                    if (orderedActiveFilters.isNotEmpty()) {
                         NotificationActivityChartCard(
-                            filter = activeFilter,
+                            activeFilters = orderedActiveFilters,
                             timeframe = timeframe,
-                            points = chartPoints,
-                            onDismiss = { selectedChartFilter = null }
+                            seriesMap = chartSeriesMap,
+                            onDismiss = { showSummaryChart = false }
                         )
                     }
                 }
@@ -582,24 +573,22 @@ fun NotificationsScreen(
                         summary = summary,
                         timeframe = timeframe,
                         onTimeframeSelect = { viewModel.setTimeframe(it) },
-                        enabledTypes = enabledTypes,
-                        selectedChartFilter = selectedChartFilter,
-                        onFilterSelect = onSummaryFilterSelect,
-                        onSelectAll = onSelectAllSummaryTypes
+                        selectedFilters = selectedSummaryFilters,
+                        onFilterToggle = onSummaryFilterToggle
                     )
                 }
                 item(key = "summary_chart", contentType = "summary_chart") {
                     AnimatedVisibility(
-                        visible = selectedChartFilter != null,
+                        visible = showSummaryChart && orderedActiveFilters.isNotEmpty(),
                         enter = expandVertically() + fadeIn(),
                         exit = shrinkVertically() + fadeOut()
                     ) {
-                        selectedChartFilter?.let { activeFilter ->
+                        if (orderedActiveFilters.isNotEmpty()) {
                             NotificationActivityChartCard(
-                                filter = activeFilter,
+                                activeFilters = orderedActiveFilters,
                                 timeframe = timeframe,
-                                points = chartPoints,
-                                onDismiss = { selectedChartFilter = null }
+                                seriesMap = chartSeriesMap,
+                                onDismiss = { showSummaryChart = false }
                             )
                         }
                     }
@@ -2320,7 +2309,7 @@ private fun actionText(item: FlatNotificationItem): String = when (item.type) {
 
 @Composable
 private fun metricAccentColor(filter: NotificationFilter): Color {
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val isLight = MaterialTheme.colorScheme.isLight
     return when (filter) {
         NotificationFilter.REPLIES -> if (isLight) Color(0xFF0369A1) else Color(0xFF38BDF8)
         NotificationFilter.REACTIONS -> if (isLight) Color(0xFFBE123C) else Color(0xFFFB7185)
@@ -2342,28 +2331,24 @@ private fun metricDrawableRes(filter: NotificationFilter): Int = when (filter) {
     NotificationFilter.VOTES -> R.drawable.ic_notif_reply
 }
 
+private val SUMMARY_FILTER_ORDER: List<NotificationFilter> = listOf(
+    NotificationFilter.REPLIES,
+    NotificationFilter.REACTIONS,
+    NotificationFilter.ZAPS,
+    NotificationFilter.REPOSTS,
+    NotificationFilter.MENTIONS,
+    NotificationFilter.DMS
+)
+
 @Composable
 private fun DailySummaryBar(
     summary: NotificationSummary,
     timeframe: NotificationTimeframe,
     onTimeframeSelect: (NotificationTimeframe) -> Unit,
-    enabledTypes: Set<NotificationFilter> = emptySet(),
-    selectedChartFilter: NotificationFilter? = null,
-    onFilterSelect: (NotificationFilter) -> Unit = {},
-    onSelectAll: () -> Unit = {}
+    selectedFilters: Set<NotificationFilter> = emptySet(),
+    onFilterToggle: (NotificationFilter) -> Unit = {}
 ) {
-    val sixFilters = remember {
-        setOf(
-            NotificationFilter.REPLIES,
-            NotificationFilter.REACTIONS,
-            NotificationFilter.ZAPS,
-            NotificationFilter.REPOSTS,
-            NotificationFilter.MENTIONS,
-            NotificationFilter.DMS
-        )
-    }
-    val activeSixCount = enabledTypes.intersect(sixFilters).size
-    val allSixActive = activeSixCount == sixFilters.size
+    val hasSelection = selectedFilters.isNotEmpty()
     var showTimeframeMenu by remember { mutableStateOf(false) }
 
     Surface(
@@ -2380,72 +2365,54 @@ private fun DailySummaryBar(
                 .padding(horizontal = 6.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { showTimeframeMenu = true }
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = timeframe.label,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Icon(
-                                imageVector = Icons.Default.ArrowDropDown,
-                                contentDescription = "Select timeframe",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = showTimeframeMenu,
-                        onDismissRequest = { showTimeframeMenu = false },
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        NotificationTimeframe.entries.forEach { tf ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        tf.label,
-                                        fontWeight = if (tf == timeframe) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (tf == timeframe) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurface
-                                    )
-                                },
-                                onClick = {
-                                    showTimeframeMenu = false
-                                    onTimeframeSelect(tf)
-                                }
-                            )
-                        }
+            Box {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { showTimeframeMenu = true }
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = timeframe.label,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "Select timeframe",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
-                if (!allSixActive) {
-                    Text(
-                        text = stringResource(R.string.notif_filter_all),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable(onClick = onSelectAll)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                DropdownMenu(
+                    expanded = showTimeframeMenu,
+                    onDismissRequest = { showTimeframeMenu = false },
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    NotificationTimeframe.entries.forEach { tf ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    tf.label,
+                                    fontWeight = if (tf == timeframe) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (tf == timeframe) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            onClick = {
+                                showTimeframeMenu = false
+                                onTimeframeSelect(tf)
+                            }
+                        )
+                    }
                 }
             }
 
@@ -2465,54 +2432,54 @@ private fun DailySummaryBar(
                 iconRes = R.drawable.ic_notif_reply,
                 value = summary.replyCount.toString(),
                 accent = metricAccentColor(NotificationFilter.REPLIES),
-                active = NotificationFilter.REPLIES in enabledTypes || selectedChartFilter == NotificationFilter.REPLIES,
-                dimmed = NotificationFilter.REPLIES !in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.REPLIES) },
+                active = NotificationFilter.REPLIES in selectedFilters,
+                dimmed = hasSelection && NotificationFilter.REPLIES !in selectedFilters,
+                onClick = { onFilterToggle(NotificationFilter.REPLIES) },
                 modifier = Modifier.weight(1f)
             )
             SummaryMetricCell(
                 iconRes = R.drawable.ic_notif_reaction,
                 value = summary.reactionCount.toString(),
                 accent = metricAccentColor(NotificationFilter.REACTIONS),
-                active = NotificationFilter.REACTIONS in enabledTypes || selectedChartFilter == NotificationFilter.REACTIONS,
-                dimmed = NotificationFilter.REACTIONS !in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.REACTIONS) },
+                active = NotificationFilter.REACTIONS in selectedFilters,
+                dimmed = hasSelection && NotificationFilter.REACTIONS !in selectedFilters,
+                onClick = { onFilterToggle(NotificationFilter.REACTIONS) },
                 modifier = Modifier.weight(1f)
             )
             SummaryMetricCell(
                 iconRes = R.drawable.ic_notif_zap,
                 value = zapLabel,
                 accent = metricAccentColor(NotificationFilter.ZAPS),
-                active = NotificationFilter.ZAPS in enabledTypes || selectedChartFilter == NotificationFilter.ZAPS,
-                dimmed = NotificationFilter.ZAPS !in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.ZAPS) },
+                active = NotificationFilter.ZAPS in selectedFilters,
+                dimmed = hasSelection && NotificationFilter.ZAPS !in selectedFilters,
+                onClick = { onFilterToggle(NotificationFilter.ZAPS) },
                 modifier = Modifier.weight(1f)
             )
             SummaryMetricCell(
                 iconRes = R.drawable.ic_notif_repost,
                 value = summary.repostCount.toString(),
                 accent = metricAccentColor(NotificationFilter.REPOSTS),
-                active = NotificationFilter.REPOSTS in enabledTypes || selectedChartFilter == NotificationFilter.REPOSTS,
-                dimmed = NotificationFilter.REPOSTS !in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.REPOSTS) },
+                active = NotificationFilter.REPOSTS in selectedFilters,
+                dimmed = hasSelection && NotificationFilter.REPOSTS !in selectedFilters,
+                onClick = { onFilterToggle(NotificationFilter.REPOSTS) },
                 modifier = Modifier.weight(1f)
             )
             SummaryMetricCell(
                 iconRes = R.drawable.ic_notif_mention,
                 value = (summary.mentionCount + summary.quoteCount).toString(),
                 accent = metricAccentColor(NotificationFilter.MENTIONS),
-                active = NotificationFilter.MENTIONS in enabledTypes || selectedChartFilter == NotificationFilter.MENTIONS,
-                dimmed = NotificationFilter.MENTIONS !in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.MENTIONS) },
+                active = NotificationFilter.MENTIONS in selectedFilters,
+                dimmed = hasSelection && NotificationFilter.MENTIONS !in selectedFilters,
+                onClick = { onFilterToggle(NotificationFilter.MENTIONS) },
                 modifier = Modifier.weight(1f)
             )
             SummaryMetricCell(
                 iconRes = R.drawable.ic_notif_dm,
                 value = summary.dmCount.toString(),
                 accent = metricAccentColor(NotificationFilter.DMS),
-                active = NotificationFilter.DMS in enabledTypes || selectedChartFilter == NotificationFilter.DMS,
-                dimmed = NotificationFilter.DMS !in enabledTypes,
-                onClick = { onFilterSelect(NotificationFilter.DMS) },
+                active = NotificationFilter.DMS in selectedFilters,
+                dimmed = hasSelection && NotificationFilter.DMS !in selectedFilters,
+                onClick = { onFilterToggle(NotificationFilter.DMS) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -2562,29 +2529,37 @@ private fun SummaryMetricCell(
     }
 }
 
+/**
+ * Amethyst-style multi-series 10-second activity chart: plots every currently toggled-on
+ * notification metric together on one canvas in its own accent color with a compact legend.
+ * When mixing ZAPS (sats) with count metrics, normalizes per-series so high sat totals never
+ * flatten replies/reactions/reposts/mentions/DMs.
+ */
 @Composable
 private fun NotificationActivityChartCard(
-    filter: NotificationFilter,
+    activeFilters: List<NotificationFilter>,
     timeframe: NotificationTimeframe,
-    points: List<NotificationChartPoint>,
+    seriesMap: Map<NotificationFilter, List<NotificationChartPoint>>,
     onDismiss: () -> Unit
 ) {
-    val accent = metricAccentColor(filter)
-    val total = points.sumOf { it.value }
-    val peak = points.maxOfOrNull { it.value } ?: 0L
+    if (activeFilters.isEmpty()) return
     val ctx = LocalContext.current
-    val unitSuffix = if (filter == NotificationFilter.ZAPS) " sats" else ""
-    val totalStr = if (filter == NotificationFilter.ZAPS) {
-        com.wisp.app.ui.util.AmountFormatter.formatShort(total, ctx)
-    } else total.toString()
-    val peakStr = if (filter == NotificationFilter.ZAPS) {
-        com.wisp.app.ui.util.AmountFormatter.formatShort(peak, ctx)
-    } else peak.toString()
+    val primaryAccent = if (activeFilters.size == 1) {
+        metricAccentColor(activeFilters.first())
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val seriesColors = activeFilters.associateWith { metricAccentColor(it) }
+    val firstPoints = seriesMap[activeFilters.first()].orEmpty()
+    val hasMixedUnits = NotificationFilter.ZAPS in activeFilters && activeFilters.size > 1
+    val sharedMaxCount = if (!hasMixedUnits) {
+        activeFilters.maxOfOrNull { f -> seriesMap[f]?.maxOfOrNull { it.value } ?: 0L }?.coerceAtLeast(1L) ?: 1L
+    } else 1L
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -2594,28 +2569,46 @@ private fun NotificationActivityChartCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    painter = painterResource(metricDrawableRes(filter)),
-                    contentDescription = null,
-                    tint = Color.Unspecified,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "${stringResource(filter.labelResId)} · ${timeframe.label}",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = accent
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "($totalStr$unitSuffix · peak $peakStr$unitSuffix)",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = timeframe.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    activeFilters.take(6).forEach { f ->
+                        val pts = seriesMap[f].orEmpty()
+                        val total = pts.sumOf { it.value }
+                        val valueStr = if (f == NotificationFilter.ZAPS) {
+                            com.wisp.app.ui.util.AmountFormatter.formatShort(total, ctx)
+                        } else total.toString()
+                        val col = seriesColors[f] ?: primaryAccent
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(col)
+                            )
+                            Text(
+                                text = valueStr,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                color = col,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -2632,13 +2625,12 @@ private fun NotificationActivityChartCard(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(82.dp)
+                    .height(86.dp)
             ) {
                 val w = size.width
                 val h = size.height
-                if (w <= 0f || h <= 0f || points.isEmpty()) return@Canvas
+                if (w <= 0f || h <= 0f || firstPoints.isEmpty()) return@Canvas
 
-                // Subtle 3 horizontal guide lines
                 listOf(0.25f, 0.55f, 0.88f).forEach { frac ->
                     val y = h * frac
                     drawLine(
@@ -2649,62 +2641,74 @@ private fun NotificationActivityChartCard(
                     )
                 }
 
-                val maxVal = peak.coerceAtLeast(1L).toFloat()
-                val slotW = w / points.size
-                val barW = (slotW * 0.56f).coerceAtLeast(3.dp.toPx())
                 val baseline = h - 4.dp.toPx()
                 val usableH = (baseline - 8.dp.toPx()).coerceAtLeast(4f)
-                val linePath = Path()
-                val fillPath = Path()
+                val isSingle = activeFilters.size == 1
 
-                points.forEachIndexed { i, pt ->
-                    val frac = pt.value.toFloat() / maxVal
-                    val barH = if (pt.value > 0L) (frac * usableH).coerceAtLeast(3.dp.toPx()) else 0f
-                    val cx = slotW * i + slotW / 2f
-                    val topY = baseline - barH
-                    if (barH > 0f) {
-                        drawRoundRect(
-                            color = accent.copy(alpha = 0.28f),
-                            topLeft = Offset(cx - barW / 2f, topY),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                        )
-                    }
-                    if (i == 0) {
-                        linePath.moveTo(cx, topY)
-                        fillPath.moveTo(cx, baseline)
-                        fillPath.lineTo(cx, topY)
-                    } else {
-                        linePath.lineTo(cx, topY)
-                        fillPath.lineTo(cx, topY)
-                    }
-                    if (i == points.lastIndex) {
-                        fillPath.lineTo(cx, baseline)
-                        fillPath.close()
-                    }
-                }
+                activeFilters.forEach { f ->
+                    val pts = seriesMap[f].orEmpty()
+                    if (pts.isEmpty()) return@forEach
+                    val accent = seriesColors[f] ?: primaryAccent
+                    val seriesPeak = pts.maxOfOrNull { it.value } ?: 0L
+                    val maxVal = if (hasMixedUnits) seriesPeak.coerceAtLeast(1L).toFloat()
+                    else sharedMaxCount.toFloat()
+                    val slotW = w / pts.size
+                    val barW = (slotW * 0.52f).coerceAtLeast(3.dp.toPx())
+                    val linePath = Path()
+                    val fillPath = Path()
 
-                drawPath(
-                    path = fillPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0.01f))
-                    )
-                )
-                drawPath(
-                    path = linePath,
-                    color = accent,
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                )
-
-                points.forEachIndexed { i, pt ->
-                    if (pt.value > 0L) {
+                    pts.forEachIndexed { i, pt ->
+                        val frac = if (seriesPeak > 0L) pt.value.toFloat() / maxVal else 0f
+                        val barH = if (pt.value > 0L) (frac * usableH).coerceAtLeast(3.dp.toPx()) else 0f
                         val cx = slotW * i + slotW / 2f
-                        val topY = baseline - (pt.value.toFloat() / maxVal) * usableH
-                        drawCircle(
-                            color = accent,
-                            radius = if (pt.value == peak) 3.5.dp.toPx() else 2.2.dp.toPx(),
-                            center = Offset(cx, topY)
+                        val topY = baseline - barH
+                        if (isSingle && barH > 0f) {
+                            drawRoundRect(
+                                color = accent.copy(alpha = 0.28f),
+                                topLeft = Offset(cx - barW / 2f, topY),
+                                size = Size(barW, barH),
+                                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                            )
+                        }
+                        if (i == 0) {
+                            linePath.moveTo(cx, topY)
+                            fillPath.moveTo(cx, baseline)
+                            fillPath.lineTo(cx, topY)
+                        } else {
+                            linePath.lineTo(cx, topY)
+                            fillPath.lineTo(cx, topY)
+                        }
+                        if (i == pts.lastIndex) {
+                            fillPath.lineTo(cx, baseline)
+                            fillPath.close()
+                        }
+                    }
+
+                    drawPath(
+                        path = fillPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                accent.copy(alpha = if (isSingle) 0.24f else 0.12f),
+                                accent.copy(alpha = 0.01f)
+                            )
                         )
+                    )
+                    drawPath(
+                        path = linePath,
+                        color = accent,
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+
+                    pts.forEachIndexed { i, pt ->
+                        if (pt.value > 0L) {
+                            val cx = slotW * i + slotW / 2f
+                            val topY = baseline - (pt.value.toFloat() / maxVal) * usableH
+                            drawCircle(
+                                color = accent,
+                                radius = if (pt.value == seriesPeak) 3.2.dp.toPx() else 2.0.dp.toPx(),
+                                center = Offset(cx, topY)
+                            )
+                        }
                     }
                 }
             }
@@ -2714,7 +2718,7 @@ private fun NotificationActivityChartCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                points.filter { it.label.isNotEmpty() }.forEach { pt ->
+                firstPoints.filter { it.label.isNotEmpty() }.forEach { pt ->
                     Text(
                         text = pt.label,
                         fontFamily = FontFamily.Monospace,

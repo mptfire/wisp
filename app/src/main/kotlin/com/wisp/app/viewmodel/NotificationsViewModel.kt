@@ -272,6 +272,10 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
     private val _enabledTypes = MutableStateFlow(loadEnabledTypes())
     val enabledTypes: StateFlow<Set<NotificationFilter>> = _enabledTypes
 
+    /** In-memory summary-bar toggle selection (never mutates persisted Settings prefs). */
+    private val _selectedSummaryFilters = MutableStateFlow<Set<NotificationFilter>>(emptySet())
+    val selectedSummaryFilters: StateFlow<Set<NotificationFilter>> = _selectedSummaryFilters
+
     private val _chatRoomsEnabled = MutableStateFlow(settingsPrefs.getBoolean(PREF_CHAT_ROOMS_NOTIF_ENABLED, true))
     val chatRoomsEnabled: StateFlow<Boolean> = _chatRoomsEnabled
 
@@ -413,6 +417,7 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         _selectedList.value = null
         _audienceFilter.value = NotificationAudienceFilter.HOME
         _timeframe.value = NotificationTimeframe.H24
+        _selectedSummaryFilters.value = emptySet()
         _collapsedItemIds.value = emptySet()
         _expandedItemId.value = null
         _scopedFlatNotifications.value = emptyList()
@@ -557,11 +562,17 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
             combine(
                 _scopedFlatNotifications,
                 _enabledTypes,
-                _chatRoomsEnabled
-            ) { scoped, enabled, chatEnabled ->
+                _chatRoomsEnabled,
+                _selectedSummaryFilters
+            ) { scoped, enabled, chatEnabled, summarySelected ->
                 collapseSameActorZapSpam(
                     scoped
-                        .filter { isItemEnabled(it, enabled, chatEnabled) }
+                        .filter { item ->
+                            val passesSettings = isItemEnabled(item, enabled, chatEnabled)
+                            if (!passesSettings) return@filter false
+                            if (summarySelected.isEmpty()) true
+                            else isItemEnabled(item, summarySelected, false)
+                        }
                         .sortedByDescending { it.timestamp }
                 )
             }.collect { filtered -> _filteredFlatNotifications.value = filtered }
@@ -638,22 +649,16 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         saveEnabledTypes(current)
     }
 
-    /** Multi-select toggle used by the Notifications summary bar; never drops below 1 active type unless user explicitly clears. */
-    fun enableAllTypes() {
-        _enabledTypes.value = ALL_TYPES
-        saveEnabledTypes(ALL_TYPES)
+    /** Independent 1-tap toggle for the 6 Notifications summary icons (in-memory only; never clobbers Settings). */
+    fun toggleSummaryFilter(filter: NotificationFilter) {
+        val current = _selectedSummaryFilters.value
+        _selectedSummaryFilters.value = if (filter in current) current - filter else current + filter
     }
 
     fun toggleChatRooms() {
         val newValue = !_chatRoomsEnabled.value
         _chatRoomsEnabled.value = newValue
         settingsPrefs.edit().putBoolean(PREF_CHAT_ROOMS_NOTIF_ENABLED, newValue).apply()
-    }
-
-    /** Show only this notification type (single atomic update, no intermediate empty state). */
-    fun isolateType(type: NotificationFilter) {
-        _enabledTypes.value = setOf(type)
-        saveEnabledTypes(setOf(type))
     }
 
     fun enableAll() {

@@ -148,6 +148,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import com.wisp.app.ui.theme.WispThemeColors
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Photo
@@ -199,7 +200,8 @@ fun FeedScreen(
     pendingScrollToTop: Boolean = false,
     onScrollToTopConsumed: () -> Unit = {},
     pendingFeedPicker: UnifiedFeedChoice? = null,
-    onPendingFeedPickerConsumed: () -> Unit = {}
+    onPendingFeedPickerConsumed: () -> Unit = {},
+    onManageEmojiPacks: (() -> Unit)? = null
 ) {
     val feed by viewModel.feed.collectAsState()
     val feedType by viewModel.feedType.collectAsState()
@@ -1051,17 +1053,10 @@ fun FeedScreen(
         }
 
     if (showEmojiLibrary) {
-        val sheetUnicodeEmojis by viewModel.customEmojiRepo.unicodeEmojis.collectAsState()
-        EmojiLibrarySheet(
-            currentEmojis = sheetUnicodeEmojis,
-            onAddEmojis = { emojis ->
-                emojis.forEach { viewModel.customEmojiRepo.addUnicodeEmoji(it) }
-                if (emojis.isNotEmpty()) {
-                    pendingEmojiReactCallback?.invoke(emojis.first())
-                }
-                pendingEmojiReactCallback = null
-            },
-            onDismiss = { showEmojiLibrary = false; pendingEmojiReactCallback = null }
+        com.wisp.app.ui.component.WispEmojiPickerSheet(
+            customEmojiRepo = viewModel.customEmojiRepo,
+            onOpenManagePacks = onManageEmojiPacks,
+            onDismiss = { showEmojiLibrary = false }
         )
     }
 }
@@ -2511,13 +2506,25 @@ private fun ForYouSourcesBar(
                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
             ) {
-                Text(
-                    text = source.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                if (source == com.wisp.app.repo.ForYouSource.FAVORITES) {
+                    Icon(
+                        imageVector = if (selected) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = source.label,
+                        tint = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = source.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
     }

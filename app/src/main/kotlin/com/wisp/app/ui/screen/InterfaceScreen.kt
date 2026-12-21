@@ -110,6 +110,7 @@ import com.wisp.app.repo.LiveProbeResult
 import com.wisp.app.repo.LiveStream
 import com.wisp.app.repo.LocaleRepository
 import com.wisp.app.repo.TranslationRepository
+import com.wisp.app.ui.theme.isLight
 import com.wisp.app.ui.theme.wispSwitchColors
 import com.wisp.app.viewmodel.NotificationFilter
 import com.wisp.app.viewmodel.NotificationsViewModel
@@ -175,6 +176,7 @@ fun InterfaceScreen(
     val mobileDataSaving by InterfacePreferences.mobileDataSavingFlow(application).collectAsState()
     var mediaLayout by remember { mutableStateOf(interfacePrefs.getMediaLayoutStyle()) }
     var liveStreamsHidden by remember { mutableStateOf(interfacePrefs.isLiveStreamsHidden()) }
+    var youtubeInAppPlayer by remember { mutableStateOf(interfacePrefs.isYoutubeInAppPlayerEnabled()) }
     var notifFeedStyle by remember { mutableStateOf(interfacePrefs.getNotificationFeedStyle()) }
     var translationEnabled by remember { mutableStateOf(interfacePrefs.isTranslationEnabled()) }
     var autoTranslate by remember { mutableStateOf(interfacePrefs.isAutoTranslate()) }
@@ -188,7 +190,7 @@ fun InterfaceScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val isLightTheme = MaterialTheme.colorScheme.isLight
     val accentInterface = MaterialTheme.colorScheme.primary
     val accentNetwork = if (isLightTheme) Color(0xFF0369A1) else Color(0xFF38BDF8)
     val accentSafety = if (isLightTheme) Color(0xFF047857) else Color(0xFF34D399)
@@ -1057,6 +1059,17 @@ fun InterfaceScreen(
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 SettingsSwitchRow(
+                                    title = "Play YouTube links in-app",
+                                    subtitle = "Open YouTube links in a modal youtube-nocookie player when Tor is off (otherwise opens externally).",
+                                    checked = youtubeInAppPlayer,
+                                    onCheckedChange = {
+                                        youtubeInAppPlayer = it
+                                        interfacePrefs.setYoutubeInAppPlayerEnabled(it)
+                                        onChanged()
+                                    }
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                SettingsSwitchRow(
                                     title = stringResource(R.string.settings_mobile_data_saving),
                                     subtitle = stringResource(R.string.settings_mobile_data_saving_desc),
                                     checked = mobileDataSaving,
@@ -1232,7 +1245,7 @@ fun InterfaceScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    val statusGreen = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
+                                    val statusGreen = if (isLightTheme) {
                                         Color(0xFF047857)
                                     } else {
                                         Color(0xFF34D399)
@@ -1268,7 +1281,7 @@ fun InterfaceScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         val isOnline = bunkerStatus.connectedRelays > 0
-                                        val statusGreen = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
+                                        val statusGreen = if (isLightTheme) {
                                             Color(0xFF047857)
                                         } else {
                                             Color(0xFF34D399)

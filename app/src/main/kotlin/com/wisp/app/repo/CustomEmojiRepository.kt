@@ -23,6 +23,9 @@ class CustomEmojiRepository(private val context: Context, pubkeyHex: String? = n
     private val _ownSets = MutableStateFlow<List<EmojiSet>>(emptyList())
     val ownSets: StateFlow<List<EmojiSet>> = _ownSets
 
+    private val _userPacks = MutableStateFlow<List<EmojiSet>>(emptyList())
+    val userPacks: StateFlow<List<EmojiSet>> = _userPacks
+
     private val emojiSets = java.util.concurrent.ConcurrentHashMap<String, EmojiSet>()
 
     private val _resolvedEmojis = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -42,18 +45,11 @@ class CustomEmojiRepository(private val context: Context, pubkeyHex: String? = n
     private var ownerPubkey: String? = pubkeyHex
 
     companion object {
-        private val DEFAULT_UNICODE_EMOJIS = listOf("\uD83E\uDDE1", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83E\uDD19", "\uD83D\uDE80", "\uD83E\uDD17", "\uD83D\uDE02", "\uD83D\uDE22", "\uD83D\uDC68\u200D\uD83D\uDCBB", "\uD83D\uDC40", "\u2705", "\uD83E\uDD21", "\uD83D\uDC38", "\uD83D\uDC80", "\u26A1", "\uD83D\uDE4F", "\uD83C\uDF46")
-        private val OLD_DEFAULT_UNICODE_EMOJIS = listOf("\u2764\uFE0F", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83E\uDD19", "\uD83D\uDE80")
+        private val DEFAULT_UNICODE_EMOJIS = BuiltinEmotes.DEFAULT_UNICODE_EMOJIS
+        private val OLD_DEFAULT_UNICODE_EMOJIS = BuiltinEmotes.OLD_DEFAULT_UNICODE_EMOJIS
 
-        // Built-in animated Pepe NIP-30 emotes (parity with firewisp-web customEmotes.ts)
-        val BUILTIN_ANIMATED_PEPE_EMOTES: Map<String, String> = linkedMapOf(
-            "pepejam" to "https://firewisp.de/emotes/webp/pepejam.webp",
-            "pepeclap" to "https://firewisp.de/emotes/webp/pepeclap.webp",
-            "pepefire" to "https://firewisp.de/emotes/webp/pepefire.webp",
-            "pepelaugh" to "https://firewisp.de/emotes/webp/pepelaugh.webp",
-            "pepesip" to "https://firewisp.de/emotes/webp/pepesip.webp",
-            "pepeheart" to "https://firewisp.de/emotes/webp/pepeheart.webp"
-        )
+        // Verified live animated Pepe NIP-30 emotes (single source of truth in BuiltinEmotes.kt)
+        val BUILTIN_ANIMATED_PEPE_EMOTES: Map<String, String> = BuiltinEmotes.ANIMATED_PEPE_MAP
 
         private fun prefsName(pubkeyHex: String?): String =
             if (pubkeyHex != null) "wisp_custom_emoji_$pubkeyHex" else "wisp_custom_emoji"
@@ -90,27 +86,42 @@ class CustomEmojiRepository(private val context: Context, pubkeyHex: String? = n
     }
 
     fun resolveEmojis() {
-        val map = mutableMapOf<String, String>()
+        val map = LinkedHashMap<String, String>()
+        val packs = mutableListOf<EmojiSet>()
         // Direct emojis from user's kind 10030
-        _userEmojiList.value?.emojis?.forEach { emoji ->
-            if (emoji.url.isNotBlank()) {
-                map[emoji.shortcode] = emoji.url
-            }
+        val direct = _userEmojiList.value?.emojis?.filter { it.url.isNotBlank() }.orEmpty()
+        if (direct.isNotEmpty()) {
+            direct.forEach { emoji -> map[emoji.shortcode] = emoji.url }
+            packs.add(EmojiSet(pubkey = ownerPubkey.orEmpty(), dTag = "_direct", title = "My Custom Emojis", emojis = direct, createdAt = 0L))
         }
-        // Emojis from referenced sets
+        // Emojis from referenced sets (grouped by set)
+        val seenKeys = mutableSetOf<String>()
         _userEmojiList.value?.setReferences?.forEach { ref ->
             val parsed = Nip30.parseSetReference(ref)
             if (parsed != null) {
                 val key = "${parsed.second}:${parsed.third}"
-                emojiSets[key]?.emojis?.forEach { emoji ->
-                    map.putIfAbsent(emoji.shortcode, emoji.url)
+                val set = emojiSets[key]
+                if (set != null && seenKeys.add(key)) {
+                    if (set.emojis.isNotEmpty()) packs.add(set)
+                    set.emojis.forEach { emoji ->
+                        map.putIfAbsent(emoji.shortcode, emoji.url)
+                    }
                 }
             }
         }
-        // Built-in animated Pepe emotes (user overrides win via putIfAbsent)
-        BUILTIN_ANIMATED_PEPE_EMOTES.forEach { (shortcode, url) ->
+        // Own authored sets not yet in references
+        _ownSets.value.forEach { set ->
+            val key = "${set.pubkey}:${set.dTag}"
+            if (seenKeys.add(key) && set.emojis.isNotEmpty()) {
+                packs.add(set)
+                set.emojis.forEach { emoji -> map.putIfAbsent(emoji.shortcode, emoji.url) }
+            }
+        }
+        // Built-in animated Pepe + Fire Wisp emotes (user overrides win via putIfAbsent)
+        BuiltinEmotes.ALL_BUILTIN_MAP.forEach { (shortcode, url) ->
             map.putIfAbsent(shortcode, url)
         }
+        _userPacks.value = packs
         _resolvedEmojis.value = map
         recomputeSortedEmojis()
     }
@@ -173,6 +184,7 @@ class CustomEmojiRepository(private val context: Context, pubkeyHex: String? = n
     fun clear() {
         _userEmojiList.value = null
         _ownSets.value = emptyList()
+        _userPacks.value = emptyList()
         emojiSets.clear()
         _resolvedEmojis.value = emptyMap()
         eventEmojiCache.evictAll()
