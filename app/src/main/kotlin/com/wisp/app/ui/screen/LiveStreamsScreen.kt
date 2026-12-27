@@ -106,6 +106,7 @@ fun LiveStreamsScreen(
     var showListPickerDialog by remember { mutableStateOf(false) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showNsfw by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         onRefresh()
@@ -131,7 +132,7 @@ fun LiveStreamsScreen(
         }
     }
 
-    val filteredStreams = remember(streams, audienceFilter, selectedList, searchQuery) {
+    val baseFilteredStreams = remember(streams, audienceFilter, selectedList, searchQuery) {
         val byAudience = when (audienceFilter) {
             LiveStreamAudienceFilter.ALL -> streams
             LiveStreamAudienceFilter.YOUR_FEED -> streams.filter { s ->
@@ -164,6 +165,12 @@ fun LiveStreamsScreen(
                 (s.activity.summary?.lowercase()?.contains(q) == true) ||
                 hostName.contains(q)
         }
+    }
+    val hiddenNsfwCount = remember(baseFilteredStreams) {
+        baseFilteredStreams.count { it.activity.isNsfw }
+    }
+    val filteredStreams = remember(baseFilteredStreams, showNsfw) {
+        if (showNsfw) baseFilteredStreams else baseFilteredStreams.filterNot { it.activity.isNsfw }
     }
 
     Scaffold(
@@ -336,8 +343,15 @@ fun LiveStreamsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(16.dp))
-                        Button(onClick = onRefresh) {
-                            Text("Refresh")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onRefresh) {
+                                Text("Refresh")
+                            }
+                            if (!showNsfw && hiddenNsfwCount > 0) {
+                                TextButton(onClick = { showNsfw = true }) {
+                                    Text("Show $hiddenNsfwCount NSFW")
+                                }
+                            }
                         }
                     }
                 }
@@ -357,6 +371,40 @@ fun LiveStreamsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    if (hiddenNsfwCount > 0 || showNsfw) {
+                        item(key = "nsfw-filter-row") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (showNsfw) {
+                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                    },
+                                    modifier = Modifier.clickable { showNsfw = !showNsfw }
+                                ) {
+                                    Text(
+                                        text = if (showNsfw) {
+                                            "NSFW: Shown ($hiddenNsfwCount)"
+                                        } else {
+                                            "NSFW: Hidden ($hiddenNsfwCount)"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (showNsfw) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (probeResults.isNotEmpty()) {
                         item(key = "probe-summary") {
                             val liveCount = probeResults.values.count { it == LiveProbeResult.LIVE }

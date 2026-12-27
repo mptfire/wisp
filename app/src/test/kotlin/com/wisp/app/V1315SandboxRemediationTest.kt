@@ -200,7 +200,7 @@ class V1315SandboxRemediationTest {
         assertEquals("42", getA.getString("value"))
         assertTrue(getB.isNull("value"))
 
-        // Amethyst-style inline prompt suppression auto-rejects signing
+        // Inline prompt suppression auto-rejects signing
         val inlineSign = JSONObject(
             dispatcherA.handleEnvelope("""{"id":5,"type":"keys.signEvent","payload":{"event":{"kind":1,"content":"hi"}}}""")!!
         )
@@ -247,13 +247,18 @@ class V1315SandboxRemediationTest {
     }
 
     @Test
-    fun `all 11 FireWispNappletCatalog entries decode cleanly to kind 35129 AddressRef`() {
-        assertEquals(11, FireWispNappletCatalog.games.size)
+    fun `all 13 FireWispNappletCatalog entries decode cleanly to supported manifest AddressRef`() {
+        assertEquals(13, FireWispNappletCatalog.games.size)
+        val seenDTags = mutableSetOf<String>()
         FireWispNappletCatalog.games.forEach { game ->
             val decoded = Nip19.decodeNostrUri("nostr:${game.naddr}") as? NostrUriData.AddressRef
             assertNotNull("Failed to decode naddr for ${game.id}", decoded)
-            assertEquals("Wrong kind for ${game.id}", KIND_NAPPLET_NAMED_MANIFEST, decoded!!.kind)
-            assertEquals("Wrong dTag for ${game.id}", "firewisp-${game.id}", decoded.dTag)
+            val kind = decoded!!.kind
+            assertTrue(
+                "Unsupported kind $kind for ${game.id}",
+                kind != null && NappletLoader.isSupportedManifestKind(kind)
+            )
+            assertTrue("Duplicate dTag ${decoded.dTag}", seenDTags.add(decoded.dTag))
             assertTrue("Missing author for ${game.id}", !decoded.author.isNullOrBlank())
         }
     }

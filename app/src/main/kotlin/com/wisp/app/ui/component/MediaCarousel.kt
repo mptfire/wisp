@@ -125,6 +125,9 @@ private fun CarouselTile(
         }
     }
 
+    val mediaSettings = LocalMediaSettings.current
+    var manuallyLoaded by remember(meta.url) { mutableStateOf(false) }
+    val allowTileImage = mediaSettings.autoLoadMedia || manuallyLoaded
     val placeholder = rememberMediaPlaceholderPainter(meta.thumbhash, meta.blurhash, meta.dimension)
     val tileShape = RoundedCornerShape(12.dp)
 
@@ -135,7 +138,9 @@ private fun CarouselTile(
             .clip(tileShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable {
-                if (hasError && item !is CarouselItem.Video) {
+                if (!allowTileImage && item !is CarouselItem.Video) {
+                    manuallyLoaded = true
+                } else if (hasError && item !is CarouselItem.Video) {
                     hasError = false
                     retryKey++
                 } else {
@@ -146,38 +151,63 @@ private fun CarouselTile(
     ) {
         when (item) {
             is CarouselItem.Image, is CarouselItem.Unknown -> {
-                key(retryKey) {
-                    AsyncImage(
-                        model = meta.url,
-                        contentDescription = meta.alt,
-                        contentScale = ContentScale.Crop,
-                        placeholder = placeholder,
-                        error = placeholder,
-                        onLoading = { hasError = false },
-                        onSuccess = { hasError = false },
-                        onError = { hasError = true },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                if (hasError) {
+                if (!allowTileImage) {
+                    if (placeholder != null) {
+                        Image(
+                            painter = placeholder,
+                            contentDescription = meta.alt,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Retry loading image",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Load image",
+                            tint = if (placeholder != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(28.dp)
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Tap to retry",
+                            text = "Tap to load",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (placeholder != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                } else {
+                    key(retryKey) {
+                        AsyncImage(
+                            model = meta.url,
+                            contentDescription = meta.alt,
+                            contentScale = ContentScale.Crop,
+                            placeholder = placeholder,
+                            error = placeholder,
+                            onLoading = { hasError = false },
+                            onSuccess = { hasError = false },
+                            onError = { hasError = true },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (hasError) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Retry loading image",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Tap to retry",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
             is CarouselItem.Video -> {
-                if (meta.image != null) {
+                if (meta.image != null && allowTileImage) {
                     // Uploader-provided preview frame (NIP-92 imeta "image")
                     AsyncImage(
                         model = meta.image,

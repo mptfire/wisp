@@ -18,13 +18,13 @@ class ArticlePreviewTextTest {
 
             | Client | Status |
             | --- | --- |
-            | Amethyst | Working |
+            | ClientA | Working |
 
             Most clients **still** miss [BUD-10](https://example.com/bud10). ![chart](https://x/y.png)
-            - Amethyst works
+            - ClientA works
         """.trimIndent()
         assertEquals(
-            "Most clients still miss BUD-10. Amethyst works",
+            "Most clients still miss BUD-10. ClientA works",
             articlePreviewText("BUD-10 Client Adoption Status", "BUD-10 client adoption status", content)
         )
     }
@@ -43,11 +43,11 @@ class ArticlePreviewTextTest {
 
             | Client | Platform | Status | Evidence |
             | --- | --- | --- | --- |
-            | **Amethyst** | Android | ✅ Working | [1](https://x) |
+            | **ClientA** | Android | ✅ Working | [1](https://x) |
             | Wisp | Android | ❌ Not yet | none |
         """.trimIndent()
         assertEquals(
-            "Amethyst \u00b7 Android \u00b7 ✅ Working\nWisp \u00b7 Android \u00b7 ❌ Not yet",
+            "ClientA \u00b7 Android \u00b7 ✅ Working\nWisp \u00b7 Android \u00b7 ❌ Not yet",
             articlePreviewText("T", "T", content)
         )
     }

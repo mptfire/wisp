@@ -1,8 +1,25 @@
+## Fire Wisp 1.3.17 (versionCode 108)
+
+- **Arcade Beta — Multi-File NAPP Support (`kind: 35130`) + 2 New Games**:
+  - Added native sandboxed multi-file NAPP (`kind: 35130`) loading, fail-closed per-asset SHA-256 verification, offline Blossom caching, isolated per-account `localStorage` shim, and prompt-gated `window.nostr` support to `NappletLoader` and `NappletPlayerScreen`.
+  - Added **Operation Citadel** (89 verified assets) and **Nostr Snow Void** (5 verified assets) to Fire Wisp Arcade (13 playable games total).
+- **Crash, Lightning Zaps, Video & Metered Mobile Data Fixes**:
+  - Fixed a Main-thread crash when an external signer rejects automatic `kind: 10050` DM relay publishing or relay/profile/reply signing.
+  - Fixed Lightning zap invoice validation for hosted lightning-address providers that return provider-chosen tag-23 description hashes while preserving strict msat-exact amount, checksum, payment hash, and expiry checks.
+  - Fixed feed refreshes unexpectedly auto-playing paused videos, restored the fullscreen video progress bar on Android 16 / edge-to-edge displays, and wired Mobile Data Saver reactively across feed images, videos, link previews, and NIP-11 prefetches.
+- **Note, Profile, Notifications & Composer Upgrades**:
+  - Removed the tiny reaction expand arrow on notes and rendered inline reaction emoji chips (Unicode + NIP-30 custom emotes + counts) directly inside notes; added **Share as image** and **Copy note text** to the note menu.
+  - Added 1-tap **FireWisp Favorites** heart toggles (`kind: 30000` `firewisp-favorites`) on notes and profiles, clickable **Following / Followers** counts on profiles, a **Compact / Expanded** density toggle on the Notifications top bar, and an **Emoji & Custom Emoji picker** button on New Post, Gallery, and inline Replies.
+- **Protocol, Spam & Security Hardening**:
+  - Added notification kinds `16` (generic reposts) and `1311` (live-chat mentions/replies), Live Streams NSFW filtering (hidden by default), ETH-drop / `evmorbit` deterministic spam rules, dead `wss://nos.lol` removal, Fire Wisp protocol branding (`client` tags + `User-Agent`), and strict NIP-5D manifest/SSRF/CSP/Tor hardening.
+
+---
+
 ## Fire Wisp 1.3.16 (versionCode 107)
 
 - **Notifications Overhaul & Grouped-by-Note View**:
   - Removed duplicate per-type Notification Filter toggles from Settings (leaving **Feed style**, **Notification sound**, and **Chat rooms**), cleared stale legacy filter preferences without touching notification sound settings, and fixed group-chat notifications disappearing when summary filters are active.
-  - Added a persisted **Grouped-by-Note / Flat** toggle button right next to Mobile Data on Notifications: collapses multi-zap, repost, and reaction bursts on the same note into Amethyst-style grouped cards with total sats, zapper avatars + individual sat chips, and an expandable full zapper breakdown.
+  - Added a persisted **Grouped-by-Note / Flat** toggle button right next to Mobile Data on Notifications: collapses multi-zap, repost, and reaction bursts on the same note into grouped activity cards with total sats, zapper avatars + individual sat chips, and an expandable full zapper breakdown.
 - **Faster Startup & Relay Reliability**:
   - Fixed rapid open-then-kick relay cycles from resetting backoff every 3 seconds (now resets only after a stable 30s session, with cooldowns for non-WebSocket HTTP `200`/`404`/`410`, `429`, and repeated DNS failures).
   - Reduced concurrent inbox relay subscriptions below the 10-subscription cap (removing duplicate zap engagement and background live-stream discovery subs, auto-closing `"relay-lists"`, and splitting `"notif"` into separate replies/zaps and reposts/reactions filters so reaction bursts never evict replies or zaps).
@@ -19,14 +36,14 @@
 
 - **Arcade Beta — 11 In-App Sandboxed NIP-5D Napplets**:
   - Added a native virtual-origin (`https://<sha256>.napplet.localhost/index.html`) NIP-5D runtime (`NappletLoader`, `NappletPlayerScreen`, `ArcadeScreen`) with fail-closed SHA-256 verification, offline bundle caching, strict CSP (`connect-src 'none'`), HTTP 403 fail-closed interception on all external URLs, isolated per-account/per-game storage, host theme bridging, and explicit confirmation prompts for signing/publishing.
-  - Upgraded `ArcadeScreen` to Amethyst-style feed cards with 16:9 tappable preview stages, true full-screen `Dialog` gameplay, and collapsible sandbox permission summaries.
+  - Upgraded `ArcadeScreen` to feed-style Napplet cards with 16:9 tappable preview stages, true full-screen `Dialog` gameplay, and collapsible sandbox permission summaries.
 - **Notifications Overhaul & Multi-Series Activity Chart**:
-  - Replaced the single-select notification filter with 6 vivid, independent toggle icons that plot all selected notification types together on a 10-second Amethyst-style multi-series activity chart without mutating persisted Settings preferences.
+  - Replaced the single-select notification filter with 6 vivid, independent toggle icons that plot all selected notification types together on a 10-second multi-series activity chart without mutating persisted Settings preferences.
   - Fixed Notifications account-switch state reset (`A3`), live follow/WoT audience filter re-evaluation (`A5`), and renamed the default Notifications selector to **Your Feed**.
 - **Animated Pepes, Fire Wisp Emotes & Chat Smiley Picker**:
   - Bundled 7 live animated Pepes and 34 Fire Wisp emotes alongside user NIP-30 packs in a unified pack-first `WispEmojiPickerSheet`, and added a quick smiley/emote picker button (`StandardLiveChatEmotePopup`) to 1:1 DM, Group Chat, and Live Stream composers.
 - **Navigation, Top-Bar Menus, Media & Scheduled Posts**:
-  - Hardened drawer locking so the side menu never opens on cold start or when returning from system PiP; replaced the `FireWisp Favorites` pill with a heart icon; switched to slim, high-contrast Amethyst-style top-bar dropdowns with Ember Light mode fixes (adaptive white logo container and high-contrast status green).
+  - Hardened drawer locking so the side menu never opens on cold start or when returning from system PiP; replaced the `FireWisp Favorites` pill with a heart icon; switched to slim, high-contrast top-bar dropdowns with Ember Light mode fixes (adaptive white logo container and high-contrast status green).
   - Added expandable in-place Search and Mobile Data Saver toggles across all 5 top-level tabs, upgraded DM creation (`New Message` 1:1 DM / Group DM + direct `npub1` lookup), simplified YouTube links to clean external cards, added Scheduled Posts with expiry / missed-window draft recovery, and sped up live-stream chat sends.
 - **Tor, Coil 3 Image Reliability, Spam & Security Hardening**:
   - Fixed a Coil 3 `NetworkFetcher.Factory` lazy client-caching bug by delegating image requests through a live `okhttp3.Call.Factory`, ensuring Tor toggles rotate image clients immediately and auto-retry any mid-switch failed images with a `Tap to retry` fallback.
@@ -93,7 +110,7 @@
   - Added two-stage ObjectBox feed seeding (~100 newest notes immediately, ~1,900 backfill in background), `@Volatile` process-wide `EncryptedSharedPreferences` singleton caching in `KeyRepository`, lazy scoping of 5 non-home ViewModels out of root `WispNavHost`, and deferred `TorManager`/`ZapSender` boot initialization.
   - Added `beginInstantLogout` + serialized `awaitAccountSwitch()` so logout transitions immediately without blocking the main thread.
 - **Login & Splash Overhaul**:
-  - Replaced the pre-login Primal 300-avatar collage and 5-screen onboarding tutorial with a static matte dark gradient, a centered top e-ink Bitcoin Block Clock, and direct 1-tap **Amber / Amethyst** external signer buttons with real launcher icons (plus `"Other signer apps"` picker when additional signers are installed).
+  - Replaced the pre-login 300-avatar collage and 5-screen onboarding tutorial with a static matte dark gradient, a centered top e-ink Bitcoin Block Clock, and direct 1-tap NIP-55 / NIP-46 external signer buttons with real launcher icons (plus `"Other signer apps"` picker when additional signers are installed).
 - **Home Top Bar, Side Drawer & Block Clock**:
   - Refactored the Home top bar into a single 48dp row splitting a dedicated **`Home`** pill (with Home icon) from the **`Follows ▾`** feed dropdown plus a 1-tap **Data Saver** toggle, added **Home** (`For You`) + **Feeds** (`Follows`) and **`NWC`** wallet CTA to the drawer, and added a right-aligned 7-tile matte e-ink Bitcoin Block Clock in **Notifications** and above the **Compose** text box.
 - **Profile `Feed` Tab & Repost Separation**:
@@ -139,7 +156,7 @@
   - Added a dedicated **Live Streams** item under `Feeds` in the side drawer with a live count badge and full directory screen (`LiveStreamsScreen`).
   - Updated the top `LIVE` preview bar (`LiveNowRow`) to show all active live streams ranked by Following, Web of Trust, active chatters, and recency instead of hiding streams without recent chat messages.
 - **Profile Web of Trust, Instant Timechain & Cleaner Navigation**:
-  - Added an Amethyst-style WoT badge (`In your network · N vouches` / `Outside your network`) and explicit `Follow`/`Unfollow` pill button on user profiles.
+  - Added a WoT badge (`In your network · N vouches` / `Outside your network`) and explicit `Follow`/`Unfollow` pill button on user profiles.
   - Prewarmed Bitcoin block height in the background with stale-while-revalidate 0ms lookup, displayed block heights on `SentNoteCard`, and extended block-height stamping to kinds `20`, `21`, `22`, `1068`, and `6969`.
   - Removed the `"hidden replies from likely spam accounts"` thread banner and excluded spam/muted/blocked remote replies from reply counts.
   - Updated the Home bottom-bar button so the first press from another tab returns to your last viewed Home thread and the second press pops to the top of Feeds and resets new posts.
@@ -199,10 +216,10 @@
 
 ## Fire Wisp 1.3.0-fork.5 (versionCode 96)
 
-- **Mobile Search Overhaul, Amethyst-Style Operators & WoT Search**:
+- **Mobile Search Overhaul, Structured Operators & WoT Search**:
   - Replaced dead `nostrarchives.com` search/indexer relays with live NIP-50 defaults (`relay.snort.social`, `relay.ditto.pub`, `search.nos.today`) and added `wss://search.brainstorm.world` WoT-ranked search (`observer:<pubkey>`, toggleable in filters).
   - Rebuilt search around instant local-first cache lookup + concurrent streaming `RelayPool.queryRelays` transport (EOSE/CLOSED/disconnect tracking and `finally` `CLOSE` cleanup), unified `All` / `Profiles` / `Notes` tabs without dropping results, and added Tor-aware timeouts.
-  - Added Amethyst-style operators (`from:`, `kind:`, `#tag`, `"phrase"`, `-exclude`, `since:`, `until:`), a `WoT only` client filter chip, persistent active author chip, status/error Retry banner, `kind 30311` `naddr` routing, and an interactive quick-start Search tips card on the empty screen.
+  - Added structured search operators (`from:`, `kind:`, `#tag`, `"phrase"`, `-exclude`, `since:`, `until:`), a `WoT only` client filter chip, persistent active author chip, status/error Retry banner, `kind 30311` `naddr` routing, and an interactive quick-start Search tips card on the empty screen.
 - **Live Stream Chat (`kind 1311`) Reliability (`zap.stream` Parity)**:
   - Normalized plural `relays` and singular `relay`/`r` tags on `kind 30311`, added `"root"` marker on `a` tags and streamer `p` tags, and queried NIP-65 relays for both host and streamer.
   - Added `kind 1311` to NIP-46 `RemoteSignerBridge.DEFAULT_PERMISSIONS`, waited for verified relay `OK true` with optimistic rollback and visible error banner on rejection/offline failure, protected live ephemeral sockets across reconnects, and added `NsecPasteGuard` to the live chat composer.
@@ -237,9 +254,9 @@
     or client-initiated `nostrconnect://` QR / deep-link pairing (NIP-44 v2
     default with transparent NIP-04 fallback, sender verification, and safe
     `https://` `auth_url` approval handling).
-  - Unified external Signer Picker discovers both installed NIP-55 (`nostrsigner:`
-    — Amber, Primal, Cambium) and NIP-46 (`nostrconnect:` — Amethyst's built-in
-    bunker) apps, allowing 1-tap pairing directly from the sign-in screen.
+  - Unified external Signer Picker discovers both installed NIP-55 (`nostrsigner:`)
+    and NIP-46 (`nostrconnect:`) signer apps, allowing 1-tap pairing directly from
+    the sign-in screen.
   - Multi-account encrypted persistence (`SigningMode.BUNKER`), lazy NIP-17 DM
     decryption, Tor-compatible relay routing, and a live ping health check under
     Settings → Keys.

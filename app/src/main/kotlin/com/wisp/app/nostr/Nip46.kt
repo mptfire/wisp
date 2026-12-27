@@ -280,7 +280,7 @@ object Nip46 {
     /**
      * Parses a remote signer's initial pairing message for `nostrconnect://`.
      * Supports both:
-     * - Modern NIP-46 `BunkerResponse`: `{"id":"...","result":"<secret>"}` (e.g. Amethyst, Amber)
+     * - Modern NIP-46 `BunkerResponse`: `{"id":"...","result":"<secret>"}` (e.g. Amber, NIP-46 signers)
      * - Legacy NIP-46 `BunkerRequest`: `{"id":"...","method":"connect","params":["<pubkey>","<secret>"]}`
      * Returns `(remoteSignerPubkeyHex, optionalRequestIdToAck, usedNip04)` or `null` if secret doesn't match.
      */

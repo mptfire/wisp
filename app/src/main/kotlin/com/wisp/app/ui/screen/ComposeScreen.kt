@@ -71,6 +71,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Warning
@@ -135,6 +136,7 @@ import com.wisp.app.repo.PowPreferences
 import com.wisp.app.R
 import com.wisp.app.ui.component.EmojiShortcodePopup
 import com.wisp.app.ui.component.LiveBlockHeightClock
+import com.wisp.app.ui.component.StandardLiveChatEmotePopup
 import com.wisp.app.ui.component.AltTextEditorDialog
 import com.wisp.app.ui.component.EmojiVisualTransformation
 import com.wisp.app.ui.component.MentionOutputTransformation
@@ -452,12 +454,43 @@ fun ComposeScreen(
                         maxLines = 8
                     )
 
-                    // Toolbar row: NSFW, PoW
+                    // Toolbar row: Emoji, NSFW, PoW
                     Spacer(Modifier.height(4.dp))
+                    var showGalleryEmotePicker by remember { mutableStateOf(false) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Box {
+                            IconButton(
+                                onClick = { showGalleryEmotePicker = true },
+                                enabled = countdownSeconds == null
+                            ) {
+                                Icon(
+                                    Icons.Outlined.SentimentSatisfied,
+                                    contentDescription = stringResource(R.string.cd_insert_emoji),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (showGalleryEmotePicker) {
+                                StandardLiveChatEmotePopup(
+                                    resolvedEmojis = resolvedEmojis,
+                                    onSelect = { emoji ->
+                                        val text = content.text
+                                        val start = content.selection.start.coerceIn(0, text.length)
+                                        val end = content.selection.end.coerceIn(start, text.length)
+                                        val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
+                                        val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
+                                        val updated = text.substring(0, start) + insert + text.substring(end)
+                                        val nextCursor = start + insert.length
+                                        viewModel.updateContent(TextFieldValue(updated, androidx.compose.ui.text.TextRange(nextCursor)))
+                                        showGalleryEmotePicker = false
+                                    },
+                                    onDismiss = { showGalleryEmotePicker = false }
+                                )
+                            }
+                        }
+
                         IconButton(onClick = {
                             val nextState = !explicit
                             viewModel.toggleExplicit()
@@ -795,8 +828,9 @@ fun ComposeScreen(
                         }
                     )
 
-                    // Attach row with preview toggle
+                    // Attach row with emoji picker and toggles
                     Spacer(Modifier.height(4.dp))
+                    var showComposeEmotePicker by remember { mutableStateOf(false) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -821,6 +855,36 @@ fun ComposeScreen(
                                 contentDescription = "Blossom library",
                                 tint = MaterialTheme.colorScheme.primary
                             )
+                        }
+
+                        Box {
+                            IconButton(
+                                onClick = { showComposeEmotePicker = true },
+                                enabled = countdownSeconds == null
+                            ) {
+                                Icon(
+                                    Icons.Outlined.SentimentSatisfied,
+                                    contentDescription = stringResource(R.string.cd_insert_emoji),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (showComposeEmotePicker) {
+                                StandardLiveChatEmotePopup(
+                                    resolvedEmojis = resolvedEmojis,
+                                    onSelect = { emoji ->
+                                        val text = content.text
+                                        val start = content.selection.start.coerceIn(0, text.length)
+                                        val end = content.selection.end.coerceIn(start, text.length)
+                                        val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
+                                        val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
+                                        val updated = text.substring(0, start) + insert + text.substring(end)
+                                        val nextCursor = start + insert.length
+                                        viewModel.updateContent(TextFieldValue(updated, androidx.compose.ui.text.TextRange(nextCursor)))
+                                        showComposeEmotePicker = false
+                                    },
+                                    onDismiss = { showComposeEmotePicker = false }
+                                )
+                            }
                         }
 
                         IconButton(onClick = {

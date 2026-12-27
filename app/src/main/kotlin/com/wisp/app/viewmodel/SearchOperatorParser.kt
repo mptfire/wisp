@@ -26,7 +26,7 @@ data class ParsedSearchQuery(
 )
 
 /**
- * Amethyst-inspired search query parser, NIP-50 / brainstorm filter builder,
+ * Structured search query parser, NIP-50 / brainstorm filter builder,
  * client-side post filter (`matches`), and relevance/WoT ranking helpers.
  */
 object SearchOperatorParser {
@@ -289,7 +289,7 @@ object SearchOperatorParser {
     }
 
     /**
-     * Client-side `keep()` gate (equivalent to Amethyst's `SearchPipeline.keep`):
+     * Client-side `keep()` gate:
      * enforces `-excludedTerms`, `"quoted phrases"`, `since`/`until`, `kind:`, `kind:reply`,
      * `kind:media`, `#hashtags`, and resolved `authors`.
      */

@@ -512,6 +512,15 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         interfacePrefs.setNotificationsGrouped(grouped)
     }
 
+    fun toggleFeedStyle() {
+        val next = if (_feedStyle.value == InterfacePreferences.NotificationFeedStyle.COMPACT) {
+            InterfacePreferences.NotificationFeedStyle.EXPANDED
+        } else {
+            InterfacePreferences.NotificationFeedStyle.COMPACT
+        }
+        setFeedStyle(next)
+    }
+
     /**
      * Switch list density and persist it. Per-row overrides accumulated under
      * the previous style are dropped so the new style starts from its own

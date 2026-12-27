@@ -846,7 +846,7 @@ fun WispNavHost(
                                 com.wisp.app.nostr.Nip30.buildEmojiTagsForContent(
                                     post.content,
                                     feedViewModel.customEmojiRepo.resolvedEmojis.value
-                                ) + if (feedViewModel.interfacePrefs.isClientTagEnabled()) listOf(listOf("client", "Wisp")) else emptyList()
+                                ) + if (feedViewModel.interfacePrefs.isClientTagEnabled()) listOf(listOf("client", "Fire Wisp")) else emptyList()
                             )
                             signer.signEvent(kind = 1, content = post.content, tags = preservedTags)
                         }.getOrNull()
@@ -1228,9 +1228,26 @@ fun WispNavHost(
     var pipFullScreenState by remember { mutableStateOf<PipState?>(null) }
     var pipFullScreenStartPosition by remember { mutableLongStateOf(0L) }
 
+    val ownListsForFavorites by feedViewModel.listRepo.ownLists.collectAsState()
+    val favoritePubkeys = remember(ownListsForFavorites) {
+        ownListsForFavorites
+            .firstOrNull { it.dTag.equals(com.wisp.app.viewmodel.ListCrudManager.FIREWISP_FAVORITES_DTAG, ignoreCase = true) }
+            ?.members
+            .orEmpty()
+    }
+    val favoriteAuthorActions = remember(favoritePubkeys, signingMode) {
+        com.wisp.app.ui.util.FavoriteAuthorActions(
+            favoritePubkeys = favoritePubkeys,
+            onToggleFavorite = if (signingMode != SigningMode.READ_ONLY) {
+                { pk -> feedViewModel.toggleFavoriteAuthor(pk) }
+            } else null
+        )
+    }
+
     Box(modifier = Modifier.padding(innerPadding)) {
     CompositionLocalProvider(
         LocalCanSign provides (signingMode != SigningMode.READ_ONLY),
+        com.wisp.app.ui.util.LocalFavoriteAuthorActions provides favoriteAuthorActions,
         com.wisp.app.translate.LocalTranslationRepository provides feedViewModel.translationRepo
     ) {
     NavHost(
@@ -3789,70 +3806,80 @@ fun WispNavHost(
                 onSendReply = { replyToEvent, content ->
                     val signer = activeSigner ?: return@NotificationsScreen
                     notifReplyScope.launch {
-                        val hint = feedViewModel.outboxRouter?.getRelayHint(replyToEvent.pubkey) ?: ""
-                        val replyingToComment = replyToEvent.kind == com.wisp.app.nostr.Nip22.KIND_COMMENT
-                        val replyTags = if (replyingToComment) {
-                            com.wisp.app.nostr.Nip22.buildCommentTags(replyToEvent, hint)
-                        } else {
-                            com.wisp.app.nostr.Nip10.buildReplyTags(replyToEvent, hint)
-                        }
-                        val tags = replyTags +
-                            com.wisp.app.nostr.Nip30.buildEmojiTagsForContent(content, notifResolvedEmojis) +
-                            if (notifInterfacePrefs.isClientTagEnabled()) listOf(listOf("client", "Wisp")) else emptyList()
-                        val replyKind = if (replyingToComment) com.wisp.app.nostr.Nip22.KIND_COMMENT else 1
-
-                        // If the parent is a private reply we received, keep the thread encrypted
-                        // by gift-wrapping this reply too. Otherwise fall through to the public path.
-                        if (feedViewModel.eventRepo.isPrivate(replyToEvent.id)) {
-                            val difficulty = if (feedViewModel.powPrefs.isNotePowEnabled()) feedViewModel.powPrefs.getNoteDifficulty() else 0
-                            com.wisp.app.repo.PrivateReplyPublisher.send(
-                                signer = signer,
-                                relayPool = feedViewModel.relayPool,
-                                dmRepo = feedViewModel.dmRepo,
-                                relayListRepo = feedViewModel.relayListRepo,
-                                eventRepo = feedViewModel.eventRepo,
-                                replyTo = replyToEvent,
-                                content = content,
-                                baseTags = tags,
-                                targetDifficulty = difficulty
-                            )
-                            return@launch
-                        }
-
-                        val stampedTags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
-                            tags,
-                            enabled = notifInterfacePrefs.isBlockHeightTagEnabled()
-                        )
-
-                        if (feedViewModel.powPrefs.isNotePowEnabled()) {
-                            feedViewModel.powManager.submitNote(
-                                signer = signer,
-                                content = content,
-                                tags = stampedTags,
-                                kind = replyKind,
-                                replyToPubkey = replyToEvent.pubkey,
-                                onPublished = {
-                                    feedViewModel.eventRepo.addReplyCount(replyToEvent.id, "pow-pending")
-                                    val rootId = com.wisp.app.nostr.Nip10.getRootId(replyToEvent)
-                                    if (rootId != null && rootId != replyToEvent.id) {
-                                        feedViewModel.eventRepo.addReplyCount(rootId, "pow-pending")
-                                    }
-                                }
-                            )
-                        } else {
-                            val event = signer.signEvent(kind = replyKind, content = content, tags = stampedTags)
-                            val msg = com.wisp.app.nostr.ClientMessage.event(event)
-                            if (feedViewModel.outboxRouter != null) {
-                                feedViewModel.outboxRouter!!.publishToInbox(msg, replyToEvent.pubkey)
+                        try {
+                            val hint = feedViewModel.outboxRouter?.getRelayHint(replyToEvent.pubkey) ?: ""
+                            val replyingToComment = replyToEvent.kind == com.wisp.app.nostr.Nip22.KIND_COMMENT
+                            val replyTags = if (replyingToComment) {
+                                com.wisp.app.nostr.Nip22.buildCommentTags(replyToEvent, hint)
                             } else {
-                                feedViewModel.relayPool.sendToWriteRelays(msg)
+                                com.wisp.app.nostr.Nip10.buildReplyTags(replyToEvent, hint)
                             }
-                            feedViewModel.eventRepo.cacheEvent(event)
-                            feedViewModel.eventRepo.addReplyCount(replyToEvent.id, event.id)
-                            val rootId = com.wisp.app.nostr.Nip10.getRootId(replyToEvent)
-                            if (rootId != null && rootId != replyToEvent.id) {
-                                feedViewModel.eventRepo.addReplyCount(rootId, event.id)
+                            val tags = replyTags +
+                                com.wisp.app.nostr.Nip30.buildEmojiTagsForContent(content, notifResolvedEmojis) +
+                                if (notifInterfacePrefs.isClientTagEnabled()) listOf(listOf("client", "Fire Wisp")) else emptyList()
+                            val replyKind = if (replyingToComment) com.wisp.app.nostr.Nip22.KIND_COMMENT else 1
+
+                            // If the parent is a private reply we received, keep the thread encrypted
+                            // by gift-wrapping this reply too. Otherwise fall through to the public path.
+                            if (feedViewModel.eventRepo.isPrivate(replyToEvent.id)) {
+                                val difficulty = if (feedViewModel.powPrefs.isNotePowEnabled()) feedViewModel.powPrefs.getNoteDifficulty() else 0
+                                com.wisp.app.repo.PrivateReplyPublisher.send(
+                                    signer = signer,
+                                    relayPool = feedViewModel.relayPool,
+                                    dmRepo = feedViewModel.dmRepo,
+                                    relayListRepo = feedViewModel.relayListRepo,
+                                    eventRepo = feedViewModel.eventRepo,
+                                    replyTo = replyToEvent,
+                                    content = content,
+                                    baseTags = tags,
+                                    targetDifficulty = difficulty
+                                )
+                                return@launch
                             }
+
+                            val stampedTags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
+                                tags,
+                                enabled = notifInterfacePrefs.isBlockHeightTagEnabled()
+                            )
+
+                            if (feedViewModel.powPrefs.isNotePowEnabled()) {
+                                feedViewModel.powManager.submitNote(
+                                    signer = signer,
+                                    content = content,
+                                    tags = stampedTags,
+                                    kind = replyKind,
+                                    replyToPubkey = replyToEvent.pubkey,
+                                    onPublished = {
+                                        feedViewModel.eventRepo.addReplyCount(replyToEvent.id, "pow-pending")
+                                        val rootId = com.wisp.app.nostr.Nip10.getRootId(replyToEvent)
+                                        if (rootId != null && rootId != replyToEvent.id) {
+                                            feedViewModel.eventRepo.addReplyCount(rootId, "pow-pending")
+                                        }
+                                    }
+                                )
+                            } else {
+                                val event = signer.signEvent(kind = replyKind, content = content, tags = stampedTags)
+                                val msg = com.wisp.app.nostr.ClientMessage.event(event)
+                                if (feedViewModel.outboxRouter != null) {
+                                    feedViewModel.outboxRouter!!.publishToInbox(msg, replyToEvent.pubkey)
+                                } else {
+                                    feedViewModel.relayPool.sendToWriteRelays(msg)
+                                }
+                                feedViewModel.eventRepo.cacheEvent(event)
+                                feedViewModel.eventRepo.addReplyCount(replyToEvent.id, event.id)
+                                val rootId = com.wisp.app.nostr.Nip10.getRootId(replyToEvent)
+                                if (rootId != null && rootId != replyToEvent.id) {
+                                    feedViewModel.eventRepo.addReplyCount(rootId, event.id)
+                                }
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.widget.Toast.makeText(
+                                context,
+                                com.wisp.app.nostr.formatSigningError("Reply", e),
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 },

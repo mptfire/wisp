@@ -688,7 +688,7 @@ object Nip46Connector {
         val pending = ConcurrentHashMap<String, CompletableDeferred<Pair<Nip46.RpcResponse, Boolean>>>()
         val subId = "nip46-nc-${clientPubHex.take(8)}"
         // Fixed lookback anchor so foreground-resume reconnects after app-switching
-        // to Amethyst/Amber still catch the signer's published response event.
+        // to an external NIP-46 signer still catch the signer's published response event.
         val sessionStartSec = (System.currentTimeMillis() / 1000) - 15
 
         try {

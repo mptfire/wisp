@@ -29,7 +29,7 @@ object DeterministicSpamFilter {
     private val nostrUriRegex = Regex("""nostr:[0-9a-z]+""", RegexOption.IGNORE_CASE)
 
     private val spamPhraseRegex = Regex(
-        """(?:\b(?:airdrop|giveaway|claim\s+your\s+(?:free|reward|tokens?|btc|eth|sats)|free\s+(?:btc|eth|bitcoin|usdt|crypto|money)|guaranteed\s+(?:profit|returns?)|100x\s+gem|pump\s+signal|dm\s+(?:me\s+)?for\s+promo|whatsapp\s*\+?\d|casino\s+bonus|slot\s+gacor|judi\s+online|togel|betting\s+tips|double\s+your\s+(?:btc|eth|bitcoin|sats)|send\s+\d+\s*(?:btc|eth|sats)\s+get|wallet\s+audit|ai\s+audit)\b|evmnest|https?://(?:t\.me|wa\.me|tinyurl\.com|bit\.ly)/)""",
+        """(?:\b(?:airdrop|giveaway|claim\s+your\s+(?:free|reward|tokens?|btc|eth|sats)|claim\s+(?:up\s+to\s+)?\d+(?:\.\d+)?\s*(?:eth|btc|usdt|sol)|free\s+(?:btc|eth|bitcoin|usdt|crypto|money)|eth\s+(?:drop|claim)|eligible\s+for\s+(?:the\s+)?(?:eth|btc|airdrop|drop|reward)|wallet\s+(?:snapshot|eligibility|claim)|guaranteed\s+(?:profit|returns?)|100x\s+gem|pump\s+signal|dm\s+(?:me\s+)?for\s+promo|whatsapp\s*\+?\d|casino\s+bonus|slot\s+gacor|judi\s+online|togel|betting\s+tips|double\s+your\s+(?:btc|eth|bitcoin|sats)|send\s+\d+\s*(?:btc|eth|sats)\s+get|wallet\s+audit|ai\s+audit)\b|evmnest|evmorbit|https?://(?:t\.me|wa\.me|tinyurl\.com|bit\.ly)/)""",
         RegexOption.IGNORE_CASE
     )
 

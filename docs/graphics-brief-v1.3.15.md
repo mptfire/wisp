@@ -16,7 +16,7 @@ Create a clean, punchy **16:9 release announcement graphic** for **Fire Wisp And
 - **Headline:** **`Play, Chat & Browse — Faster & Tighter.`**
 - **4–5 Short Feature Callouts (crisp icons + 2–5 word labels, no walls of text):**
   1. **Arcade Beta (11 In-App Napplets)** — *Sandboxed NIP-5D games, offline SHA-256 verified*
-  2. **Notifications Overhaul** — *6 vivid filters + Amethyst-style multi-series activity chart*
+  2. **Notifications Overhaul** — *6 vivid filters + live multi-series activity chart*
   3. **Animated Pepes & Chat Emotes** — *7 animated Pepes, 34 Fire Wisp emotes & quick picker in DMs/Groups*
   4. **Smarter Feed & Controls** — *In-place Search & Data Saver on every tab, scheduled posts, sharper Light Mode*
   5. **Hardened Privacy & Reliability** — *Cleaner Tor switching, faster live chat & under-the-hood security hardening*

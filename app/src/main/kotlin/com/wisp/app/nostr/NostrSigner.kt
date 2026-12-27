@@ -303,9 +303,9 @@ class RemoteSigner(
 }
 
 enum class ExternalSignerProtocol {
-    /** Local Android IPC signer (`nostrsigner:` — e.g. Amber, Primal, Cambium). */
+    /** Local Android IPC signer (`nostrsigner:` — NIP-55 Android signers). */
     NIP55,
-    /** Remote/app-to-app NIP-46 bunker pairing (`nostrconnect:` — e.g. Amethyst). */
+    /** Remote/app-to-app NIP-46 bunker pairing (`nostrconnect:` — NIP-46 signers). */
     NIP46
 }
 

@@ -127,7 +127,7 @@ fun FireWispVideoOverlay(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    var showControls by remember(player) { mutableStateOf(false) }
+    var showControls by remember(player, isFullScreen) { mutableStateOf(isFullScreen) }
     var interactionNonce by remember(player) { mutableIntStateOf(0) }
     var qualityMenuExpanded by remember(player) { mutableStateOf(false) }
     var isAdjustingVolume by remember(player) { mutableStateOf(false) }
@@ -140,6 +140,39 @@ fun FireWispVideoOverlay(
     var bufferedMs by remember(player) { mutableLongStateOf(player.bufferedPosition.coerceAtLeast(0L)) }
     var isScrubbing by remember(player) { mutableStateOf(false) }
     var scrubFraction by remember(player) { mutableFloatStateOf(0f) }
+
+    // Keep timeline duration & position immediately synced with ExoPlayer metadata events
+    // (covers paused fullscreen entry and delayed HLS/MP4 duration resolution on Android 16/Pixel 9a).
+    DisposableEffect(player, isLiveStream) {
+        val syncTimeline = {
+            if (!isLiveStream) {
+                val dur = player.duration
+                if (dur != C.TIME_UNSET && dur > 0L) {
+                    durationMs = dur
+                }
+                if (!isScrubbing) {
+                    positionMs = player.currentPosition.coerceAtLeast(0L)
+                    bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
+                }
+            }
+        }
+        syncTimeline()
+        val timelineListener = object : androidx.media3.common.Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                syncTimeline()
+            }
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                syncTimeline()
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                syncTimeline()
+            }
+        }
+        player.addListener(timelineListener)
+        onDispose {
+            player.removeListener(timelineListener)
+        }
+    }
 
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
     var doubleTapFeedback by remember { mutableStateOf<Pair<TapSeekZone, Int>?>(null) }

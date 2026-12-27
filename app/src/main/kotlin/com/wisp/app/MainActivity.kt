@@ -230,6 +230,7 @@ class MainActivity : FragmentActivity() {
             val pipActive by PipController.pipState.collectAsState()
             val isInSystemPip by PipController.isInSystemPip.collectAsState()
             val isPipMuted by PipController.globalMuted.collectAsState()
+            val mobileDataSaving by InterfacePreferences.mobileDataSavingFlow(this@MainActivity).collectAsState()
             var isPipPlaying by remember(pipActive?.player) {
                 mutableStateOf(pipActive?.player?.isPlaying == true)
             }
@@ -256,11 +257,10 @@ class MainActivity : FragmentActivity() {
                 syncSystemPipParams(pipActive)
             }
 
-            val effectiveMediaSettings = if (pipActive != null) {
-                mediaSettings.copy(videoAutoPlay = false)
-            } else {
-                mediaSettings
-            }
+            val effectiveMediaSettings = mediaSettings.effectiveFor(
+                mobileDataSaving = mobileDataSaving,
+                pipActive = pipActive != null
+            )
 
             WispTheme(
                 themeMode = themeMode,

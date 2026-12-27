@@ -162,7 +162,7 @@ class Nip46Test {
         val remotePubHex = remoteKeys.pubkey.toHex()
         val secret = "pair-secret-42"
 
-        // Modern NIP-46 (Amethyst / Amber): BunkerResponse with result == secret
+        // Modern NIP-46 (NIP-46 / Amber): BunkerResponse with result == secret
         val modernJson = """{"id":"ack1","result":"$secret"}"""
         val modernEvent = NostrEvent.create(
             privkey = remoteKeys.privkey,

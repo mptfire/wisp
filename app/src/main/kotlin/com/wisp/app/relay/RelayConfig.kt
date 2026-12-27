@@ -59,7 +59,6 @@ data class RelayConfig(
             "wss://relay.nos.social",
             "wss://purplepag.es",
             "wss://relay.snort.social",
-            "wss://nos.lol",
             "wss://relay.damus.io",
             "wss://relay.primal.net"
         )

@@ -6,15 +6,22 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import android.os.Build
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +113,7 @@ object FullScreenVideoState {
 }
 
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FullScreenVideoPlayer(
     videoUrl: String,
@@ -361,6 +369,16 @@ fun FullScreenVideoPlayer(
                 ?: (dialogView as? DialogWindowProvider)?.window
             window?.let { w ->
                 WindowCompat.setDecorFitsSystemWindows(w, false)
+                w.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    w.attributes = w.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 val controller = WindowCompat.getInsetsController(w, w.decorView)
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -529,7 +547,10 @@ fun FullScreenVideoPlayer(
                     onCloseFullScreen = { dismissDialog(preferMinimize = onMinimizeToPip != null) },
                     modifier = Modifier
                         .fillMaxSize()
-                        .systemBarsPadding()
+                        .windowInsetsPadding(
+                            WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+                        )
+                        .padding(bottom = 8.dp)
                 )
             }
         }

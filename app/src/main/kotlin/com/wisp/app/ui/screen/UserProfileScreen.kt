@@ -39,11 +39,14 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FormatListBulleted
+import com.wisp.app.ui.util.LocalFavoriteAuthorActions
 import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.SearchActionButton
 import androidx.compose.foundation.shape.CircleShape
@@ -714,6 +717,14 @@ fun UserProfileScreen(
                     onZapClick = if (onZapProfile != null) { { showProfileZapDialog = true } } else null,
                     followingCount = followList.size,
                     followerCount = followers.size.takeIf { followers.isNotEmpty() },
+                    onFollowingClick = {
+                        val idx = profileTabs.indexOfFirst { it.first == 4 }
+                        if (idx >= 0) selectedTab = idx
+                    },
+                    onFollowersClick = {
+                        val idx = profileTabs.indexOfFirst { it.first == 5 }
+                        if (idx >= 0) selectedTab = idx
+                    },
                     followedBy = followedBy,
                     hasWotGraph = hasWotGraph,
                     isInNetwork = isInNetwork,
@@ -1690,6 +1701,8 @@ private fun ProfileHeader(
     onZapClick: (() -> Unit)? = null,
     followingCount: Int = 0,
     followerCount: Int? = null,
+    onFollowingClick: (() -> Unit)? = null,
+    onFollowersClick: (() -> Unit)? = null,
     followedBy: List<String> = emptyList(),
     hasWotGraph: Boolean = false,
     isInNetwork: Boolean = false,
@@ -1816,6 +1829,26 @@ private fun ProfileHeader(
                                 text = if (isFollowing) "Unfollow" else "Follow",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                    // FireWisp Favorites heart toggle
+                    val favoriteActions = LocalFavoriteAuthorActions.current
+                    val isFavoriteAuthor = pubkey in favoriteActions.favoritePubkeys
+                    if (favoriteActions.onToggleFavorite != null) {
+                        Surface(
+                            onClick = { favoriteActions.onToggleFavorite.invoke(pubkey) },
+                            shape = CircleShape,
+                            color = if (isFavoriteAuthor) Color(0xFFE53935).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isFavoriteAuthor) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = stringResource(
+                                    if (isFavoriteAuthor) R.string.btn_remove_favorite else R.string.btn_add_favorite
+                                ),
+                                tint = if (isFavoriteAuthor) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(9.dp)
                             )
                         }
                     }
@@ -2015,30 +2048,46 @@ private fun ProfileHeader(
             modifier = Modifier.fillMaxWidth()
         ) {
             if (followingCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .then(if (onFollowingClick != null) Modifier.clickable(onClick = onFollowingClick) else Modifier)
+                        .padding(vertical = 2.dp, horizontal = 2.dp)
+                ) {
+                    Text(
+                        text = formatFollowCount(followingCount),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "Following",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .then(if (onFollowersClick != null) Modifier.clickable(onClick = onFollowersClick) else Modifier)
+                    .padding(vertical = 2.dp, horizontal = 2.dp)
+            ) {
                 Text(
-                    text = formatFollowCount(followingCount),
+                    text = if (followerCount != null) formatFollowCount(followerCount) else "∞",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.width(3.dp))
                 Text(
-                    text = "Following",
+                    text = "Followers",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.width(16.dp))
             }
-            Text(
-                text = if (followerCount != null) formatFollowCount(followerCount) else "∞",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.width(3.dp))
-            Text(
-                text = "Followers",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             if (sortContent != null) {
                 Spacer(Modifier.weight(1f))
                 sortContent()

@@ -4,12 +4,15 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.LruCache
 import com.wisp.app.nostr.Nip10
+import com.wisp.app.nostr.Nip19
 import com.wisp.app.nostr.Nip22
 import com.wisp.app.nostr.Nip30
+import com.wisp.app.nostr.Nip53
 import com.wisp.app.nostr.Nip57
 import com.wisp.app.nostr.Nip69
 import com.wisp.app.nostr.Nip88
 import com.wisp.app.nostr.NostrEvent
+import com.wisp.app.nostr.NostrUriData
 import com.wisp.app.nostr.FlatNotificationItem
 import com.wisp.app.nostr.NotificationGroup
 import com.wisp.app.nostr.NotificationSummary
@@ -253,7 +256,7 @@ class NotificationRepository(
         // Defense-in-depth: reject events from blocked users or muted words/hashtags.
         // For zap receipts, event.pubkey is the lightning service — check the actual zapper too.
         if (muteRepo?.isBlocked(event.pubkey) == true) return
-        if (event.kind in intArrayOf(1, Nip22.KIND_COMMENT, 30023, 20, 21, 22, Nip88.KIND_POLL, Nip69.KIND_ZAP_POLL) &&
+        if (event.kind in intArrayOf(1, Nip22.KIND_COMMENT, Nip53.KIND_LIVE_CHAT_MESSAGE, 30023, 20, 21, 22, Nip88.KIND_POLL, Nip69.KIND_ZAP_POLL) &&
             muteRepo?.isEventMuted(event) == true
         ) return
         if (event.kind == 9735) {
@@ -262,9 +265,9 @@ class NotificationRepository(
         }
         if (isWotFiltered(event)) return
         val hasPTag = event.tags.any { it.size >= 2 && it[0] == "p" && it[1] == myPubkey }
-        // Kind 6 reposts may omit the p-tag; callers must pre-filter kind 6 ownership.
+        // Kind 6 / 16 reposts may omit the p-tag; callers must pre-filter repost ownership.
         // replyToMyEvent bypasses p-tag check for kind 1 / 1111 replies found via e-tag subscription.
-        if (!hasPTag && event.kind != 6 && event.kind != Nip88.KIND_POLL_RESPONSE &&
+        if (!hasPTag && event.kind != 6 && event.kind != 16 && event.kind != Nip88.KIND_POLL_RESPONSE &&
             !(replyToMyEvent && (event.kind == 1 || event.kind == Nip22.KIND_COMMENT))) {
             if (DiagnosticLogger.isEnabled) {
                 DiagnosticLogger.log("NOTIF", "REJECTED:no_ptag id=${event.id.take(12)} kind=${event.kind} " +
@@ -272,6 +275,27 @@ class NotificationRepository(
                     "hasPTag=false replyToMyEvent=$replyToMyEvent")
             }
             return
+        }
+        // Kind 1311 (NIP-53 live chat): every chat message in a stream carries a `p` tag for the
+        // host. Only notify on live chat messages that actually reply (carry an `e` tag), mention
+        // our pubkey in content, or tag us in someone else's stream.
+        if (event.kind == Nip53.KIND_LIVE_CHAT_MESSAGE) {
+            val aTagRef = Nip53.getChatActivityRef(event)
+            val streamHost = aTagRef?.split(":")?.getOrNull(1)?.lowercase()
+            val isMyOwnStream = streamHost != null && streamHost.equals(myPubkey, ignoreCase = true)
+            val hasReplyETag = event.tags.any { it.size >= 2 && it[0] == "e" }
+            val mentionsMeInText = event.content.contains("nostr:") &&
+                Regex("""nostr:(npub1[0-9a-z]+|nprofile1[0-9a-z]+)""", RegexOption.IGNORE_CASE)
+                    .findAll(event.content)
+                    .any { m ->
+                        when (val d = Nip19.decodeNostrUri(m.value)) {
+                            is NostrUriData.ProfileRef -> d.pubkey.equals(myPubkey, ignoreCase = true)
+                            else -> false
+                        }
+                    }
+            if (isMyOwnStream && !hasReplyETag && !mentionsMeInText) {
+                return
+            }
         }
         // Kind 1018 poll votes: only notify if the poll is ours
         if (event.kind == Nip88.KIND_POLL_RESPONSE) {
@@ -287,7 +311,7 @@ class NotificationRepository(
         // been evicted from the LRU cache, we fall back to myOwnEventIds (the set of IDs
         // used to build the notif-replies-etag subscription) — if the ID is not there
         // either, we reject rather than risk a false positive.
-        if (event.kind == 6 || event.kind == 7 || event.kind == 9735) {
+        if (event.kind == 6 || event.kind == 16 || event.kind == 7 || event.kind == 9735) {
             val referencedId = event.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
             val referencedEvent = referencedId?.let { eventRepo?.getEvent(it) }
             val isOwnEvent = when {
@@ -328,9 +352,9 @@ class NotificationRepository(
             if (threadRoot != null && muteRepo?.isThreadMuted(threadRoot) == true) return
 
             val merged = when (event.kind) {
-                6 -> mergeRepost(event)
+                6, 16 -> mergeRepost(event)
                 7 -> mergeReaction(event)
-                1, Nip22.KIND_COMMENT -> mergeKind1(event)
+                1, Nip22.KIND_COMMENT, Nip53.KIND_LIVE_CHAT_MESSAGE -> mergeKind1(event)
                 9735 -> mergeZap(event)
                 Nip88.KIND_POLL_RESPONSE -> mergeVote(event)
                 else -> false
@@ -338,7 +362,7 @@ class NotificationRepository(
             if (!merged) return
 
             if (DiagnosticLogger.isEnabled) {
-                val ownershipStatus = if (event.kind in intArrayOf(6, 7, 9735)) {
+                val ownershipStatus = if (event.kind in intArrayOf(6, 16, 7, 9735)) {
                     val refId = event.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
                     val refEvent = refId?.let { eventRepo?.getEvent(it) }
                     when {
@@ -1115,7 +1139,7 @@ class NotificationRepository(
                 val refEvent = eventRepo?.getEvent(refId)
                 if (refEvent != null) Nip10.getRootId(refEvent) ?: refId else refId
             }
-            6 -> {
+            6, 16 -> {
                 val refId = event.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
                     ?: return null
                 val refEvent = eventRepo?.getEvent(refId)

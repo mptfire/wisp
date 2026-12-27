@@ -8,7 +8,7 @@
 - **Title:** Fire Wisp v1.3.16
 - **Subtitle:** Faster, Cleaner Notifications & Snappier Relays
 - **4 Bullet Callouts:**
-  1. **Grouped-by-Note Notifications** — 1-tap toggle for Amethyst-style grouped zaps, reposts & reactions with zapper sat chips
+  1. **Grouped-by-Note Notifications** — 1-tap toggle for grouped zaps, reposts & reactions with zapper sat chips
   2. **Faster Cold Start & Calmer Relays** — off-main cache loading, real exponential backoff & zero dropped replies
   3. **Cleaner Feed & Live Pills** — borderless color-coded Home chips & sleek neutral Live Now pills with crimson avatar rings
   4. **Video Play Recovery + `:lol_scroop:`** — instant 1-tap VOD retry & built-in Scroop emoticon

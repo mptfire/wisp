@@ -154,8 +154,29 @@ data class MediaSettings(
         com.wisp.app.repo.InterfacePreferences.MediaLayoutStyle.GALLERY,
     val linkPreviewsEnabled: Boolean = true,
     val dmLinkPreviewsEnabled: Boolean = false,
-    val allowVideoDiskCache: Boolean = true
-)
+    val allowVideoDiskCache: Boolean = true,
+    val mobileDataSaving: Boolean = false
+) {
+    /**
+     * Applies metered Mobile Data Saver overrides (blocks feed auto-load images,
+     * video auto-play, and link preview prefetches) and suppresses inline video
+     * auto-play while Picture-in-Picture is active.
+     */
+    fun effectiveFor(mobileDataSaving: Boolean, pipActive: Boolean): MediaSettings {
+        val afterSaver = if (mobileDataSaving) {
+            copy(
+                autoLoadMedia = false,
+                videoAutoPlay = false,
+                linkPreviewsEnabled = false,
+                dmLinkPreviewsEnabled = false,
+                mobileDataSaving = true
+            )
+        } else {
+            copy(mobileDataSaving = false)
+        }
+        return if (pipActive) afterSaver.copy(videoAutoPlay = false) else afterSaver
+    }
+}
 
 val LocalMediaSettings = compositionLocalOf { MediaSettings() }
 
@@ -2298,11 +2319,47 @@ private fun UnknownMediaContent(
     onFullScreenVideo: (positionMs: Long) -> Unit
 ) {
     val url = meta.url
+    val autoLoad = LocalMediaSettings.current.autoLoadMedia
+    var manuallyLoaded by remember(url) { mutableStateOf(false) }
     var resolved by remember(url) { mutableStateOf(contentTypeCache.get(url)?.let { classifyByMime(it) }) }
-    var loading by remember(url) { mutableStateOf(resolved == null) }
+    val shouldProbe = resolved == null && (autoLoad || manuallyLoaded)
+    var loading by remember(url, shouldProbe) { mutableStateOf(shouldProbe) }
+
+    if (!autoLoad && !manuallyLoaded && resolved == null) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { manuallyLoaded = true },
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Image,
+                    contentDescription = "Load media",
+                    modifier = Modifier.size(36.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Tap to load media",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        return
+    }
 
     if (loading) {
-        LaunchedEffect(url) {
+        LaunchedEffect(url, shouldProbe) {
+            if (!shouldProbe) return@LaunchedEffect
             val type = withContext(Dispatchers.IO) {
                 try {
                     SafeHttp.executeGuardedHead(
@@ -2497,7 +2554,8 @@ private fun formatAudioTime(ms: Long): String {
 private fun ImageWithContextMenu(meta: MediaMeta, onFullScreen: () -> Unit) {
     val url = meta.url
     val autoLoad = LocalMediaSettings.current.autoLoadMedia
-    var loaded by remember { mutableStateOf(autoLoad) }
+    var manuallyLoaded by remember(url) { mutableStateOf(false) }
+    val loaded = autoLoad || manuallyLoaded
     var showMenu by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -2509,7 +2567,7 @@ private fun ImageWithContextMenu(meta: MediaMeta, onFullScreen: () -> Unit) {
                 .fillMaxWidth()
                 .height(200.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable { loaded = true },
+                .clickable { manuallyLoaded = true },
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
             val blurPainter = rememberMediaPlaceholderPainter(meta.thumbhash, meta.blurhash, meta.dimension)
@@ -2607,9 +2665,8 @@ internal fun InlineVideoPlayerWithFullscreen(
 ) {
     val url = meta.url
     val mediaSettings = LocalMediaSettings.current
-    var loaded by remember(url) {
-        mutableStateOf(mediaSettings.autoLoadMedia || PipController.hasPendingReclaim(url))
-    }
+    var manuallyLoaded by remember(url) { mutableStateOf(false) }
+    val loaded = mediaSettings.autoLoadMedia || manuallyLoaded || PipController.hasPendingReclaim(url)
 
     if (!loaded) {
         Surface(
@@ -2617,7 +2674,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                 .fillMaxWidth()
                 .height(200.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable { loaded = true },
+                .clickable { manuallyLoaded = true },
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
             val blurPainter = rememberMediaPlaceholderPainter(meta.thumbhash, meta.blurhash, meta.dimension)
@@ -2696,14 +2753,13 @@ internal fun InlineVideoPlayerWithFullscreen(
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val interfacePrefs = remember(context) { InterfacePreferences(context) }
-    val dataSaver = interfacePrefs.isMobileDataSaving()
-    var videoAspectRatio by remember { mutableFloatStateOf(parseAspectRatio(meta.dimension) ?: (16f / 9f)) }
+    val dataSaver = mediaSettings.mobileDataSaving
+    var videoAspectRatio by remember(url) { mutableFloatStateOf(parseAspectRatio(meta.dimension) ?: (16f / 9f)) }
     val isMuted by globalMuted.collectAsState()
     val videoVolume by PipController.globalVolume.collectAsState()
-    var userPaused by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(false) }
+    var userPaused by remember(url) { mutableStateOf(false) }
+    var isPlaying by remember(url) { mutableStateOf(false) }
+    var isBuffering by remember(url) { mutableStateOf(false) }
     val inlineAlive = remember(url) { AtomicBoolean(true) }
     val audioBoost = remember(url) { VideoAudioBoost() }
     var boostEnabled by remember(url) { mutableStateOf(false) }
@@ -2727,19 +2783,24 @@ internal fun InlineVideoPlayerWithFullscreen(
     var resumePositionMs by remember(url) { mutableLongStateOf(0L) }
     var exoPlayer by remember(url) { mutableStateOf<ExoPlayer?>(null) }
     val isFeedScrolling = LocalIsFeedScrolling.current
+    val latestIsFeedScrolling by androidx.compose.runtime.rememberUpdatedState(isFeedScrolling)
+    val latestAutoPlay by androidx.compose.runtime.rememberUpdatedState(
+        mediaSettings.videoAutoPlay && !mediaSettings.mobileDataSaving
+    )
 
     LaunchedEffect(url, pipState?.url) {
         if (PipController.hasPendingReclaim(url)) {
-            loaded = true
+            manuallyLoaded = true
             userPaused = false
             playOnCreate = false
             playerWanted = true
         }
     }
 
-    // Gate player allocation until feed scroll settles so fast flings past videos don't spin up codecs.
-    LaunchedEffect(url, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, userPaused) {
-        if (isNearViewport && !isFeedScrolling && mediaSettings.videoAutoPlay && !userPaused) {
+    // Gate player allocation until feed scroll/refresh settles so fast flings or
+    // feed refreshes never spin up codecs or auto-play videos unexpectedly.
+    LaunchedEffect(url, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, mediaSettings.mobileDataSaving, userPaused) {
+        if (isNearViewport && !isFeedScrolling && mediaSettings.videoAutoPlay && !mediaSettings.mobileDataSaving && !userPaused) {
             delay(250)
             val current = activeVideoUrl.value
             if (current == null || current == url) {
@@ -2952,7 +3013,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                 val player = exoPlayer
                 if (visibleFraction > 0.5f) {
                     isNearViewport = true
-                    if (mediaSettings.videoAutoPlay && !userPaused) {
+                    if (latestAutoPlay && !latestIsFeedScrolling && !userPaused) {
                         val current = activeVideoUrl.value
                         if ((current == null || current == url) && player != null && !player.isPlaying) {
                             activeVideoUrl.value = url
@@ -2960,15 +3021,18 @@ internal fun InlineVideoPlayerWithFullscreen(
                         }
                     }
                 } else if (visibleFraction <= 0f) {
-                    // Fully off-screen: release the player, keep the position
+                    // Fully off-screen: release the player, keep the position.
+                    // Only clear userPaused when the user actually scrolled away, not during
+                    // a feed refresh layout shift.
                     isNearViewport = false
                     if (playerWanted) playerWanted = false
-                    userPaused = false
+                    if (!latestIsFeedScrolling) {
+                        userPaused = false
+                    }
                 } else {
                     isNearViewport = false
                     if (player?.isPlaying == true) player.pause()
                     activeVideoUrl.compareAndSet(url, null)
-                    userPaused = false
                 }
             }
     ) {
@@ -2987,7 +3051,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (meta.image != null) {
+                if (meta.image != null && !mediaSettings.mobileDataSaving) {
                     // Uploader-provided preview frame (NIP-92 imeta "image")
                     AsyncImage(
                         model = meta.image,
@@ -3320,7 +3384,7 @@ private suspend fun fetchOgData(url: String): OgData? = withContext(Dispatchers.
         val response = SafeHttp.executeGuardedPreviewGet(
             baseClient = httpClient,
             rawUrl = safeUrl,
-            headers = mapOf("User-Agent" to "Mozilla/5.0 (compatible; Wisp/1.0)")
+            headers = mapOf("User-Agent" to "Mozilla/5.0 (compatible; FireWisp/1.3)")
         ) ?: return@withContext null
         response.use { resp ->
             if (!resp.isSuccessful) return@withContext null

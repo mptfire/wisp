@@ -9,7 +9,7 @@ import androidx.compose.runtime.Immutable
  * One `imeta` tag per media URL; slots are `key value` strings, e.g.
  * `["imeta", "url https://…", "m image/jpeg", "alt TV test pattern"]`.
  * Alt text is looked up by exact URL string — no normalization, matching
- * Amethyst/Quartz/Gossip.
+ * standard NIP-92 implementations.
  */
 @Immutable
 data class MediaMeta(

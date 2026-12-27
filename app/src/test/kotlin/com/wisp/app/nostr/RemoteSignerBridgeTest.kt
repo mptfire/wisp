@@ -46,20 +46,20 @@ class RemoteSignerBridgeTest {
     @Test
     fun listsMultipleDistinctSignersSortedByLabelIncludingNip46() {
         val app = RuntimeEnvironment.getApplication() as Application
-        registerSigner("net.primal.android", "Primal", scheme = "nostrsigner")
+        registerSigner("org.example.nip55signer", "DeltaSigner", scheme = "nostrsigner")
         registerSigner("com.greenart7c3.nostrsigner", "Amber", scheme = "nostrsigner")
         registerSigner("com.greenart7c3.nostrsigner", "Amber", scheme = "nostrconnect")
         registerSigner("com.greenart7c3.nostrsigner", "Amber", scheme = "nostrsigner", activityName = ".SecondaryActivity")
         registerSigner("io.cambium.signer", "Cambium", scheme = "nostrsigner")
-        registerSigner("com.vitorpamplona.amethyst", "Amethyst", scheme = "nostrconnect")
+        registerSigner("com.vitorpamplona.amethyst", "BunkerApp", scheme = "nostrconnect")
 
         val signers = RemoteSignerBridge.listAvailableSigners(app)
         assertEquals(
             listOf(
                 InstalledSignerApp("com.greenart7c3.nostrsigner", "Amber", ExternalSignerProtocol.NIP55),
-                InstalledSignerApp("com.vitorpamplona.amethyst", "Amethyst", ExternalSignerProtocol.NIP46),
+                InstalledSignerApp("com.vitorpamplona.amethyst", "BunkerApp", ExternalSignerProtocol.NIP46),
                 InstalledSignerApp("io.cambium.signer", "Cambium", ExternalSignerProtocol.NIP55),
-                InstalledSignerApp("net.primal.android", "Primal", ExternalSignerProtocol.NIP55)
+                InstalledSignerApp("org.example.nip55signer", "DeltaSigner", ExternalSignerProtocol.NIP55)
             ),
             signers
         )
@@ -76,8 +76,8 @@ class RemoteSignerBridgeTest {
 
     @Test
     fun buildGetPublicKeyIntentTargetsExplicitPackageWhenProvided() {
-        val targeted = RemoteSignerBridge.buildGetPublicKeyIntent(packageName = "net.primal.android")
-        assertEquals("net.primal.android", targeted.`package`)
+        val targeted = RemoteSignerBridge.buildGetPublicKeyIntent(packageName = "org.example.nip55signer")
+        assertEquals("org.example.nip55signer", targeted.`package`)
         assertEquals("get_public_key", targeted.getStringExtra("type"))
 
         val generic = RemoteSignerBridge.buildGetPublicKeyIntent()
@@ -128,17 +128,17 @@ class RemoteSignerBridgeTest {
     fun resolveSignedPackagePinsSelectedAndRejectsUnregisteredReturned() {
         val app = RuntimeEnvironment.getApplication() as Application
         registerSigner("com.greenart7c3.nostrsigner", "Amber")
-        registerSigner("net.primal.android", "Primal")
+        registerSigner("org.example.nip55signer", "DeltaSigner")
 
         // Selected signer cannot be overridden by an unexpected returned package extra
         assertEquals(
-            "net.primal.android",
-            RemoteSignerBridge.resolveSignedPackage("io.cambium.signer", "net.primal.android", app)
+            "org.example.nip55signer",
+            RemoteSignerBridge.resolveSignedPackage("io.cambium.signer", "org.example.nip55signer", app)
         )
         // When no package was pre-selected, registered returned signer is accepted
         assertEquals(
-            "net.primal.android",
-            RemoteSignerBridge.resolveSignedPackage("net.primal.android", null, app)
+            "org.example.nip55signer",
+            RemoteSignerBridge.resolveSignedPackage("org.example.nip55signer", null, app)
         )
         // When no package was pre-selected, unregistered returned signer is rejected -> default
         assertEquals(
@@ -147,12 +147,12 @@ class RemoteSignerBridgeTest {
         )
         // Missing/blank extra falls back to the exact signer the user selected
         assertEquals(
-            "net.primal.android",
-            RemoteSignerBridge.resolveSignedPackage("", "net.primal.android", app)
+            "org.example.nip55signer",
+            RemoteSignerBridge.resolveSignedPackage("", "org.example.nip55signer", app)
         )
         assertEquals(
-            "net.primal.android",
-            RemoteSignerBridge.resolveSignedPackage(null, "net.primal.android", app)
+            "org.example.nip55signer",
+            RemoteSignerBridge.resolveSignedPackage(null, "org.example.nip55signer", app)
         )
         // If neither returned nor selected, falls back to system default
         assertEquals(

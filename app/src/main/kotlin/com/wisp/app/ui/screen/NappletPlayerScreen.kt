@@ -7,7 +7,10 @@ import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -15,6 +18,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.runtime.key
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,14 +81,15 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.FileInputStream
 
 internal const val NAPPLET_VIRTUAL_HOST_SUFFIX = ".napplet.localhost"
 internal const val NAPPLET_CSP_HEADER =
-    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; " +
-        "img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; " +
-        "frame-src 'none'; object-src 'none'; base-uri 'none';"
+    "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
+        "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; " +
+        "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none';"
 
-private class NappletJsBridge(
+internal class NappletJsBridge(
     private val onMessage: (String) -> Unit
 ) {
     @JavascriptInterface
@@ -102,7 +107,7 @@ private data class PendingSignPrompt(
 )
 
 /**
- * Amethyst-style virtual-origin NIP-5D in-app Napplet host:
+ * Virtual-origin NIP-5D in-app Napplet host:
  * - Serves the SHA-256-verified HTML bundle directly as the top-level document on an isolated
  *   per-bundle virtual origin `https://<sha256>.napplet.localhost/index.html` (no fragile nested
  *   `<iframe srcdoc>` whose `about:srcdoc` navigation gets blocked by Android WebView).
@@ -177,8 +182,17 @@ fun NappletPlayerScreen(
                 )
             },
             text = {
+                val formattedTags = if (req.tags.isEmpty()) {
+                    "Tags: (none)"
+                } else {
+                    val preview = req.tags.take(8).joinToString("\n") { row ->
+                        "• " + row.joinToString(", ") { it.take(48) }
+                    }
+                    val suffix = if (req.tags.size > 8) "\n… +${req.tags.size - 8} more tag(s)" else ""
+                    "Tags (${req.tags.size}):\n$preview$suffix"
+                }
                 Text(
-                    "Kind ${req.kind}\n${req.content.take(180)}\n\nYour private key never leaves Fire Wisp / your signer."
+                    "Kind ${req.kind}\n${req.content.take(180)}\n\n$formattedTags\n\nYour private key never leaves Fire Wisp / your signer."
                 )
             },
             confirmButton = {
@@ -399,75 +413,154 @@ fun NappletPlayerScreen(
                     }
 
                     Box(modifier = Modifier.fillMaxSize()) {
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    webViewRef = this
-                                    configureNappletWebView(this)
-                                    addJavascriptInterface(
-                                        NappletJsBridge { rawJson ->
-                                            val reply = dispatcher.handleEnvelope(rawJson)
-                                            if (reply != null) sendToPage(reply)
-                                        },
-                                        "NappletHost"
-                                    )
-                                    webChromeClient = object : WebChromeClient() {
-                                        override fun onPermissionRequest(request: PermissionRequest?) {
-                                            request?.deny()
-                                        }
-
-                                        override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
-                                            if (msg != null && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                                android.util.Log.e(
-                                                    "NappletPlayer",
-                                                    "JS error (${game.id}): ${msg.message()} @${msg.lineNumber()}"
-                                                )
-                                                mainHandler.post { consoleError = msg.message() }
+                        key(bundle.sha256Hex, reloadNonce) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        webViewRef = this
+                                        configureNappletWebView(this)
+                                        addJavascriptInterface(
+                                            NappletJsBridge { rawJson ->
+                                                val reply = dispatcher.handleEnvelope(rawJson)
+                                                if (reply != null) sendToPage(reply)
+                                            },
+                                            "NappletHost"
+                                        )
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onPermissionRequest(request: PermissionRequest?) {
+                                                request?.deny()
                                             }
-                                            return true
-                                        }
-                                    }
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(
-                                            view: WebView?,
-                                            request: WebResourceRequest?
-                                        ): Boolean {
-                                            val uri = request?.url ?: return true
-                                            // Allow only our own synthetic virtual-origin document; block all outbound navigation.
-                                            return !(uri.scheme == "https" && uri.host == virtualHost &&
-                                                (uri.path == "/" || uri.path == "/index.html"))
-                                        }
 
-                                        override fun shouldInterceptRequest(
-                                            view: WebView?,
-                                            request: WebResourceRequest?
-                                        ): WebResourceResponse? {
-                                            val uri = request?.url ?: return blockedResponse()
-                                            val scheme = uri.scheme?.lowercase().orEmpty()
-                                            // Inline data/blob/about URIs carry zero external network traffic; let WebView handle natively.
-                                            if (scheme == "data" || scheme == "blob" || scheme == "about") {
-                                                return null
-                                            }
-                                            if (scheme == "https" && uri.host == virtualHost &&
-                                                (uri.path == "/" || uri.path == "/index.html")
+                                            override fun onGeolocationPermissionsShowPrompt(
+                                                origin: String?,
+                                                callback: GeolocationPermissions.Callback?
                                             ) {
-                                                return WebResourceResponse(
-                                                    "text/html",
-                                                    "utf-8",
-                                                    200,
-                                                    "OK",
-                                                    mapOf("Content-Security-Policy" to NAPPLET_CSP_HEADER),
-                                                    ByteArrayInputStream(documentHtml.toByteArray(Charsets.UTF_8))
-                                                )
+                                                callback?.invoke(origin, false, false)
                                             }
-                                            return blockedResponse()
+
+                                            override fun onCreateWindow(
+                                                view: WebView?,
+                                                isDialog: Boolean,
+                                                isUserGesture: Boolean,
+                                                resultMsg: android.os.Message?
+                                            ): Boolean = false
+
+                                            override fun onJsAlert(
+                                                view: WebView?,
+                                                url: String?,
+                                                message: String?,
+                                                result: JsResult?
+                                            ): Boolean {
+                                                result?.cancel()
+                                                return true
+                                            }
+
+                                            override fun onJsConfirm(
+                                                view: WebView?,
+                                                url: String?,
+                                                message: String?,
+                                                result: JsResult?
+                                            ): Boolean {
+                                                result?.cancel()
+                                                return true
+                                            }
+
+                                            override fun onJsPrompt(
+                                                view: WebView?,
+                                                url: String?,
+                                                message: String?,
+                                                defaultValue: String?,
+                                                result: JsPromptResult?
+                                            ): Boolean {
+                                                result?.cancel()
+                                                return true
+                                            }
+
+                                            override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                                                if (msg != null && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                                    android.util.Log.e(
+                                                        "NappletPlayer",
+                                                        "JS error (${game.id}): ${msg.message()} @${msg.lineNumber()}"
+                                                    )
+                                                    mainHandler.post { consoleError = msg.message() }
+                                                }
+                                                return true
+                                            }
                                         }
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                view: WebView?,
+                                                request: WebResourceRequest?
+                                            ): Boolean {
+                                                val uri = request?.url ?: return true
+                                                // Allow only our own synthetic virtual-origin document; block all outbound navigation.
+                                                return !(uri.scheme == "https" && uri.host == virtualHost &&
+                                                    (uri.path == "/" || uri.path == "/index.html"))
+                                            }
+
+                                            override fun shouldInterceptRequest(
+                                                view: WebView?,
+                                                request: WebResourceRequest?
+                                            ): WebResourceResponse? {
+                                                val uri = request?.url ?: return blockedResponse()
+                                                val scheme = uri.scheme?.lowercase().orEmpty()
+                                                // Inline data/blob/about URIs carry zero external network traffic; let WebView handle natively.
+                                                if (scheme == "data" || scheme == "blob" || scheme == "about") {
+                                                    return null
+                                                }
+                                                if (scheme == "https" && uri.host == virtualHost) {
+                                                    val rawPath = uri.path.orEmpty()
+                                                    if (rawPath.isEmpty() || rawPath == "/" || rawPath == "/index.html") {
+                                                        return WebResourceResponse(
+                                                            "text/html",
+                                                            "utf-8",
+                                                            200,
+                                                            "OK",
+                                                            mapOf("Content-Security-Policy" to NAPPLET_CSP_HEADER),
+                                                            ByteArrayInputStream(documentHtml.toByteArray(Charsets.UTF_8))
+                                                        )
+                                                    }
+                                                    val relPath = NappletLoader.normalizeNappPath(rawPath)
+                                                    val asset = relPath?.let { bundle.assetFiles[it] }
+                                                    if (asset != null && asset.first.isFile) {
+                                                        val mime = asset.second
+                                                        val encoding = if (
+                                                            mime.startsWith("text/") ||
+                                                            mime == "application/json" ||
+                                                            mime == "image/svg+xml"
+                                                        ) "utf-8" else null
+                                                        return runCatching {
+                                                            WebResourceResponse(
+                                                                mime,
+                                                                encoding,
+                                                                200,
+                                                                "OK",
+                                                                mapOf(
+                                                                    "Cache-Control" to "no-store",
+                                                                    "X-Content-Type-Options" to "nosniff"
+                                                                ),
+                                                                FileInputStream(asset.first)
+                                                            )
+                                                        }.getOrElse { blockedResponse() }
+                                                    }
+                                                }
+                                                return blockedResponse()
+                                            }
+                                        }
+                                        loadUrl(virtualUrl)
                                     }
-                                    loadUrl(virtualUrl)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                },
+                                onRelease = { wv ->
+                                    runCatching {
+                                        wv.onPause()
+                                        wv.loadUrl("about:blank")
+                                        wv.destroy()
+                                    }
+                                    if (webViewRef === wv) webViewRef = null
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         consoleError?.let { jsErr ->
                             Surface(
                                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
@@ -521,13 +614,19 @@ internal fun configureNappletWebView(webView: WebView) {
     }
     webView.settings.apply {
         javaScriptEnabled = true
+        javaScriptCanOpenWindowsAutomatically = false
         useWideViewPort = true
         loadWithOverviewMode = true
+        cacheMode = WebSettings.LOAD_NO_CACHE
         domStorageEnabled = false
         @Suppress("DEPRECATION")
         databaseEnabled = false
         allowFileAccess = false
         allowContentAccess = false
+        @Suppress("DEPRECATION")
+        allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION")
+        allowUniversalAccessFromFileURLs = false
         mediaPlaybackRequiresUserGesture = false
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         setGeolocationEnabled(false)
@@ -775,15 +874,87 @@ internal fun buildOfflineNappletDocumentHtml(
     writable: false,
     configurable: false
   });
+
+  // Provide isolated per-account/per-game localStorage shim for multi-file kind:35130 NAPPs
+  // so WebView domStorageEnabled can remain strictly false (zero cross-account storage leakage).
+  try {
+    var lsPrefix = 'ls:';
+    var localStorageShim = {
+      getItem: function(k){
+        var full = lsPrefix + String(k);
+        return Object.prototype.hasOwnProperty.call(mem, full) ? mem[full] : null;
+      },
+      setItem: function(k, v){
+        var full = lsPrefix + String(k), val = String(v);
+        mem[full] = val;
+        sendNative('storage.set', { key: full, value: val }, false);
+      },
+      removeItem: function(k){
+        var full = lsPrefix + String(k);
+        delete mem[full];
+        sendNative('storage.remove', { key: full }, false);
+      },
+      clear: function(){
+        for (var k in mem) {
+          if (Object.prototype.hasOwnProperty.call(mem, k) && k.indexOf(lsPrefix) === 0) {
+            delete mem[k];
+            sendNative('storage.remove', { key: k }, false);
+          }
+        }
+      },
+      key: function(index){
+        var ks = [];
+        for (var k in mem) {
+          if (Object.prototype.hasOwnProperty.call(mem, k) && k.indexOf(lsPrefix) === 0) {
+            ks.push(k.slice(lsPrefix.length));
+          }
+        }
+        return index >= 0 && index < ks.length ? ks[index] : null;
+      },
+      get length(){
+        var c = 0;
+        for (var k in mem) {
+          if (Object.prototype.hasOwnProperty.call(mem, k) && k.indexOf(lsPrefix) === 0) c++;
+        }
+        return c;
+      }
+    };
+    Object.defineProperty(window, 'localStorage', {
+      value: localStorageShim,
+      writable: false,
+      configurable: false
+    });
+  } catch(_) {}
+
+  // Expose optional prompt-gated NIP-07 surface for NAPPs (still requires explicit signing AlertDialog).
+  if (pubkeyVal) {
+    try {
+      Object.defineProperty(window, 'nostr', {
+        value: Object.freeze({
+          getPublicKey: identityApi.getPublicKey,
+          signEvent: keysApi.signEvent
+        }),
+        writable: false,
+        configurable: false
+      });
+    } catch(_) {}
+  }
+
   sendNative('napplet.hello', {}, false);
 })();</script>"""
 
+    // Strip any bundle-embedded CSP meta so Fire Wisp's authoritative sandbox CSP header + meta
+    // controls script/connect rules cleanly without conflicting with the synchronous head shim.
+    val cleanedHtml = nappletHtml.replace(
+        Regex("""<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>""", RegexOption.IGNORE_CASE),
+        ""
+    )
     val headInject = "$cspMeta$nappletShim"
     val headTagRegex = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
-    val match = headTagRegex.find(nappletHtml)
+    val match = headTagRegex.find(cleanedHtml)
     return if (match != null) {
-        nappletHtml.substring(0, match.range.last + 1) + headInject + nappletHtml.substring(match.range.last + 1)
+        cleanedHtml.substring(0, match.range.last + 1) + headInject + cleanedHtml.substring(match.range.last + 1)
     } else {
-        "$headInject$nappletHtml"
+        "$headInject$cleanedHtml"
     }
 }

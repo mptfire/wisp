@@ -825,6 +825,7 @@ class FeedViewModel(
     fun addToList(dTag: String, pubkey: String) = listCrud.addToList(dTag, pubkey)
     fun removeFromList(dTag: String, pubkey: String) = listCrud.removeFromList(dTag, pubkey)
     fun deleteList(dTag: String) = listCrud.deleteList(dTag)
+    fun toggleFavoriteAuthor(pubkey: String) = listCrud.toggleFavoriteAuthor(pubkey)
     fun fetchUserLists(pubkey: String) = listCrud.fetchUserLists(pubkey)
     fun createBookmarkSet(name: String, isPrivate: Boolean = false) = listCrud.createBookmarkSet(name, isPrivate)
     fun addNoteToBookmarkSet(dTag: String, eventId: String) = listCrud.addNoteToBookmarkSet(dTag, eventId)

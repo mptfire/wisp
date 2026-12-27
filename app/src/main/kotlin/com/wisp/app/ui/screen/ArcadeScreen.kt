@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -66,6 +68,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.wisp.app.R
 import com.wisp.app.nostr.NostrSigner
+import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.RelayPool
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -79,6 +82,34 @@ fun ArcadeScreen(
 ) {
     val context = LocalContext.current
     var activeGame by remember { mutableStateOf<NappletGame?>(null) }
+    var pendingExternalGame by remember { mutableStateOf<NappletGame?>(null) }
+
+    pendingExternalGame?.let { externalGame ->
+        AlertDialog(
+            onDismissRequest = { pendingExternalGame = null },
+            title = { Text("Open outside Tor?") },
+            text = {
+                Text(
+                    "Tor is active in Fire Wisp. Opening ${externalGame.title} in an external browser will bypass Tor and expose your IP address to ${Uri.parse(externalGame.playerUrl).host ?: "the web player"}."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val url = externalGame.playerUrl
+                    pendingExternalGame = null
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    runCatching { context.startActivity(intent) }
+                }) {
+                    Text("Open browser")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingExternalGame = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            }
+        )
+    }
 
     activeGame?.let { playing ->
         Dialog(
@@ -152,8 +183,12 @@ fun ArcadeScreen(
                     game = game,
                     onPlay = { activeGame = game },
                     onOpenExternal = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(game.playerUrl))
-                        runCatching { context.startActivity(intent) }
+                        if (HttpClientFactory.isTorActive()) {
+                            pendingExternalGame = game
+                        } else {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(game.playerUrl))
+                            runCatching { context.startActivity(intent) }
+                        }
                     }
                 )
             }
@@ -162,7 +197,7 @@ fun ArcadeScreen(
 }
 
 /**
- * Amethyst-style Napplet feed card:
+ * Sandboxed NIP-5D Napplet feed card:
  * Header row (icon + NAPPLET badge + title + Play button + external web link),
  * description, tappable full-width preview stage (launches full-screen player),
  * and collapsible sandbox permissions strip.
@@ -213,7 +248,7 @@ private fun NappletFeedCard(
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                         ) {
                             Text(
-                                text = "NAPPLET",
+                                text = game.badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -221,7 +256,7 @@ private fun NappletFeedCard(
                             )
                         }
                         Text(
-                            text = "NIP-5D",
+                            text = game.protocolLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -318,7 +353,7 @@ private fun NappletFeedCard(
             Spacer(Modifier.height(10.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-            // Collapsible Amethyst-style sandbox permissions strip
+            // Collapsible sandbox permissions strip
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier

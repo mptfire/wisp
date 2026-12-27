@@ -65,7 +65,6 @@
 -keep class com.wisp.app.translate.SlimtNative { *; }
 
 # NIP-5D Napplet WebView JavascriptInterface bridge (prevent R8 stripping in staging/release)
--keepattributes JavascriptInterface
--keepclassmembers class * {
+-keep class com.wisp.app.ui.screen.NappletJsBridge {
     @android.webkit.JavascriptInterface <methods>;
 }

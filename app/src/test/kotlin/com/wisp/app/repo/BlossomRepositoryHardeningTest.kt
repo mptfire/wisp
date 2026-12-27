@@ -331,9 +331,9 @@ class BlossomRepositoryHardeningTest {
                         baseSigner.nip44Decrypt(ciphertext, peerPubkeyHex)
                 }
 
-                val payload1 = "primal-one".toByteArray()
+                val payload1 = "blob-one".toByteArray()
                 val sha1 = Blossom.sha256Hex(payload1)
-                val payload2 = "primal-two".toByteArray()
+                val payload2 = "blob-two".toByteArray()
                 val sha2 = Blossom.sha256Hex(payload2)
                 val contactedUrls = mutableListOf<String>()
                 val serverTags = mutableListOf<String?>()

@@ -97,7 +97,7 @@ fun TopBarLogoButton(
 }
 
 /**
- * Amethyst-style light & whippy centered top-bar selector trigger:
+ * Light, responsive centered top-bar selector trigger:
  * clean solid 18sp SemiBold label + small ember chevron, no gradient,
  * no pill capsule, no underline, >= 48dp touch target, Role.DropdownList.
  */
@@ -349,7 +349,7 @@ data class WispDropdownOption<T>(
 )
 
 /**
- * Option M1 Amethyst-style slim top-anchored floating popover menu.
+ * Option M1 slim top-anchored floating popover menu.
  * Anchored directly under the centered header trigger with crisp Light/Dark contrast,
  * compact 44dp single-line rows, subtle active checkmark, and zero bottom-sheet chrome.
  */

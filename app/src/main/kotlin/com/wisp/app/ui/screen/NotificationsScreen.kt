@@ -49,6 +49,9 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.SentimentSatisfied
+import androidx.compose.material.icons.outlined.UnfoldLess
+import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.ViewStream
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
@@ -65,6 +68,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import com.wisp.app.ui.component.EmojiReactionPopup
 import com.wisp.app.ui.component.EmojiShortcodePopup
+import com.wisp.app.ui.component.StandardLiveChatEmotePopup
 import com.wisp.app.ui.component.BlockHeightClock
 import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.NonPillDropdownTrigger
@@ -437,6 +441,33 @@ fun NotificationsScreen(
                         val notifDataSaving by InterfacePreferences.mobileDataSavingFlow(notifCtx).collectAsState()
                         val isLightTheme = MaterialTheme.colorScheme.isLight
                         val groupActiveDotColor = if (isLightTheme) Color(0xFF047857) else Color(0xFF22C55E)
+                        val isCompactMode = feedStyle == InterfacePreferences.NotificationFeedStyle.COMPACT
+                        IconButton(
+                            onClick = { viewModel.toggleFeedStyle() },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isCompactMode) Icons.Outlined.UnfoldLess else Icons.Outlined.UnfoldMore,
+                                    contentDescription = stringResource(
+                                        if (isCompactMode) R.string.cd_notif_expanded_mode
+                                        else R.string.cd_notif_compact_mode
+                                    ),
+                                    tint = if (isCompactMode) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                if (isCompactMode) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(groupActiveDotColor)
+                                    )
+                                }
+                            }
+                        }
                         IconButton(
                             onClick = { viewModel.toggleGroupedByNote() },
                             modifier = Modifier.size(44.dp)
@@ -763,7 +794,7 @@ private fun NotificationFilter.icon(): androidx.compose.ui.graphics.vector.Image
     NotificationFilter.DMS -> Icons.Outlined.MailOutline
 }
 
-// ── Grouped Note Activity Row (Amethyst-style per-note aggregation) ─────
+// ── Grouped Note Activity Row (per-note aggregation) ─────────────────────────
 
 private const val MAX_GROUPED_AVATARS = 6
 
@@ -2350,6 +2381,8 @@ private fun InlineReplyComposer(
             )
         }
 
+    var showReplyEmotePicker by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -2391,8 +2424,42 @@ private fun InlineReplyComposer(
                     )
                 }
             }
-            Spacer(Modifier.width(4.dp))
         }
+        Box {
+            IconButton(
+                onClick = { showReplyEmotePicker = true },
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.SentimentSatisfied,
+                    contentDescription = stringResource(R.string.cd_insert_emoji),
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (showReplyEmotePicker) {
+                StandardLiveChatEmotePopup(
+                    resolvedEmojis = resolvedEmojis,
+                    onSelect = { emoji ->
+                        val current = textFieldState.text.toString()
+                        val start = textFieldState.selection.start.coerceIn(0, current.length)
+                        val end = textFieldState.selection.end.coerceIn(start, current.length)
+                        val needsLeadingSpace = start > 0 && !current[start - 1].isWhitespace()
+                        val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
+                        val updated = current.substring(0, start) + insert + current.substring(end)
+                        val nextCursor = start + insert.length
+                        textFieldState.edit {
+                            replace(0, length, updated)
+                            selection = TextRange(nextCursor)
+                        }
+                        replyTfv = TextFieldValue(updated, TextRange(nextCursor))
+                        showReplyEmotePicker = false
+                    },
+                    onDismiss = { showReplyEmotePicker = false }
+                )
+            }
+        }
+        Spacer(Modifier.width(4.dp))
         var fieldModifier = Modifier
             .weight(1f)
             .onFocusChanged { if (it.isFocused) onFocused() }
@@ -2894,7 +2961,7 @@ private fun SummaryMetricCell(
 }
 
 /**
- * Amethyst-style multi-series 10-second activity chart: plots every currently toggled-on
+ * Multi-series 10-second activity chart: plots every currently toggled-on
  * notification metric together on one canvas in its own accent color with a compact legend.
  * When mixing ZAPS (sats) with count metrics, normalizes per-series so high sat totals never
  * flatten replies/reactions/reposts/mentions/DMs.

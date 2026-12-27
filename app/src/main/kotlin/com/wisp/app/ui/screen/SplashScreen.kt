@@ -824,13 +824,13 @@ internal fun partitionSplashSigners(
         app.packageName == "com.greenart7c3.nostrsigner" ||
             app.label.contains("amber", ignoreCase = true)
     }
-    val isAmethyst = { app: InstalledSignerApp ->
+    val isNip46Primary = { app: InstalledSignerApp ->
         app.packageName == "com.vitorpamplona.amethyst" ||
-            app.label.contains("amethyst", ignoreCase = true)
+            app.protocol == ExternalSignerProtocol.NIP46
     }
     val priorityFeatured = buildList {
         availableSigners.firstOrNull(isAmber)?.let { add(it) }
-        availableSigners.firstOrNull { isAmethyst(it) && it !in this }?.let { add(it) }
+        availableSigners.firstOrNull { isNip46Primary(it) && it !in this }?.let { add(it) }
     }
     val featured = priorityFeatured.ifEmpty { availableSigners.take(2) }
     val featuredPackages = featured.mapTo(HashSet()) { it.packageName }

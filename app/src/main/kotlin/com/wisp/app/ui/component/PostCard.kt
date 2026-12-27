@@ -27,12 +27,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import com.wisp.app.ui.util.LocalFavoriteAuthorActions
+import com.wisp.app.ui.util.NoteImageSharer
+import kotlinx.coroutines.launch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -248,10 +256,23 @@ fun PostCard(
         { articleClick(30023, event.pubkey, event.tags.firstOrNull { it.size >= 2 && it[0] == "d" }?.get(1) ?: "") }
     } else onNoteClick
     val currentNoteClick by rememberUpdatedState(noteClick)
+    val canSign = LocalCanSign.current
+    val favoriteActions = LocalFavoriteAuthorActions.current
+    val isFavoriteAuthor = event.pubkey in favoriteActions.favoritePubkeys
+    val cardGraphicsLayer = rememberGraphicsLayer()
+    val cardScope = rememberCoroutineScope()
+    val cardCaptureBg = MaterialTheme.colorScheme.surface
     Column(modifier = modifier.fillMaxWidth()) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .drawWithContent {
+                cardGraphicsLayer.record {
+                    drawRect(cardCaptureBg)
+                    this@drawWithContent.drawContent()
+                }
+                drawLayer(cardGraphicsLayer)
+            }
             .then(if (noteClick != null) Modifier.pointerInput(Unit) {
                 awaitEachGesture {
                     // Observe DOWN without consuming so children can still process it
@@ -495,6 +516,23 @@ fun PostCard(
                     )
                 }
             }
+            if (!isOwnEvent && canSign && favoriteActions.onToggleFavorite != null) {
+                Spacer(Modifier.width(4.dp))
+                IconButton(
+                    onClick = { favoriteActions.onToggleFavorite.invoke(event.pubkey) },
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFavoriteAuthor) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = stringResource(
+                            if (isFavoriteAuthor) R.string.btn_remove_favorite else R.string.btn_add_favorite
+                        ),
+                        tint = if (isFavoriteAuthor) Color(0xFFE53935)
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
             Box {
                 var menuExpanded by remember { mutableStateOf(false) }
                 var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -523,6 +561,21 @@ fun PostCard(
                                 onFollowAuthor()
                             }
                         )
+                        if (canSign && favoriteActions.onToggleFavorite != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (isFavoriteAuthor) R.string.btn_remove_favorite else R.string.btn_add_favorite
+                                        )
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    favoriteActions.onToggleFavorite.invoke(event.pubkey)
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.btn_block), color = MaterialTheme.colorScheme.error) },
                             onClick = {
@@ -564,8 +617,27 @@ fun PostCard(
                             }
                         )
                     }
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.btn_share)) },
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.btn_share_as_image)) },
+                        onClick = {
+                            menuExpanded = false
+                            cardScope.launch {
+                                runCatching {
+                                    val bitmap = cardGraphicsLayer.toImageBitmap().asAndroidBitmap()
+                                    NoteImageSharer.shareBitmapAsPng(context, bitmap, event.id)
+                                }
+                            }
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.btn_copy_note_text)) },
+                        onClick = {
+                            menuExpanded = false
+                            clipboardManager.setText(AnnotatedString(event.content))
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.btn_share)) },
                         onClick = {
                             menuExpanded = false
                             try {
@@ -579,8 +651,8 @@ fun PostCard(
                             } catch (_: Exception) {}
                         }
                     )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.btn_copy_note_id)) },
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.btn_copy_note_id)) },
                         onClick = {
                             menuExpanded = false
                             try {
@@ -594,13 +666,28 @@ fun PostCard(
                             } catch (_: Exception) {}
                         }
                     )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.btn_copy_note_json)) },
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.btn_copy_note_json)) },
                         onClick = {
                             menuExpanded = false
                             clipboardManager.setText(AnnotatedString(event.toJson()))
                         }
                     )
+                    if (hasReactionDetails || displayIcons.isNotEmpty() || clientName != null || event.kind == Nip88.KIND_POLL) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (expandedDetails) R.string.btn_hide_details else R.string.btn_note_details
+                                    )
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                expandedDetails = !expandedDetails
+                            }
+                        )
+                    }
                     if (TranslationRepository.IS_AVAILABLE && translationSettings.enabled) {
                         val translating = translationState.status == TranslationStatus.IDENTIFYING_LANGUAGE ||
                             translationState.status == TranslationStatus.DOWNLOADING_MODEL ||
@@ -1139,52 +1226,52 @@ fun PostCard(
             }
         }
 
-        val canSign = LocalCanSign.current
         if (canSign) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ActionBar(
-                    onReply = onReply,
-                    onReact = onReact,
-                    userReactionEmojis = userReactionEmojis,
-                    onRepost = onRepost,
-                    onQuote = onQuote,
-                    hasUserReposted = hasUserReposted,
-                    repostCount = repostCount,
-                    onZap = onZap,
-                    // Self-zap short-circuit: long-press also disabled
-                    // when zapEnabled is false. iOS does the same.
-                    onZapLongPress = onZapLongPress,
-                    hasUserZapped = hasUserZapped,
-                    onAddToList = onAddToList,
-                    isInList = isInList,
-                    likeCount = likeCount,
-                    replyCount = replyCount,
-                    zapSats = zapSats,
-                    isZapAnimating = isZapAnimating,
-                    isZapInProgress = isZapInProgress,
-                    reactionEmojiUrls = reactionEmojiUrls,
-                    resolvedEmojis = resolvedEmojis,
-                    unicodeEmojis = unicodeEmojis,
-                    onOpenEmojiLibrary = onOpenEmojiLibrary,
-                    isPrivate = isPrivate,
-                    // Self-zap disabled: render at low opacity, both tap
-                    // and long-press become no-ops (the latter via
-                    // `zapEnabled` short-circuit in ActionBar).
-                    zapEnabled = zapEnabled && !isOwnEvent,
-                    onZapDisabledTap = onZapDisabledTap,
-                    showBookmark = showBookmark,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    imageVector = if (expandedDetails) Icons.Filled.KeyboardArrowUp
-                        else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expandedDetails) stringResource(R.string.cd_collapse) else stringResource(R.string.cd_expand),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable { expandedDetails = !expandedDetails }
-                )
-            }
+            ActionBar(
+                onReply = onReply,
+                onReact = onReact,
+                userReactionEmojis = userReactionEmojis,
+                onRepost = onRepost,
+                onQuote = onQuote,
+                hasUserReposted = hasUserReposted,
+                repostCount = repostCount,
+                onZap = onZap,
+                // Self-zap short-circuit: long-press also disabled
+                // when zapEnabled is false. iOS does the same.
+                onZapLongPress = onZapLongPress,
+                hasUserZapped = hasUserZapped,
+                onAddToList = onAddToList,
+                isInList = isInList,
+                likeCount = likeCount,
+                replyCount = replyCount,
+                zapSats = zapSats,
+                isZapAnimating = isZapAnimating,
+                isZapInProgress = isZapInProgress,
+                reactionEmojiUrls = reactionEmojiUrls,
+                resolvedEmojis = resolvedEmojis,
+                unicodeEmojis = unicodeEmojis,
+                onOpenEmojiLibrary = onOpenEmojiLibrary,
+                isPrivate = isPrivate,
+                // Self-zap disabled: render at low opacity, both tap
+                // and long-press become no-ops (the latter via
+                // `zapEnabled` short-circuit in ActionBar).
+                zapEnabled = zapEnabled && !isOwnEvent,
+                onZapDisabledTap = onZapDisabledTap,
+                showBookmark = showBookmark,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (hasReactionDetails) {
+            InlineReactionChipsRow(
+                reactionDetails = reactionDetails,
+                zapDetails = zapDetails,
+                repostDetails = repostDetails,
+                userReactionEmojis = userReactionEmojis,
+                reactionEmojiUrls = reactionEmojiUrls,
+                canSign = canSign,
+                onReact = onReact,
+                onToggleDetails = { expandedDetails = !expandedDetails }
+            )
         }
         if (isOwnEvent && !isPrivate) NotePublicationStatus(event, eventRepo)
         AnimatedVisibility(

@@ -89,7 +89,7 @@ class ZapSender(
                 return extraTags
             }
             val baseExtraTags = buildList {
-                if (clientTagEnabled) add(listOf("client", "Wisp"))
+                if (clientTagEnabled) add(listOf("client", "Fire Wisp"))
                 addAll(extraTags)
             }
             return BlockClockRepository.appendBlockHeightTagIfEnabled(
@@ -230,13 +230,11 @@ class ZapSender(
         val bolt11 = Nip57.fetchInvoice(payInfo.callback, amountMsats, zapRequest, httpClientProvider())
             ?: return Result.failure(Exception("Could not get invoice from lightning provider"))
 
-        // 4. Verify the invoice is the one this zap asked for. The callback
-        // response is chosen by the provider, so its amount must match the
-        // request and its description-hash commitment must bind to the sent
-        // zap request before the wallet commits funds to it.
-        // requireDescriptionHash = false mirrors the receive side: providers
-        // that omit the h tag (non-compliant LNURL) still get paid, while a
-        // PRESENT-but-mismatched h is always rejected (see Nip57).
+        // 4. Verify the invoice is the one this zap asked for: valid checksum,
+        // non-empty payment hash, msat-exact amount, and valid timestamp/expiry.
+        // requireDescriptionHash = false allows hosted lightning-address providers
+        // (e.g. primal.net) that either omit tag-23 or bind tag-23 to provider
+        // metadata rather than the raw NIP-57 zap request JSON.
         if (!Nip57.isInvoiceAcceptable(
                 bolt11 = bolt11,
                 amountMsats = amountMsats,

@@ -330,7 +330,7 @@ class SocialActionManager(
                     val hint = outboxRouter.getRelayHint(event.pubkey)
                     val baseTags = Nip18.buildRepostTags(event, hint).toMutableList()
                     if (interfacePrefs.isClientTagEnabled()) {
-                        baseTags.add(listOf("client", "Wisp"))
+                        baseTags.add(listOf("client", "Fire Wisp"))
                     }
                     val tags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
                         baseTags,
@@ -420,7 +420,7 @@ class SocialActionManager(
                     }
 
                     if (interfacePrefs.isClientTagEnabled()) {
-                        tags = tags + listOf(listOf("client", "Wisp"))
+                        tags = tags + listOf(listOf("client", "Fire Wisp"))
                     }
                     tags = com.wisp.app.repo.BlockClockRepository.appendBlockHeightTagIfEnabled(
                         tags,
@@ -689,7 +689,7 @@ class SocialActionManager(
             try {
                 val tags = Nip88.buildResponseTags(pollEventId, optionIds).toMutableList()
                 if (interfacePrefs.isClientTagEnabled()) {
-                    tags.add(listOf("client", "Wisp"))
+                    tags.add(listOf("client", "Fire Wisp"))
                 }
                 val event = s.signEvent(kind = Nip88.KIND_POLL_RESPONSE, content = "", tags = tags)
                 val msg = ClientMessage.event(event)

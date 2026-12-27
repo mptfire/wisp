@@ -212,11 +212,17 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             viewModelScope.launch {
-                val event = s.signEvent(kind = kind, content = "", tags = tags)
-                val msg = ClientMessage.event(event)
-                relayPool.sendToWriteRelays(msg)
-                for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
-                    relayPool.sendToRelayOrEphemeral(url, msg)
+                try {
+                    val event = s.signEvent(kind = kind, content = "", tags = tags)
+                    val msg = ClientMessage.event(event)
+                    relayPool.sendToWriteRelays(msg)
+                    for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
+                        relayPool.sendToRelayOrEphemeral(url, msg)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("RelayViewModel", "Relay list signing cancelled or failed: ${e.message}")
                 }
             }
             true

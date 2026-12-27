@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -138,11 +139,11 @@ object HttpClientFactory {
                 }
             }
         }
-        thread(name = "tor-client-shutdown") {
+        thread(name = "tor-client-shutdown", isDaemon = true) {
             old.forEach { runCatching { safeShutdownClient(it) } }
         }
         if (mode is TorSocks.Ready || mode == TorSocks.Off) {
-            _clientGeneration.value = _clientGeneration.value + 1
+            _clientGeneration.update { it + 1 }
         }
     }
 

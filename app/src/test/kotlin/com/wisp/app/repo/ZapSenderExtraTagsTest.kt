@@ -38,7 +38,7 @@ class ZapSenderExtraTagsTest {
 
         assertEquals(
             listOf(
-                listOf("client", "Wisp"),
+                listOf("client", "Fire Wisp"),
                 listOf("poll_option", "0"),
                 listOf("blockheight", "978525")
             ),

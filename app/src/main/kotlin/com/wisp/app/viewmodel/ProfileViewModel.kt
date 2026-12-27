@@ -165,11 +165,18 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
             }.toString()
 
             viewModelScope.launch {
-                val event = s.signEvent(kind = 0, content = content)
-                val msg = ClientMessage.event(event)
-                relayPool.sendToWriteRelays(msg)
-                _error.value = null
-                _publishing.value = false
+                try {
+                    val event = s.signEvent(kind = 0, content = content)
+                    val msg = ClientMessage.event(event)
+                    relayPool.sendToWriteRelays(msg)
+                    _error.value = null
+                    _publishing.value = false
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _error.value = com.wisp.app.nostr.formatSigningError("Profile update", e)
+                    _publishing.value = false
+                }
             }
             true
         } catch (e: Exception) {

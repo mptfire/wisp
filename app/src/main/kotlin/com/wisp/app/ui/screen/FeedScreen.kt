@@ -918,8 +918,8 @@ fun FeedScreen(
                         onRefresh = { viewModel.refreshFeed() },
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        val isFeedScrolling by remember(listState) {
-                            derivedStateOf { listState.isScrollInProgress }
+                        val isFeedScrolling by remember(listState, isRefreshing) {
+                            derivedStateOf { listState.isScrollInProgress || isRefreshing }
                         }
                         CompositionLocalProvider(
                             com.wisp.app.ui.component.LocalIsFeedScrolling provides isFeedScrolling

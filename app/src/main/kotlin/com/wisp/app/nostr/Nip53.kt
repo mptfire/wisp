@@ -32,8 +32,11 @@ object Nip53 {
         "wss://relay.snort.social",
         "wss://relay.primal.net",
         "wss://relay.damus.io",
-        "wss://nos.lol"
+        "wss://relay.ditto.pub"
     )
+
+    private val NSFW_HASHTAGS = setOf("nsfw", "18+", "adult", "explicit", "porn", "xxx", "erotica", "lewd")
+    private val NSFW_TEXT_REGEX = Regex("""(?:\bnsfw\b|\b18\+\b|🔞)""", RegexOption.IGNORE_CASE)
 
     data class LiveActivity(
         val dTag: String,
@@ -49,7 +52,8 @@ object Nip53 {
         val createdAt: Long,
         val starts: Long? = null,
         val ends: Long? = null,
-        val eventId: String? = null
+        val eventId: String? = null,
+        val isNsfw: Boolean = false
     )
 
     fun parseLiveActivity(event: NostrEvent): LiveActivity? {
@@ -90,6 +94,14 @@ object Nip53 {
             }
             .distinct()
             .toList()
+        val hasContentWarning = event.tags.any { it.isNotEmpty() && it[0].equals("content-warning", ignoreCase = true) }
+        val hasNsfwHashtag = event.tags.any { tag ->
+            tag.size >= 2 && tag[0].equals("t", ignoreCase = true) && tag[1].trim().lowercase() in NSFW_HASHTAGS
+        }
+        val hasNsfwText = (title != null && NSFW_TEXT_REGEX.containsMatchIn(title)) ||
+            (summary != null && NSFW_TEXT_REGEX.containsMatchIn(summary))
+        val isNsfw = hasContentWarning || hasNsfwHashtag || hasNsfwText
+
         return LiveActivity(
             dTag = dTag,
             hostPubkey = event.pubkey.lowercase(),
@@ -104,7 +116,8 @@ object Nip53 {
             createdAt = event.created_at,
             starts = starts,
             ends = ends,
-            eventId = event.id.takeIf { it.isNotBlank() }
+            eventId = event.id.takeIf { it.isNotBlank() },
+            isNsfw = isNsfw
         )
     }
 

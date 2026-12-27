@@ -147,9 +147,10 @@ class EventRouter(
             if (myPubkey != null) {
                 when (event.kind) {
                     5 -> eventRepo.addEvent(event)
-                    6 -> eventRepo.addEvent(event)
+                    6, 16 -> eventRepo.addEvent(event)
                     7 -> eventRepo.addEvent(event)
                     Nip88.KIND_POLL_RESPONSE -> eventRepo.addEvent(event)
+                    Nip53.KIND_LIVE_CHAT_MESSAGE -> eventRepo.cacheEvent(event)
                     9735 -> {
                         eventRepo.addEvent(event)
                         eventRepo.addEventRelay(event.id, relayUrl)
@@ -297,7 +298,7 @@ class EventRouter(
         } else if (subscriptionId.startsWith("engage") || subscriptionId.startsWith("user-engage")) {
             when (event.kind) {
                 5 -> eventRepo.addEvent(event)
-                6 -> eventRepo.addEvent(event)
+                6, 16 -> eventRepo.addEvent(event)
                 7 -> eventRepo.addEvent(event)
                 Nip88.KIND_POLL_RESPONSE -> {
                     Log.d("POLL", "[EventRouter] kind 1018 from sub=$subscriptionId pubkey=${event.pubkey.take(8)} pollId=${Nip88.getPollEventId(event)?.take(12)} options=${Nip88.getResponseOptionIds(event)}")
@@ -327,9 +328,9 @@ class EventRouter(
             // (engagement subs fetch reposts for all viewed posts, not just ours).
             val myPubkey = getUserPubkey()
             val isNotifEligible = myPubkey != null && event.pubkey != myPubkey &&
-                event.kind in intArrayOf(1, Nip22.KIND_COMMENT, 6, 7, 9735, Nip88.KIND_POLL_RESPONSE) &&
+                event.kind in intArrayOf(1, Nip22.KIND_COMMENT, 6, 16, 7, 9735, Nip88.KIND_POLL_RESPONSE) &&
                 !muteRepo.isBlocked(event.pubkey)
-            val isRepostOfOther = event.kind == 6 && run {
+            val isRepostOfOther = (event.kind == 6 || event.kind == 16) && run {
                 val repostedId = event.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
                 val repostedEvent = repostedId?.let { eventRepo.getEvent(it) }
                 repostedEvent == null || repostedEvent.pubkey != myPubkey

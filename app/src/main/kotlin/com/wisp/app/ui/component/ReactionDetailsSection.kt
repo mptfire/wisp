@@ -245,6 +245,146 @@ fun ZapRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun InlineReactionChipsRow(
+    reactionDetails: Map<String, List<String>>,
+    zapDetails: List<ZapDetail>,
+    repostDetails: List<String>,
+    userReactionEmojis: Set<String>,
+    reactionEmojiUrls: Map<String, String>,
+    canSign: Boolean,
+    onReact: (String) -> Unit,
+    onToggleDetails: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sortedReactions = remember(reactionDetails) {
+        reactionDetails.entries
+            .filter { it.value.isNotEmpty() }
+            .sortedByDescending { it.value.size }
+    }
+    val totalZapSats = remember(zapDetails) { zapDetails.sumOf { it.sats } }
+    if (sortedReactions.isEmpty() && totalZapSats <= 0L && repostDetails.isEmpty()) return
+
+    val context = LocalContext.current
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 4.dp)
+    ) {
+        sortedReactions.forEach { (rawEmoji, pubkeys) ->
+            val displayEmoji = if (rawEmoji == "+") "❤️" else rawEmoji
+            val isMine = rawEmoji in userReactionEmojis || displayEmoji in userReactionEmojis
+            val customUrl = reactionEmojiUrls[rawEmoji] ?: reactionEmojiUrls[rawEmoji.trim(':')]
+            val chipBg = if (isMine) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            }
+            val chipBorder = if (isMine) {
+                androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+            } else {
+                null
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = chipBg,
+                border = chipBorder,
+                modifier = Modifier.combinedClickable(
+                    onClick = {
+                        if (canSign) onReact(rawEmoji) else onToggleDetails()
+                    },
+                    onLongClick = onToggleDetails
+                )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    if (customUrl != null && customUrl.startsWith("https://", ignoreCase = true)) {
+                        AsyncImage(
+                            model = customUrl,
+                            contentDescription = displayEmoji,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Text(
+                            text = displayEmoji,
+                            fontSize = 13.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = pubkeys.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isMine) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        if (totalZapSats > 0L) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = WispThemeColors.zapColor.copy(alpha = 0.14f),
+                modifier = Modifier.clickable(onClick = onToggleDetails)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Icon(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.ic_bolt),
+                        contentDescription = null,
+                        tint = WispThemeColors.zapColor,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = AmountFormatter.formatShort(totalZapSats, context),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = WispThemeColors.zapColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        if (repostDetails.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.clickable(onClick = onToggleDetails)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Repeat,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = repostDetails.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ReactionDetailsSection(
     reactionDetails: Map<String, List<String>>,

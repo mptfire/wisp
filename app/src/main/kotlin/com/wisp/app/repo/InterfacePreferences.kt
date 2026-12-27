@@ -274,6 +274,9 @@ class InterfacePreferences(context: Context) {
             return _mobileDataSavingReadOnlyFlow!!
         }
 
+        /** Non-Context fast check for background coordinators (defaults false before flow init). */
+        fun isMobileDataSavingCached(): Boolean = _mobileDataSavingFlow?.value == true
+
         @Volatile
         private var _walletInBottomBarFlow: MutableStateFlow<Boolean>? = null
         @Volatile

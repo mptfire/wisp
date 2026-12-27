@@ -8,14 +8,37 @@ data class NappletGame(
     val title: String,
     val description: String,
     val iconUrl: String,
-    val naddr: String
+    val naddr: String,
+    val externalUrl: String? = null,
+    val badgeLabel: String = "NAPPLET",
+    val protocolLabel: String = "NIP-5D"
 ) {
     val playerUrl: String
-        get() = "https://napplets.firewisp.de/play/?naddr=$naddr"
+        get() = externalUrl ?: "https://napplets.firewisp.de/play/?naddr=$naddr"
 }
 
 object FireWispNappletCatalog {
     val games: List<NappletGame> = listOf(
+        NappletGame(
+            id = "operation-citadel",
+            title = "Operation Citadel",
+            description = "Sovereign 60Hz rail-shooter — Standard & Night Mode across 3 six-zone campaigns (Standard, Return Home, NWO Missions).",
+            iconUrl = "https://blossom.mypathtofire.de/6ed1eef2c291403a47f2d60144ab45500dd2dae8a10542b9947da67dd2bea902",
+            naddr = "naddr1qqtx7ur9wfshg6t0dckkx6t5v9jx2mpddeshquqpzemhxue69uhhyetvv9ujuurjd9kkzmpwdejhgqgcwaehxw309aex2mrp0yh8xmn0wf6zuum0vd5kzmqzyqwf2ryl46fyp7anmpvf994j087k9jzydra8h3rm386ma3nae4p46qcyqqqgjwsjm8r65",
+            externalUrl = "https://operationcitadel.vercel.app/",
+            badgeLabel = "NAPP",
+            protocolLabel = "kind:35130"
+        ),
+        NappletGame(
+            id = "nostr-snow-void",
+            title = "Nostr Snow Void",
+            description = "Retro pixel-art ski slalom time attack over Nostr — three runs (Void Run, Back To X, The Chase) in Quick & Full modes.",
+            iconUrl = "https://blossom.mypathtofire.de/2a202801c1b2cc03f867690add2a8297813cd2397d010215287775e6ed7054fd",
+            naddr = "naddr1qq2xummnw3ez6umwdamj6an0d9jz6mnpwpcqz9nhwden5te0wfjkccte9ec8y6tdv9kzumn9wsq3samnwvaz7tmjv4kxz7fwwdhx7un59eek7cmfv9kqygquj5xflt5jgram8kzcj2tty70avtyyg68600z8hz04hmr8mn2rt5psgqqq3yaqta7c7c",
+            externalUrl = "https://slalom-v2.vercel.app/",
+            badgeLabel = "NAPP",
+            protocolLabel = "kind:35130"
+        ),
         NappletGame(
             id = "minefield",
             title = "Minefield",

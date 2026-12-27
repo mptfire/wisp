@@ -206,14 +206,14 @@ class V1311RepoHardeningTest {
     }
 
     @Test
-    fun `partitionSplashSigners always hoists Amber and Amethyst and keeps up to two generic fallbacks`() {
+    fun `partitionSplashSigners always hoists Amber and NIP-46 primary and keeps up to two generic fallbacks`() {
         val amber = InstalledSignerApp("com.greenart7c3.nostrsigner", "Amber", ExternalSignerProtocol.NIP55)
-        val amethyst = InstalledSignerApp("com.vitorpamplona.amethyst", "Amethyst", ExternalSignerProtocol.NIP46)
+        val nip46Signer = InstalledSignerApp("com.vitorpamplona.amethyst", "BunkerApp", ExternalSignerProtocol.NIP46)
         val poster = InstalledSignerApp("place.poster.app", "Poster", ExternalSignerProtocol.NIP55)
         val chan = InstalledSignerApp("place.poster.chan", "PosterChan", ExternalSignerProtocol.NIP55)
 
-        val (featured, others) = partitionSplashSigners(listOf(amethyst, amber, poster, chan))
-        assertEquals(listOf(amber, amethyst), featured)
+        val (featured, others) = partitionSplashSigners(listOf(nip46Signer, amber, poster, chan))
+        assertEquals(listOf(amber, nip46Signer), featured)
         assertEquals(listOf(poster, chan), others)
 
         val third = InstalledSignerApp("com.example.signer", "Third", ExternalSignerProtocol.NIP55)

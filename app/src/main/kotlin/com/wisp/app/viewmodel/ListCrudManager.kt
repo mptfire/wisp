@@ -145,6 +145,43 @@ class ListCrudManager(
         }
     }
 
+    /**
+     * Toggles [pubkey] in the user's NIP-51 `kind:30000` FireWisp Favorites follow set
+     * (`dTag = "firewisp-favorites"`), creating the set automatically on first use.
+     */
+    fun toggleFavoriteAuthor(pubkey: String) {
+        val s = getSigner() ?: return
+        val myPubkey = s.pubkeyHex
+        val existing = listRepo.getList(myPubkey, FIREWISP_FAVORITES_DTAG)
+        val currentMembers = existing?.members ?: emptySet()
+        val newMembers = if (pubkey in currentMembers) currentMembers - pubkey else currentMembers + pubkey
+        val title = existing?.name?.takeIf { it.isNotBlank() && it != existing.dTag } ?: FIREWISP_FAVORITES_TITLE
+        if (existing?.isPrivate == true) {
+            val (tags, plaintext) = Nip51.buildFollowSetPrivate(FIREWISP_FAVORITES_DTAG, newMembers, title = title)
+            launchSigned("Update FireWisp Favorites") {
+                val hasContent = newMembers.isNotEmpty() || title.isNotBlank()
+                val encrypted = if (hasContent) s.nip44Encrypt(plaintext, myPubkey) else ""
+                val event = s.signEvent(kind = Nip51.KIND_FOLLOW_SET, content = encrypted, tags = tags)
+                eventRepo.cacheEvent(event)
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                listRepo.updateFromEvent(event, if (hasContent) plaintext else "[]")
+            }
+        } else {
+            val tags = Nip51.buildFollowSetTags(FIREWISP_FAVORITES_DTAG, newMembers, title = title)
+            launchSigned("Update FireWisp Favorites") {
+                val event = s.signEvent(kind = Nip51.KIND_FOLLOW_SET, content = "", tags = tags)
+                eventRepo.cacheEvent(event)
+                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                listRepo.updateFromEvent(event)
+            }
+        }
+    }
+
+    companion object {
+        const val FIREWISP_FAVORITES_DTAG = "firewisp-favorites"
+        const val FIREWISP_FAVORITES_TITLE = "FireWisp Favorites"
+    }
+
     fun fetchUserLists(pubkey: String) {
         val subId = "user-lists-${pubkey.take(8)}"
         val filter = Filter(kinds = listOf(Nip51.KIND_FOLLOW_SET), authors = listOf(pubkey), limit = 50)

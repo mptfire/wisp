@@ -509,11 +509,12 @@ object Nip57 {
      * Verify an LNURL callback invoice before the wallet pays it. The callback
      * response is chosen by the provider, so the invoice must decode with a
      * valid bech32 checksum, carry a payment hash, be msat-exact against the
-     * requested amount, be timestamp/expiry sane within a clock-skew grace
-     * window — and, when the zap request JSON is provided, its description
-     * hash must commit to that request whenever the h tag is present (a
-     * missing h tag is tolerated per the tiered policy; a mismatched one
-     * never is).
+     * requested amount, and be timestamp/expiry sane within a clock-skew grace
+     * window. When [requireDescriptionHash] is true and [sentZapRequestJson]
+     * is provided, the BOLT-11 tag-23 description hash must match
+     * SHA-256([sentZapRequestJson]); when [requireDescriptionHash] is false,
+     * providers that omit tag-23 or use a fixed provider metadata description
+     * hash (such as hosted lightning-address gateways) remain payable.
      */
     fun isInvoiceAcceptable(
         bolt11: String,
@@ -533,13 +534,13 @@ object Nip57 {
         if (timestamp <= 0 || timestamp > nowEpochSeconds + clockSkewGraceSeconds) return false
         val expiresAt = runCatching { Math.addExact(timestamp, decoded.expiry) }.getOrNull() ?: return false
         if (nowEpochSeconds - clockSkewGraceSeconds >= expiresAt) return false
-        val expectedHash = sentZapRequestJson?.let { descriptionHashHex(it) }
-        if (expectedHash != null) {
-            val invoiceHash = decoded.descriptionHash
-            if (invoiceHash == null) {
-                if (requireDescriptionHash) return false
-            } else if (!invoiceHash.equals(expectedHash, ignoreCase = true)) {
-                return false
+        if (requireDescriptionHash) {
+            val expectedHash = sentZapRequestJson?.let { descriptionHashHex(it) }
+            if (expectedHash != null) {
+                val invoiceHash = decoded.descriptionHash
+                if (invoiceHash == null || !invoiceHash.equals(expectedHash, ignoreCase = true)) {
+                    return false
+                }
             }
         }
         return true
@@ -579,7 +580,7 @@ object Nip57 {
             try {
                 val safeCallback = SafeHttp.validateHttpsUrl(callbackUrl) ?: return@withContext null
                 val zapRequestJson = zapRequest.toJson()
-                val encoded = URLEncoder.encode(zapRequestJson, "UTF-8")
+                val encoded = URLEncoder.encode(zapRequestJson, "UTF-8").replace("+", "%20")
                 val separator = if (safeCallback.contains("?")) "&" else "?"
                 val url = "${safeCallback}${separator}amount=$amountMsats&nostr=$encoded"
                 val response = SafeHttp.executeGuardedGet(httpClient, url) ?: return@withContext null

@@ -6,13 +6,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Locks the NIP-92 imeta wire contract for alt text, including the real
- * Amethyst-published interop vector that is live on relays.
+ * Locks the NIP-92 imeta wire contract for alt text, including a real
+ * cross-client interop vector observed live on relays.
  */
 class ImetaTest {
 
-    /** Interop vector, published from Amethyst (id 3957043a41de5c28…). */
-    private val amethystTags = listOf(
+    /** Cross-client NIP-92 interop vector (id 3957043a41de5c28…). */
+    private val interopTags = listOf(
         listOf(
             "imeta",
             "url https://npub1sjvt6lzmhj66gc3tjc5l4g3uhxz5lhaf4tqe2c0n5m92a0amffxq7veejj.blossom.band/ae8469f64b830b6eed6b1040cbfc4aaedb463c05cb2535fde0a062b652f2bd8f.jpg",
@@ -24,21 +24,21 @@ class ImetaTest {
             "ox ae8469…",
             "alt TV test pattern"
         ),
-        listOf("client", "Amethyst")
+        listOf("client", "nostr-client")
     )
 
-    private val amethystUrl =
+    private val interopUrl =
         "https://npub1sjvt6lzmhj66gc3tjc5l4g3uhxz5lhaf4tqe2c0n5m92a0amffxq7veejj.blossom.band/ae8469f64b830b6eed6b1040cbfc4aaedb463c05cb2535fde0a062b652f2bd8f.jpg"
 
     @Test
-    fun `amethyst vector - alt resolved by exact url`() {
-        val map = parseImetaTags(amethystTags)
-        assertEquals("TV test pattern", map[amethystUrl]?.alt)
+    fun `interop vector - alt resolved by exact url`() {
+        val map = parseImetaTags(interopTags)
+        assertEquals("TV test pattern", map[interopUrl]?.alt)
     }
 
     @Test
     fun `vector carries the other slots through`() {
-        val meta = parseImetaTags(amethystTags).getValue(amethystUrl)
+        val meta = parseImetaTags(interopTags).getValue(interopUrl)
         assertEquals("image/jpeg", meta.mime)
         assertEquals("1080x2340", meta.dimension)
         assertNull(meta.image)
@@ -81,7 +81,7 @@ class ImetaTest {
             listOf(
                 listOf("imeta", "alt orphan"),
                 listOf("imeta"),
-                listOf("client", "Amethyst")
+                listOf("client", "nostr-client")
             )
         )
         assertTrue(map.isEmpty())

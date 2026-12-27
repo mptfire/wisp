@@ -35,8 +35,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -542,42 +540,69 @@ fun GalleryCard(
                         .clip(RoundedCornerShape(12.dp))
                 ) { page ->
                     val entry = imageEntries[page]
+                    val autoLoadMedia = LocalMediaSettings.current.autoLoadMedia
+                    var manuallyLoaded by remember(entry.url) { mutableStateOf(false) }
+                    val allowLoad = autoLoadMedia || manuallyLoaded
                     val blurPainter = rememberMediaPlaceholderPainter(entry.thumbhash, entry.blurhash, entry.dim)
-                    var isLoading by remember { mutableStateOf(true) }
+                    var isLoading by remember { mutableStateOf(allowLoad) }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clickable { fullScreenInitialPage = page }
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable {
+                                if (!allowLoad) manuallyLoaded = true
+                                else fullScreenInitialPage = page
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        AsyncImage(
-                            model = entry.url,
-                            contentDescription = entry.alt ?: title,
-                            contentScale = ContentScale.Crop,
-                            placeholder = blurPainter,
-                            error = blurPainter,
-                            onLoading = { isLoading = true },
-                            onSuccess = { isLoading = false },
-                            onError = { isLoading = false },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (!entry.alt.isNullOrBlank()) {
-                            AltBadgeWithSheet(
-                                alt = entry.alt,
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(8.dp)
-                            )
-                        }
-                        if (isLoading) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.dp,
-                                    color = if (blurPainter != null) Color.White else MaterialTheme.colorScheme.primary
+                        if (!allowLoad) {
+                            if (blurPainter != null) {
+                                androidx.compose.foundation.Image(
+                                    painter = blurPainter,
+                                    contentDescription = entry.alt ?: title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
+                            }
+                            Text(
+                                text = "Tap to load photo",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (blurPainter != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        } else {
+                            AsyncImage(
+                                model = entry.url,
+                                contentDescription = entry.alt ?: title,
+                                contentScale = ContentScale.Crop,
+                                placeholder = blurPainter,
+                                error = blurPainter,
+                                onLoading = { isLoading = true },
+                                onSuccess = { isLoading = false },
+                                onError = { isLoading = false },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (!entry.alt.isNullOrBlank()) {
+                                AltBadgeWithSheet(
+                                    alt = entry.alt,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(8.dp)
+                                )
+                            }
+                            if (isLoading) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.dp,
+                                        color = if (blurPainter != null) Color.White else MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -662,40 +687,41 @@ fun GalleryCard(
 
         Spacer(Modifier.height(4.dp))
 
-        // Action bar with expand/collapse
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ActionBar(
-                onReply = onReply,
-                onReact = onReact,
+        // Action bar + visible inline reaction chips
+        ActionBar(
+            onReply = onReply,
+            onReact = onReact,
+            userReactionEmojis = userReactionEmojis,
+            onRepost = onRepost,
+            onQuote = onQuote,
+            hasUserReposted = hasUserReposted,
+            repostCount = repostCount,
+            onZap = onZap,
+            hasUserZapped = hasUserZapped,
+            onAddToList = onAddToList,
+            isInList = isInList,
+            showBookmark = showBookmark,
+            likeCount = likeCount,
+            replyCount = replyCount,
+            zapSats = zapSats,
+            isZapAnimating = isZapAnimating,
+            isZapInProgress = isZapInProgress,
+            reactionEmojiUrls = reactionEmojiUrls,
+            resolvedEmojis = resolvedEmojis,
+            unicodeEmojis = unicodeEmojis,
+            onOpenEmojiLibrary = onOpenEmojiLibrary,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (hasReactionDetails) {
+            InlineReactionChipsRow(
+                reactionDetails = reactionDetails,
+                zapDetails = zapDetails,
+                repostDetails = repostDetails,
                 userReactionEmojis = userReactionEmojis,
-                onRepost = onRepost,
-                onQuote = onQuote,
-                hasUserReposted = hasUserReposted,
-                repostCount = repostCount,
-                onZap = onZap,
-                hasUserZapped = hasUserZapped,
-                onAddToList = onAddToList,
-                isInList = isInList,
-                showBookmark = showBookmark,
-                likeCount = likeCount,
-                replyCount = replyCount,
-                zapSats = zapSats,
-                isZapAnimating = isZapAnimating,
-                isZapInProgress = isZapInProgress,
                 reactionEmojiUrls = reactionEmojiUrls,
-                resolvedEmojis = resolvedEmojis,
-                unicodeEmojis = unicodeEmojis,
-                onOpenEmojiLibrary = onOpenEmojiLibrary,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                imageVector = if (expandedDetails) Icons.Filled.KeyboardArrowUp
-                    else Icons.Filled.KeyboardArrowDown,
-                contentDescription = if (expandedDetails) stringResource(R.string.cd_collapse) else stringResource(R.string.cd_expand),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(20.dp)
-                    .clickable { expandedDetails = !expandedDetails }
+                canSign = com.wisp.app.ui.util.LocalCanSign.current,
+                onReact = onReact,
+                onToggleDetails = { expandedDetails = !expandedDetails }
             )
         }
         if (isOwnEvent) NotePublicationStatus(event, eventRepo)

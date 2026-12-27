@@ -7,6 +7,7 @@ import com.wisp.app.nostr.Filter
 import com.wisp.app.nostr.Nip22
 import com.wisp.app.nostr.Nip30
 import com.wisp.app.nostr.Nip51
+import com.wisp.app.nostr.Nip53
 import com.wisp.app.db.EventPersistence
 import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.OutboxRouter
@@ -335,7 +336,9 @@ class StartupCoordinator(
 
         scope.launch {
             delay(15_000L)
-            relayInfoRepo.prefetchAll(initialRelays.map { it.url })
+            if (!com.wisp.app.repo.InterfacePreferences.isMobileDataSavingCached()) {
+                relayInfoRepo.prefetchAll(initialRelays.map { it.url })
+            }
         }
 
         // Main event processing loop — runs on Default dispatcher to keep UI thread free
@@ -813,15 +816,21 @@ class StartupCoordinator(
         // Publish kind 10050 so other clients and relays know our DM relays
         val s = getSigner() ?: return
         scope.launch {
-            val tags = Nip51.buildRelaySetTags(defaults)
-            val event = s.signEvent(kind = Nip51.KIND_DM_RELAYS, content = "", tags = tags)
-            val msg = ClientMessage.event(event)
-            relayPool.sendToWriteRelays(msg)
-            relayPool.sendToDmRelays(msg)
-            for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
-                relayPool.sendToRelayOrEphemeral(url, msg)
+            try {
+                val tags = Nip51.buildRelaySetTags(defaults)
+                val event = s.signEvent(kind = Nip51.KIND_DM_RELAYS, content = "", tags = tags)
+                val msg = ClientMessage.event(event)
+                relayPool.sendToWriteRelays(msg)
+                relayPool.sendToDmRelays(msg)
+                for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
+                    relayPool.sendToRelayOrEphemeral(url, msg)
+                }
+                Log.d("StartupCoord", "Published default DM relay list (kind ${Nip51.KIND_DM_RELAYS})")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("StartupCoord", "Skipped publishing default DM relay list (kind ${Nip51.KIND_DM_RELAYS}): ${e.message}")
             }
-            Log.d("StartupCoord", "Published default DM relay list (kind ${Nip51.KIND_DM_RELAYS})")
         }
     }
 
@@ -844,15 +853,15 @@ class StartupCoordinator(
         }
 
         // Split into 2 filters inside the single "notif" REQ so high-volume kind-7 reaction
-        // floods cannot crowd out replies, comments, and zaps under a shared limit.
+        // floods cannot crowd out replies, comments, live-chat mentions, and zaps under a shared limit.
         val notifFilters = listOf(
             Filter(
-                kinds = listOf(1, Nip22.KIND_COMMENT, 9735),
+                kinds = listOf(1, Nip22.KIND_COMMENT, Nip53.KIND_LIVE_CHAT_MESSAGE, 9735),
                 pTags = listOf(myPubkey),
                 limit = 200
             ),
             Filter(
-                kinds = listOf(6, 7),
+                kinds = listOf(6, 16, 7),
                 pTags = listOf(myPubkey),
                 limit = 200
             )
