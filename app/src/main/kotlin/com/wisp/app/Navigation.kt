@@ -1119,14 +1119,13 @@ fun WispNavHost(
                         myNavPubkey?.let { feedViewModel.eventRepo.getProfileData(it)?.picture }
                     }
                     val bottomLiveStreams by feedViewModel.allLiveStreams.collectAsState()
-                    val showWalletInBottomBar by com.wisp.app.repo.InterfacePreferences.walletInBottomBarFlow(appContext).collectAsState()
                     WispBottomBar(
                         currentRoute = currentRoute,
                         hasUnreadHome = newNoteCount > 0,
                         hasUnreadMessages = hasUnreadDms,
                         hasUnreadNotifications = hasUnreadNotifications,
                         hasLiveStreams = bottomLiveStreams.isNotEmpty(),
-                        showWalletTab = showWalletInBottomBar,
+                        showWalletTab = true,
                         userAvatarUrl = myNavAvatarUrl,
                         isZapAnimating = isZapAnimating,
                         isReplyAnimating = isReplyAnimating,
@@ -1244,9 +1243,19 @@ fun WispNavHost(
         )
     }
 
+    val topBarPubkey = remember(npub) { feedViewModel.getUserPubkey() }
+    val topBarProfileVersion by remember(topBarPubkey) {
+        topBarPubkey?.let { feedViewModel.eventRepo.profileVersionFor(it) }
+            ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+    }.collectAsState(initial = 0)
+    val topBarAvatarUrl = remember(topBarPubkey, topBarProfileVersion) {
+        topBarPubkey?.let { feedViewModel.eventRepo.getProfileData(it)?.picture }
+    }
+
     Box(modifier = Modifier.padding(innerPadding)) {
     CompositionLocalProvider(
         LocalCanSign provides (signingMode != SigningMode.READ_ONLY),
+        com.wisp.app.ui.component.LocalCurrentUserAvatarUrl provides topBarAvatarUrl,
         com.wisp.app.ui.util.LocalFavoriteAuthorActions provides favoriteAuthorActions,
         com.wisp.app.translate.LocalTranslationRepository provides feedViewModel.translationRepo
     ) {

@@ -39,11 +39,11 @@ enum class BottomTab(
     val unselectedIconRes: Int? = null
 ) {
     HOME(Routes.FEED, R.string.nav_home, null, null, R.drawable.ic_nav_home_filled, R.drawable.ic_nav_home_outlined),
-    PROFILE(Routes.USER_PROFILE, R.string.drawer_my_profile, null, null),
-    LIVE_STREAMS(Routes.LIVE_STREAMS, R.string.nav_live_streams, null, null, R.drawable.ic_nav_live_filled, R.drawable.ic_nav_live_outlined),
     WALLET(Routes.WALLET, R.string.nav_wallet, null, null, R.drawable.ic_wallet, R.drawable.ic_wallet_outlined),
+    LIVE_STREAMS(Routes.LIVE_STREAMS, R.string.nav_live_streams, null, null, R.drawable.ic_nav_live_filled, R.drawable.ic_nav_live_outlined),
     MESSAGES(Routes.DM_LIST, R.string.nav_messages, null, null, R.drawable.ic_nav_messages_filled, R.drawable.ic_nav_messages_outlined),
-    NOTIFICATIONS(Routes.NOTIFICATIONS, R.string.nav_notifications, null, null, R.drawable.ic_nav_notifications_filled, R.drawable.ic_nav_notifications_outlined)
+    NOTIFICATIONS(Routes.NOTIFICATIONS, R.string.nav_notifications, null, null, R.drawable.ic_nav_notifications_filled, R.drawable.ic_nav_notifications_outlined),
+    PROFILE(Routes.USER_PROFILE, R.string.drawer_my_profile, null, null)
 }
 
 @Composable
@@ -53,7 +53,7 @@ fun WispBottomBar(
     hasUnreadMessages: Boolean,
     hasUnreadNotifications: Boolean,
     hasLiveStreams: Boolean = false,
-    showWalletTab: Boolean = false,
+    showWalletTab: Boolean = true,
     userAvatarUrl: String? = null,
     isZapAnimating: Boolean = false,
     isReplyAnimating: Boolean = false,
@@ -64,6 +64,7 @@ fun WispBottomBar(
 ) {
     val visibleTabs = BottomTab.entries.filter { tab ->
         when (tab) {
+            BottomTab.PROFILE -> false
             BottomTab.WALLET -> showWalletTab && !isReadOnly
             BottomTab.MESSAGES -> !isReadOnly
             else -> true

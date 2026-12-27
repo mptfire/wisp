@@ -10,6 +10,7 @@
 - **Note, Profile, Notifications & Composer Upgrades**:
   - Removed the tiny reaction expand arrow on notes and rendered inline reaction emoji chips (Unicode + NIP-30 custom emotes + counts) directly inside notes; added **Share as image** and **Copy note text** to the note menu.
   - Added 1-tap **FireWisp Favorites** heart toggles (`kind: 30000` `firewisp-favorites`) on notes and profiles, clickable **Following / Followers** counts on profiles, a **Compact / Expanded** density toggle on the Notifications top bar, and an **Emoji & Custom Emoji picker** button on New Post, Gallery, and inline Replies.
+  - Replaced the top-left mascot ring with the user's own avatar to open the side drawer, and placed the **Wallet** tab directly on the bottom navigation bar (`Home`, `Wallet`, `Live Streams`, `Messages`, `Notifications`).
 - **Protocol, Spam & Security Hardening**:
   - Added notification kinds `16` (generic reposts) and `1311` (live-chat mentions/replies), Live Streams NSFW filtering (hidden by default), ETH-drop / `evmorbit` deterministic spam rules, dead `wss://nos.lol` removal, Fire Wisp protocol branding (`client` tags + `User-Agent`), and strict NIP-5D manifest/SSRF/CSP/Tor hardening.
 

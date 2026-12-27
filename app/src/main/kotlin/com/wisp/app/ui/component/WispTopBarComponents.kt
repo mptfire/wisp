@@ -41,7 +41,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,33 +67,34 @@ import com.wisp.app.R
 import com.wisp.app.ui.theme.isLight
 import com.wisp.app.viewmodel.FeedType
 
+/** Active user's profile avatar URL for the top-left drawer button across all tabs. */
+val LocalCurrentUserAvatarUrl = compositionLocalOf<String?> { null }
+
 /**
- * Circular Fire Wisp mascot button in the top-left corner that opens the navigation drawer.
- * Adapts background cleanly to white in Light Mode and warm obsidian in Dark Mode.
+ * User avatar button in the top-left corner that opens the navigation drawer.
+ * Renders the user's profile picture cleanly without any outer ring or mascot frame.
  */
 @Composable
 fun TopBarLogoButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isLightTheme = MaterialTheme.colorScheme.isLight
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (isLightTheme) Color.White else Color(0xFF120D0A),
-        border = BorderStroke(
-            1.5.dp,
-            MaterialTheme.colorScheme.primary.copy(alpha = if (isLightTheme) 0.5f else 0.65f)
-        ),
-        modifier = modifier.size(46.dp)
+    val avatarUrl = LocalCurrentUserAvatarUrl.current
+    val openMenuDesc = stringResource(R.string.cd_open_menu)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .semantics {
+                role = Role.Button
+                contentDescription = openMenuDesc
+            }
+            .clickable(onClick = onClick)
     ) {
-        Image(
-            painter = painterResource(R.drawable.ic_wisp_logo),
-            contentDescription = stringResource(R.string.cd_open_menu),
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(5.dp)
+        ProfilePicture(
+            url = avatarUrl,
+            size = 36
         )
     }
 }
