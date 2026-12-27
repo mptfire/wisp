@@ -618,8 +618,13 @@ class V1315ReleaseHardeningTest {
         assertEquals("https://firewisp.de/emotes/standard/PepeLaugh.webp", emojiRepo.resolvedEmojis.value["pepelaugh"])
         assertEquals("https://firewisp.de/emotes/webp/maxi.webp", emojiRepo.resolvedEmojis.value["fw_maxi"])
 
-        assertEquals(11, FireWispNappletCatalog.games.size)
-        assertTrue(FireWispNappletCatalog.games.all { it.playerUrl.startsWith("https://napplets.firewisp.de/play/?naddr=naddr1") })
+        assertEquals(13, FireWispNappletCatalog.games.size)
+        assertTrue(FireWispNappletCatalog.games.all { it.naddr.startsWith("naddr1") && it.playerUrl.startsWith("https://") })
+        assertTrue(
+            FireWispNappletCatalog.games
+                .filter { it.badgeLabel == "NAPPLET" }
+                .all { it.playerUrl.startsWith("https://napplets.firewisp.de/play/?naddr=naddr1") }
+        )
 
         assertTrue(ForYouSource.FAVORITES in ForYouSource.entries)
     }
