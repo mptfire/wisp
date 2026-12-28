@@ -131,6 +131,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -194,19 +196,28 @@ private fun WalletSheetDragHandle() {
 @Composable
 fun WalletScreen(
     viewModel: WalletViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    scrupleRepo: com.wisp.app.repo.scruple.ScrupleRepository? = null,
+    scrupleTipManager: com.wisp.app.viewmodel.ScrupleTipManager? = null,
+    userPubkey: String? = null,
+    signer: com.wisp.app.nostr.NostrSigner? = null
 ) {
     val walletState by viewModel.walletState.collectAsState()
     val currentPage by viewModel.currentPage.collectAsState()
+    var selectedWalletTab by rememberSaveable { mutableIntStateOf(0) }
 
     // Always refresh wallet state when this screen appears
     LaunchedEffect(Unit) {
         viewModel.refreshState()
     }
 
+    val showWalletSwitcher = scrupleRepo != null && scrupleTipManager != null &&
+        (selectedWalletTab == 1 || walletState !is WalletState.Connected || currentPage is WalletPage.Home)
+
     // Hide the wallet app bar on Home, when disconnected (NWC setup has its own Close pill),
-    // and on bottom-sheet flows.
-    val hideAppBar = walletState !is WalletState.Connected ||
+    // on Scruple eCash tab, and on bottom-sheet flows.
+    val hideAppBar = selectedWalletTab == 1 ||
+        walletState !is WalletState.Connected ||
         currentPage is WalletPage.Home ||
         currentPage is WalletPage.Transactions ||
         currentPage is WalletPage.NwcSetup ||
@@ -219,37 +230,91 @@ fun WalletScreen(
         currentPage is WalletPage.ReceiveInvoice ||
         currentPage is WalletPage.ReceiveSuccess
 
-    val isSendFlow = currentPage is WalletPage.SendInput ||
-        currentPage is WalletPage.SendAmount ||
-        currentPage is WalletPage.SendConfirm ||
-        currentPage is WalletPage.Sending ||
-        currentPage is WalletPage.SendResult
-    val isReceiveFlow = currentPage is WalletPage.ReceiveAmount ||
-        currentPage is WalletPage.ReceiveInvoice ||
-        currentPage is WalletPage.ReceiveSuccess
+    val isSendFlow = selectedWalletTab == 0 && (
+        currentPage is WalletPage.SendInput ||
+            currentPage is WalletPage.SendAmount ||
+            currentPage is WalletPage.SendConfirm ||
+            currentPage is WalletPage.Sending ||
+            currentPage is WalletPage.SendResult
+        )
+    val isReceiveFlow = selectedWalletTab == 0 && (
+        currentPage is WalletPage.ReceiveAmount ||
+            currentPage is WalletPage.ReceiveInvoice ||
+            currentPage is WalletPage.ReceiveSuccess
+        )
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            if (!hideAppBar) {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.title_wallet)) },
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            if (!viewModel.navigateBack()) {
-                                onBack()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                if (!hideAppBar) {
+                    TopAppBar(
+                        title = { Text(stringResource(R.string.title_wallet)) },
+                        navigationIcon = {
+                            IconButton(onClick = {
+                                if (!viewModel.navigateBack()) {
+                                    onBack()
+                                }
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
                             }
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background
+                        )
                     )
-                )
+                }
+                if (showWalletSwitcher) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (hideAppBar) Modifier.statusBarsPadding() else Modifier)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("Lightning (NWC)", "Scruple eCash").forEachIndexed { idx, label ->
+                            val active = selectedWalletTab == idx
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { selectedWalletTab = idx }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 9.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     ) { padding ->
+        if (selectedWalletTab == 1 && scrupleRepo != null && scrupleTipManager != null) {
+            ScrupleWalletTabContent(
+                scrupleRepo = scrupleRepo,
+                scrupleTipManager = scrupleTipManager,
+                eventRepo = viewModel.eventRepo,
+                relayPool = viewModel.relayPool,
+                userPubkey = userPubkey,
+                signer = signer,
+                modifier = Modifier.padding(padding)
+            )
+            return@Scaffold
+        }
         when (walletState) {
             is WalletState.NotConnected,
             is WalletState.Connecting,
@@ -261,7 +326,7 @@ fun WalletScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .statusBarsPadding()
+                        .then(if (!showWalletSwitcher) Modifier.statusBarsPadding() else Modifier)
                         .padding(horizontal = 16.dp)
                         .verticalScroll(rememberScrollState())
                 ) {

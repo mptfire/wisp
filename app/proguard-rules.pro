@@ -68,3 +68,10 @@
 -keep class com.wisp.app.ui.screen.NappletJsBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Scruple eCash SDK (SIP-0002 UniFFI + JNA bindings)
+-keep class money.scruple.ecash.ffi.** { *; }
+-dontwarn money.scruple.ecash.ffi.**
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-dontwarn com.sun.jna.**

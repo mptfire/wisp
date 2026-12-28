@@ -3,6 +3,7 @@ package com.wisp.app.repo
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.wisp.app.nostr.NipScrupleTips
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.ProfileData
 import com.wisp.app.relay.HttpClientFactory
@@ -10,6 +11,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -27,11 +29,26 @@ class ProfileRepository internal constructor(prefs: SharedPreferences, val avata
         onFailure = { Log.w("ProfileRepository", "Metadata write failed", it) }
     )
 
+    private val scrupleConfigs = ConcurrentHashMap<String, NipScrupleTips.ScrupleTipConfig>()
+
     fun updateFromEvent(event: NostrEvent): ProfileData? {
         if (event.kind != 0) return null
         val profile = ProfileData.fromEvent(event) ?: return null
         return if (cache.update(event.pubkey, profile, event.created_at)) profile else null
     }
+
+    fun updateScrupleConfigFromEvent(event: NostrEvent): NipScrupleTips.ScrupleTipConfig? {
+        if (event.kind != NipScrupleTips.KIND_CONFIG) return null
+        val config = NipScrupleTips.parseConfig(event) ?: return null
+        val key = event.pubkey.lowercase()
+        val prev = scrupleConfigs[key]
+        if (prev != null && prev.updatedAt > config.updatedAt) return prev
+        scrupleConfigs[key] = config
+        return config
+    }
+
+    fun getScrupleTipConfig(pubkey: String): NipScrupleTips.ScrupleTipConfig? =
+        scrupleConfigs[pubkey.lowercase()]
 
     fun get(pubkey: String): ProfileData? = cache.get(pubkey)
 

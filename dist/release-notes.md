@@ -1,13 +1,17 @@
 ## Fire Wisp 1.3.18 (versionCode 109)
 
+- **Opt-In Scruple eCash Wallet (SIP-0002) & Scruple Tips (`kind: 10022` / `kind: 9322`)**:
+  - Added an opt-in **Scruple eCash** tab alongside **Lightning (NWC)** inside Wallet, powered by the pinned SIP-0002 post-quantum wallet SDK (`arm64-v8a`, SQIsign Round-3 L1, hardware-Keystore-encrypted per-account storage, mainnet `https://scruple.grownostr.org`).
+  - Supports L1 XSL deposits (with QR + live quote watcher), L1 XSL withdrawals, bearer `scashA…` token send/receive, custom federation joins, `grains` ↔ `XSL` unit toggle, `FLAG_SECURE` 24-word recovery phrase viewer, NIP-44 encrypted `kind: 30078` relay backup/restore, `kind: 10022` tip settings publishing, and offline-claimable `kind: 9322` Scruple Tips.
+  - Strictly Tor-fail-closed: mint network calls pause automatically with a clear notice whenever Tor is enabled so no clearnet IP can leak.
 - **Nostr Forums (`NIP-7D kind: 11` + `NIP-22 kind: 1111` + `NIP-42 AUTH` + `NIP-70`)**:
   - Added a **Forums** view under the Chat top-bar selector (`Direct Messages` / `Chat Rooms` / `Forums`) backed by a dedicated, Tor-aware on-demand WebSocket session (zero background overhead, never suppressed by general paywall filters).
   - Preloaded **Fire Wisp Talk** (`wss://talk.firewisp.de`) and **Scruple Talk** (`wss://talk.scruple.money`) plus custom per-account `wss://` forum bookmarks, multi-signal admission status (`Admin` / `Whitelisted` / `NIP-42 Verified` / `Admission Required` with admission gate link), board filters, topic creation, inline replies, `🔥` reactions, own-post NIP-09 deletion, and `nsec1` paste protection.
-- **Arcade Beta — NOSTRBLASTMAS (`kind: 35130`, 14 Playable Games)**:
-  - Added **NOSTRBLASTMAS** (104 SHA-256 verified assets, neo-arcade vertical shmup) to Fire Wisp Arcade Beta, bringing the offline sandboxed library to 14 games.
+- **Arcade Beta — Wormstr (Offline) & NOSTRBLASTMAS (`kind: 35130`, 15 Playable Games)**:
+  - Added **Wormstr (Offline)** (2.5D turn-based bug artillery with pass-and-play, AI, 8 Solo Campaigns & map editor) and **NOSTRBLASTMAS** (104 SHA-256 verified assets, neo-arcade vertical shmup) to Fire Wisp Arcade Beta, bringing the offline sandboxed library to 15 games.
 - **Live Streams Parity: Verified Raids, Zap Goals, Top Zappers & Audio Spaces**:
   - Added **NIP-53 Live Stream Raids (`kind: 1312`)** with strict fail-closed host/streamer signature verification (blocking viewer-spoofed raid hijacks), clickable chat raid banners, a 5-second cancellable countdown toast, and a **Start Raid** launcher for hosts.
-  - Added **NIP-75 Zap Goal (`kind: 9041`)** progress bars, a collapsible **Top Zappers** leaderboard, live viewer counts (`current_participants`), 1-tap **Share stream** (`naddr`), playable ended **VOD (`recording`)** replays + **UPCOMING** badges on profile Streams, and **Interactive Audio Spaces (`kind: 30312`)** with an `All | Video | Spaces` filter.
+  - Added **NIP-75 Zap Goal (`kind: 9041`)** progress bars, a collapsible **Top Zappers** leaderboard, live viewer counts (`current_participants` / `total_participants` / chatters), 1-tap **Share stream** (`naddr`), playable ended **VOD (`recording`)** replays + **UPCOMING** badges on profile Streams, and an always-visible **`All | Video | Spaces`** directory filter for Interactive Audio Spaces (`kind: 30312`).
 - **Opt-In NIP-85 Trusted Assertions (`kind: 10040` + `kind: 30382`)**:
   - Added opt-in **NIP-85 Trusted Assertions** under Settings → Safety & Filters (off by default, Tor-routed, BIP-340 signature verified, 24h local cache, account-isolated) with a 1-tap **Brainstorm** preset (`wss://nip85.brainstorm.world`), custom relay support, and `kind: 10040` provider sync.
   - When enabled, surfaces signed follower counts in place of `∞`, NIP-85 rank badges, and network muter/reporter caution pills on profiles while keeping local SQLite Web of Trust as the primary sovereign default.

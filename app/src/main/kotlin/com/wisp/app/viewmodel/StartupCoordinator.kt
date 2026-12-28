@@ -856,7 +856,13 @@ class StartupCoordinator(
         // floods cannot crowd out replies, comments, live-chat mentions, and zaps under a shared limit.
         val notifFilters = listOf(
             Filter(
-                kinds = listOf(1, Nip22.KIND_COMMENT, Nip53.KIND_LIVE_CHAT_MESSAGE, 9735),
+                kinds = listOf(
+                    1,
+                    Nip22.KIND_COMMENT,
+                    Nip53.KIND_LIVE_CHAT_MESSAGE,
+                    9735,
+                    com.wisp.app.nostr.NipScrupleTips.KIND
+                ),
                 pTags = listOf(myPubkey),
                 limit = 200
             ),

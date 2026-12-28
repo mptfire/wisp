@@ -219,6 +219,15 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.objectbox.android)
     implementation(libs.objectbox.kotlin)
+    // Scruple eCash (SIP-0002) post-quantum wallet SDK (arm64-v8a UniFFI + JNA AAR).
+    implementation(libs.scruple.cash.android) {
+        exclude(group = "net.java.dev.jna", module = "jna")
+    }
+    implementation(libs.jna) {
+        artifact { type = "aar" }
+    }
+    testImplementation(libs.scruple.cash.core)
+    testImplementation("net.java.dev.jna:jna:5.15.0")
     implementation(libs.kmp.tor.runtime)
     implementation(libs.kmp.tor.runtime.service.ui)
     implementation(libs.kmp.tor.resource.exec)

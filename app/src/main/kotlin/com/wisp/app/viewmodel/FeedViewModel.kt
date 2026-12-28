@@ -293,6 +293,16 @@ class FeedViewModel(
     )
     val safetyPrefs = SafetyPreferences(app, pubkeyHex)
     val nip85Repo = com.wisp.app.repo.Nip85Repository()
+    val scrupleRepo = com.wisp.app.repo.scruple.ScrupleRepository(app, pubkeyHex)
+    val scrupleTipReceiver = ScrupleTipReceiver(app, scrupleRepo) { getUserPubkey() }
+    val scrupleTipManager = ScrupleTipManager(
+        relayPool = relayPool,
+        outboxRouter = outboxRouter,
+        eventRepo = eventRepo,
+        scrupleRepo = scrupleRepo,
+        scope = viewModelScope,
+        getSigner = { signer }
+    )
 
     fun fetchNip85Assertion(targetPubkey: String) {
         if (!safetyPrefs.nip85Enabled.value) return
@@ -409,7 +419,9 @@ class FeedViewModel(
         getRelayFeedSubId = { feedSub.relayFeedSubId },
         getIsTrendingFeed = { feedSub.feedType.value == FeedType.TRENDING },
         onRelayFeedEventReceived = { feedSub.onRelayFeedEventReceived() }
-    )
+    ).also {
+        it.scrupleTipReceiver = scrupleTipReceiver
+    }
 
     private val _actionError = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val actionError: SharedFlow<String> = _actionError
@@ -578,6 +590,7 @@ class FeedViewModel(
         startup.resetForAccountSwitch(clearPersisted)
         groupRepo.clear()
         liveStreamRepo.clear()
+        scrupleRepo.disconnect()
     }
 
     /** Blocks until every queued batch write is durable; failures are logged, not fatal. */
@@ -605,6 +618,8 @@ class FeedViewModel(
         startup.reloadForNewAccount()
         groupRepo.reload(getUserPubkey())
         val pk = getUserPubkey()
+        scrupleRepo.reload(pk)
+        scrupleTipReceiver.reload(pk)
         relayPool.rekeyAuthPrefs(
             getApplication<Application>().getSharedPreferences("relay_auth_prefs_$pk", Context.MODE_PRIVATE)
         )
@@ -686,9 +701,13 @@ class FeedViewModel(
     suspend fun awaitAccountSwitch() { pendingSwitchJob?.join() }
     /** Called after relay reconnect to re-subscribe notified group channels. */
     var onGroupReconnect: (() -> Unit)? = null
-    fun onAppPause() = startup.onAppPause()
+    fun onAppPause() {
+        startup.onAppPause()
+        scrupleRepo.onAppPause()
+    }
     fun onAppResume(pausedMs: Long) {
         startup.onAppResume(pausedMs)
+        scrupleRepo.onAppResume()
         if (pausedMs > 5 * 60_000L) {
             accountScope.launch(Dispatchers.Default) {
                 kotlinx.coroutines.delay(3_000L)

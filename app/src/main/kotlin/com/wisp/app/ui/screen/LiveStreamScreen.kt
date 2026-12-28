@@ -255,11 +255,15 @@ fun LiveStreamScreen(
             myPubkey.equals(viewModel.hostPubkey, ignoreCase = true) ||
                 myPubkey.equals(activity?.streamerPubkey, ignoreCase = true)
             )
+        val uniqueChatters = remember(messages) {
+            messages.asSequence().map { it.senderPubkey }.distinct().count()
+        }
         StreamInfoBar(
             hostPubkey = activity?.streamerPubkey ?: activity?.hostPubkey ?: viewModel.hostPubkey,
             title = activity?.title,
             status = activity?.status,
-            currentParticipants = activity?.currentParticipants,
+            currentParticipants = activity?.currentParticipants ?: activity?.totalParticipants,
+            chatterCount = uniqueChatters,
             eventRepo = eventRepo,
             onProfileClick = onProfileClick,
             onZapStream = onZapStream,
@@ -845,6 +849,7 @@ private fun StreamInfoBar(
     onClearUploadError: (() -> Unit)? = null,
     streamZapTotal: Long = 0,
     currentParticipants: Int? = null,
+    chatterCount: Int = 0,
     hasTopZappers: Boolean = false,
     showTopZappers: Boolean = false,
     onToggleTopZappers: () -> Unit = {},
@@ -898,20 +903,21 @@ private fun StreamInfoBar(
                 .weight(1f)
                 .clickable { onProfileClick(hostPubkey) }
         )
-        if (currentParticipants != null && currentParticipants > 0) {
+        val displayedViewers = currentParticipants ?: chatterCount.takeIf { it > 0 }
+        if (displayedViewers != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = 6.dp)
             ) {
                 Icon(
                     Icons.Filled.Visibility,
-                    contentDescription = "Watching",
+                    contentDescription = if (currentParticipants != null) "Watching" else "In chat",
                     modifier = Modifier.size(13.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.width(3.dp))
                 Text(
-                    text = currentParticipants.toString(),
+                    text = displayedViewers.toString(),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

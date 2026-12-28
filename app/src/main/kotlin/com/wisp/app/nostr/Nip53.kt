@@ -60,6 +60,7 @@ object Nip53 {
         val isNsfw: Boolean = false,
         val recordingUrl: String? = null,
         val currentParticipants: Int? = null,
+        val totalParticipants: Int? = null,
         val hashtags: List<String> = emptyList(),
         val isAudioSpace: Boolean = false,
         val kind: Int = KIND_LIVE_ACTIVITY,
@@ -133,6 +134,8 @@ object Nip53 {
             ?.trim()?.toLongOrNull()?.takeIf { it > 0L }
         val currentParticipants = event.tags.firstOrNull { it.size >= 2 && it[0] == "current_participants" }?.get(1)
             ?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+        val totalParticipants = event.tags.firstOrNull { it.size >= 2 && it[0] == "total_participants" }?.get(1)
+            ?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
         val goalId = event.tags.firstOrNull { it.size >= 2 && it[0] == "goal" }?.get(1)
             ?.trim()?.lowercase()?.takeIf { HEX_64_REGEX.matches(it) }
         val participants = event.tags
@@ -186,6 +189,7 @@ object Nip53 {
             isNsfw = isNsfw,
             recordingUrl = recordingUrl,
             currentParticipants = currentParticipants,
+            totalParticipants = totalParticipants,
             hashtags = hashtags,
             isAudioSpace = isSpace,
             kind = event.kind,

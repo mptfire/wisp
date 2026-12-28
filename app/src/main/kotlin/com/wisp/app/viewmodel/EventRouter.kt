@@ -89,6 +89,7 @@ class EventRouter(
      * posts, not just a nested reply in a thread we started.
      */
     @Volatile var myOwnEventIds: Set<String> = emptySet()
+    @Volatile var scrupleTipReceiver: ScrupleTipReceiver? = null
 
     // Track newest created_at per (pubkey, kind) to prevent stale overwrites
     // when the same self-data event arrives from multiple relays.
@@ -533,6 +534,12 @@ class EventRouter(
             if (event.kind == Blossom.KIND_SERVER_LIST) {
                 val myPubkey = getUserPubkey()
                 if (myPubkey != null && event.pubkey == myPubkey && isNewestSelfData(event)) blossomRepo.updateFromEvent(event)
+            }
+            if (event.kind == com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG) {
+                eventRepo.updateScrupleConfigFromEvent(event)
+            }
+            if (event.kind == com.wisp.app.nostr.NipScrupleTips.KIND) {
+                scrupleTipReceiver?.handleTipEvent(event)
             }
             if (event.kind == Nip51.KIND_FOLLOW_SET) {
                 val myPubkey = getUserPubkey()

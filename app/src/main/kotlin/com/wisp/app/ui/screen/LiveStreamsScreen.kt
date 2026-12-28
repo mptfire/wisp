@@ -332,166 +332,180 @@ fun LiveStreamsScreen(
                 .padding(padding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            if (filteredStreams.isEmpty()) {
-                Box(
-                    contentAlignment = Alignment.Center,
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Always visible media-type filter bar (All | Video | Spaces) + optional NSFW toggle
+                Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Outlined.LiveTv,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "No live streams found right now",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Streams announced on your relays and Zap.stream appear here automatically.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onRefresh) {
-                                Text("Refresh")
-                            }
-                            if (!showNsfw && hiddenNsfwCount > 0) {
-                                TextButton(onClick = { showNsfw = true }) {
-                                    Text("Show $hiddenNsfwCount NSFW")
-                                }
-                            }
+                    LiveStreamMediaFilter.entries.forEach { mode ->
+                        val selected = mediaFilter == mode
+                        val label = when (mode) {
+                            LiveStreamMediaFilter.SPACES -> "${mode.label} ($spacesCount)"
+                            else -> mode.label
                         }
-                    }
-                }
-            } else {
-                val orderedStreams = remember(filteredStreams, probeResults) {
-                    if (probeResults.isEmpty()) filteredStreams
-                    else filteredStreams.sortedBy { stream ->
-                        when (probeResults[stream.aTagValue]) {
-                            LiveProbeResult.LIVE, LiveProbeResult.UNKNOWN, null -> 0
-                            LiveProbeResult.ENDED, LiveProbeResult.OFFLINE -> 1
-                        }
-                    }
-                }
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (spacesCount > 0 || mediaFilter != LiveStreamMediaFilter.ALL || hiddenNsfwCount > 0 || showNsfw) {
-                        item(key = "nsfw-filter-row") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (spacesCount > 0 || mediaFilter != LiveStreamMediaFilter.ALL) {
-                                    LiveStreamMediaFilter.entries.forEach { mode ->
-                                        val selected = mediaFilter == mode
-                                        val label = if (mode == LiveStreamMediaFilter.SPACES && spacesCount > 0) {
-                                            "${mode.label} ($spacesCount)"
-                                        } else mode.label
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                            },
-                                            modifier = Modifier.clickable { mediaFilter = mode }
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.weight(1f))
-                                if (hiddenNsfwCount > 0 || showNsfw) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (showNsfw) {
-                                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                                        },
-                                        modifier = Modifier.clickable { showNsfw = !showNsfw }
-                                    ) {
-                                        Text(
-                                            text = if (showNsfw) {
-                                                "NSFW: Shown ($hiddenNsfwCount)"
-                                            } else {
-                                                "NSFW: Hidden ($hiddenNsfwCount)"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (showNsfw) {
-                                                MaterialTheme.colorScheme.onErrorContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (probeResults.isNotEmpty()) {
-                        item(key = "probe-summary") {
-                            val liveCount = probeResults.values.count { it == LiveProbeResult.LIVE }
-                            val deadCount = probeResults.values.count {
-                                it == LiveProbeResult.ENDED || it == LiveProbeResult.OFFLINE
-                            }
-                            val summaryText = if (deadCount == 0) {
-                                "All $liveCount streams verified live"
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
                             } else {
-                                "$liveCount verified live · $deadCount ended/offline"
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = summaryText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { mediaFilter = mode }
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (hiddenNsfwCount > 0 || showNsfw) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (showNsfw) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showNsfw = !showNsfw }
+                        ) {
+                            Text(
+                                text = if (showNsfw) {
+                                    "NSFW: Shown ($hiddenNsfwCount)"
+                                } else {
+                                    "NSFW: Hidden ($hiddenNsfwCount)"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (showNsfw) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (filteredStreams.isEmpty()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Outlined.LiveTv,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = when (mediaFilter) {
+                                    LiveStreamMediaFilter.SPACES -> "No live audio spaces right now"
+                                    LiveStreamMediaFilter.VIDEO -> "No live video streams right now"
+                                    LiveStreamMediaFilter.ALL -> "No live streams found right now"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Streams announced on your relays and Zap.stream appear here automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = onRefresh) {
+                                    Text("Refresh")
+                                }
+                                if (mediaFilter != LiveStreamMediaFilter.ALL) {
+                                    TextButton(onClick = { mediaFilter = LiveStreamMediaFilter.ALL }) {
+                                        Text("Show All")
+                                    }
+                                }
+                                if (!showNsfw && hiddenNsfwCount > 0) {
+                                    TextButton(onClick = { showNsfw = true }) {
+                                        Text("Show $hiddenNsfwCount NSFW")
+                                    }
+                                }
                             }
                         }
                     }
-                    items(orderedStreams, key = { it.aTagValue }) { stream ->
-                        LiveStreamCard(
-                            stream = stream,
-                            eventRepo = eventRepo,
-                            mobileDataSaving = mobileDataSaving,
-                            probeResult = probeResults[stream.aTagValue],
-                            onClick = {
-                                onStreamClick(
-                                    stream.activity.hostPubkey,
-                                    stream.activity.dTag,
-                                    stream.activity.relayHints.firstOrNull()
-                                )
+                } else {
+                    val orderedStreams = remember(filteredStreams, probeResults) {
+                        if (probeResults.isEmpty()) filteredStreams
+                        else filteredStreams.sortedBy { stream ->
+                            when (probeResults[stream.aTagValue]) {
+                                LiveProbeResult.LIVE, LiveProbeResult.UNKNOWN, null -> 0
+                                LiveProbeResult.ENDED, LiveProbeResult.OFFLINE -> 1
                             }
-                        )
+                        }
+                    }
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (probeResults.isNotEmpty()) {
+                            item(key = "probe-summary") {
+                                val liveCount = probeResults.values.count { it == LiveProbeResult.LIVE }
+                                val deadCount = probeResults.values.count {
+                                    it == LiveProbeResult.ENDED || it == LiveProbeResult.OFFLINE
+                                }
+                                val summaryText = if (deadCount == 0) {
+                                    "All $liveCount streams verified live"
+                                } else {
+                                    "$liveCount verified live · $deadCount ended/offline"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = summaryText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                        items(orderedStreams, key = { it.aTagValue }) { stream ->
+                            LiveStreamCard(
+                                stream = stream,
+                                eventRepo = eventRepo,
+                                mobileDataSaving = mobileDataSaving,
+                                probeResult = probeResults[stream.aTagValue],
+                                onClick = {
+                                    onStreamClick(
+                                        stream.activity.hostPubkey,
+                                        stream.activity.dTag,
+                                        stream.activity.relayHints.firstOrNull()
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -561,8 +575,8 @@ private fun LiveStreamCard(
                             LiveBadge()
                         }
                         ProbeStatusBadge(probeResult)
-                        val viewers = stream.activity.currentParticipants
-                        if (viewers != null && viewers > 0) {
+                        val viewers = stream.activity.currentParticipants ?: stream.activity.totalParticipants
+                        if (viewers != null) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = Color.Black.copy(alpha = 0.65f)
@@ -605,8 +619,8 @@ private fun LiveStreamCard(
                             LiveBadge()
                         }
                         ProbeStatusBadge(probeResult)
-                        val viewers = stream.activity.currentParticipants
-                        if (viewers != null && viewers > 0) {
+                        val viewers = stream.activity.currentParticipants ?: stream.activity.totalParticipants
+                        if (viewers != null) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = Color.Black.copy(alpha = 0.65f)

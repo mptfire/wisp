@@ -1408,6 +1408,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     fun bumpEventCacheVersion() { _eventCacheVersion.value++ }
 
     fun getProfileData(pubkey: String): ProfileData? = profileRepo?.get(pubkey)
+    fun getScrupleTipConfig(pubkey: String): com.wisp.app.nostr.NipScrupleTips.ScrupleTipConfig? =
+        profileRepo?.getScrupleTipConfig(pubkey)
+    fun updateScrupleConfigFromEvent(event: NostrEvent) =
+        profileRepo?.updateScrupleConfigFromEvent(event)
 
     /**
      * Keep the drawer's account switcher in sync with the newest kind 0 for

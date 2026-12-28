@@ -1557,7 +1557,11 @@ fun WispNavHost(
         composable(Routes.WALLET) {
             WalletScreen(
                 viewModel = walletViewModel,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                scrupleRepo = feedViewModel.scrupleRepo,
+                scrupleTipManager = feedViewModel.scrupleTipManager,
+                userPubkey = feedViewModel.getUserPubkey(),
+                signer = activeSigner
             )
         }
 

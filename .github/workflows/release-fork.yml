@@ -22,6 +22,8 @@ permissions:
 
 env:
   OBX_DISABLE_ANALYTICS: 'true'
+  SCRUPLE_SDK_VERSION: '0.2.0'
+  SCRUPLE_MINT_REF: '60de6ea87e4c3ae42e68d9e229a97ffa522f3bd1'
 
 jobs:
   release:
@@ -87,6 +89,45 @@ jobs:
           }
           verify_and_fetch "$JAR_FILE" "$JAR_SHA"
           verify_and_fetch "$POM_FILE" "$POM_SHA"
+
+      - name: Cache Scruple eCash SDK (mavenLocal)
+        id: scruple-sdk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.m2/repository/money/scruple
+          key: scruple-sdk-${{ runner.os }}-${{ env.SCRUPLE_SDK_VERSION }}-${{ env.SCRUPLE_MINT_REF }}
+
+      - name: Checkout pinned scruple-mint SDK
+        if: steps.scruple-sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git init _scruple-mint
+          git -C _scruple-mint remote add origin https://github.com/scruple-money/scruple-mint.git
+          git -C _scruple-mint fetch --depth 1 origin "${SCRUPLE_MINT_REF}"
+          git -C _scruple-mint checkout FETCH_HEAD
+
+      - name: Setup Rust toolchain for Android arm64-v8a
+        if: steps.scruple-sdk-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build and publish Scruple eCash SDK to mavenLocal
+        if: steps.scruple-sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if [[ -z "${ANDROID_NDK_HOME:-}" && -n "${ANDROID_NDK_LATEST_HOME:-}" && -d "${ANDROID_NDK_LATEST_HOME}" ]]; then
+            export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
+          fi
+          bash ./_scruple-mint/sdk/kotlin/scripts/build-native.sh android --release --abis arm64-v8a
+          (cd _scruple-mint/sdk/kotlin && ./gradlew publishToMavenLocal --no-daemon)
+          rm -rf _scruple-mint
+
+      - name: Verify Scruple eCash SDK in mavenLocal
+        run: |
+          set -euo pipefail
+          test -f "$HOME/.m2/repository/money/scruple/scruple-cash-android/${SCRUPLE_SDK_VERSION}/scruple-cash-android-${SCRUPLE_SDK_VERSION}.aar"
+          test -f "$HOME/.m2/repository/money/scruple/scruple-cash-core/${SCRUPLE_SDK_VERSION}/scruple-cash-core-${SCRUPLE_SDK_VERSION}.jar"
 
       - name: Unit test gate
         timeout-minutes: 8
