@@ -1442,8 +1442,14 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         profileRepo?.getScrupleTipConfig(pubkey)
     fun supportsScrupleTips(pubkey: String): Boolean =
         getScrupleTipConfig(pubkey) != null || getProfileData(pubkey)?.supportsScrupleTips == true
-    fun updateScrupleConfigFromEvent(event: NostrEvent) =
-        profileRepo?.updateScrupleConfigFromEvent(event)
+    fun updateScrupleConfigFromEvent(event: NostrEvent): com.wisp.app.nostr.NipScrupleTips.ScrupleTipConfig? {
+        val updated = profileRepo?.updateScrupleConfigFromEvent(event)
+        if (updated != null) {
+            profileDirty = true
+            markProfileVersionDirty(event.pubkey)
+        }
+        return updated
+    }
     fun getScrupleTipGrains(eventId: String): Long = scrupleTipGrains.get(eventId) ?: 0L
     fun hasUserScrupleTipped(eventId: String): Boolean = eventId in userScrupleTippedIds
 

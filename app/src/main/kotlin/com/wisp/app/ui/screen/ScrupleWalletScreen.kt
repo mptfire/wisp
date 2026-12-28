@@ -81,6 +81,7 @@ import com.wisp.app.repo.scruple.ScrupleRestoreState
 import com.wisp.app.repo.scruple.ScrupleTxKind
 import com.wisp.app.repo.scruple.formatFederationHost
 import com.wisp.app.repo.scruple.formatGrains
+import com.wisp.app.ui.component.ProfilePicture
 import com.wisp.app.ui.component.SecureWhileVisible
 import com.wisp.app.ui.component.generateQrBitmap
 import com.wisp.app.viewmodel.ScrupleTipManager
@@ -101,8 +102,8 @@ fun ScrupleWalletTabContent(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val controller = remember(scrupleRepo, relayPool, userPubkey) {
-        ScrupleWalletController(context.applicationContext, scrupleRepo, relayPool) { userPubkey }
+    val controller = remember(scrupleRepo, relayPool, eventRepo, userPubkey) {
+        ScrupleWalletController(context.applicationContext, scrupleRepo, relayPool, eventRepo) { userPubkey }
     }
     DisposableEffect(controller) {
         onDispose { controller.dispose() }
@@ -165,6 +166,32 @@ fun ScrupleWalletTabContent(
                         text = "Tor is active — Scruple eCash mint requests are paused to prevent clearnet IP leaks (SDK does not yet support SOCKS5).",
                         style = MaterialTheme.typography.bodySmall,
                         color = ScrupleWarnAmber
+                    )
+                }
+            }
+        }
+
+        // Live progress indicator so the user always sees what refresh/sync is doing
+        if (ui.busy && !ui.busyMessage.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = ScrupleAccent
+                    )
+                    Text(
+                        text = ui.busyMessage!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -588,48 +615,92 @@ fun ScrupleWalletTabContent(
 
             // Recent activity
             if (transactions.isNotEmpty()) {
+                var showAllActivity by remember { mutableStateOf(false) }
+                val profileVer by eventRepo.profileVersion.collectAsState()
+                val visibleTxs = if (showAllActivity) transactions else transactions.take(30)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Recent Activity", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        transactions.take(15).forEachIndexed { idx, tx ->
-                            if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                            val counterparty = tx.counterpartyPubkey?.let { pk ->
-                                eventRepo.getProfileData(pk)?.displayString ?: "${pk.take(10)}…"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Recent Activity (${transactions.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (transactions.size > 30) {
+                                TextButton(onClick = { showAllActivity = !showAllActivity }) {
+                                    Text(if (showAllActivity) "Show less" else "Show all")
+                                }
                             }
-                            val label = when (tx.kind) {
+                        }
+                        visibleTxs.forEachIndexed { idx, tx ->
+                            if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            val counterpartyProfile = remember(tx.counterpartyPubkey, profileVer) {
+                                tx.counterpartyPubkey?.let { eventRepo.getProfileData(it) }
+                            }
+                            val counterpartyName = counterpartyProfile?.displayString
+                                ?: tx.counterpartyPubkey?.let { "${it.take(10)}…" }
+                            val titleText = when (tx.kind) {
                                 ScrupleTxKind.DEPOSIT -> "L1 Deposit"
                                 ScrupleTxKind.WITHDRAW -> "L1 Withdraw"
                                 ScrupleTxKind.SENT -> "Sent Token"
                                 ScrupleTxKind.RECEIVED -> "Received Token"
-                                ScrupleTxKind.TIP_SENT -> "Tipped ${counterparty ?: "user"}"
-                                ScrupleTxKind.TIP_RECEIVED -> "Tip from ${counterparty ?: "user"}"
+                                ScrupleTxKind.TIP_SENT -> counterpartyName ?: "Tip sent"
+                                ScrupleTxKind.TIP_RECEIVED -> counterpartyName ?: "Tip received"
                                 ScrupleTxKind.RESTORED -> "Restored Note"
                             }
+                            val kindLabel = when (tx.kind) {
+                                ScrupleTxKind.TIP_SENT -> "Tip sent"
+                                ScrupleTxKind.TIP_RECEIVED -> "Tip received"
+                                ScrupleTxKind.DEPOSIT -> "L1 deposit"
+                                ScrupleTxKind.WITHDRAW -> "Withdrawal"
+                                ScrupleTxKind.SENT -> "Bearer token sent"
+                                ScrupleTxKind.RECEIVED -> "Bearer token claimed"
+                                ScrupleTxKind.RESTORED -> tx.memo.ifBlank { "Restored from mint" }
+                            }
+                            val relTime = if (tx.timestampSec > 0L) formatScrupleRelativeTime(tx.timestampSec) else null
+                            val subtitleText = buildString {
+                                append(kindLabel)
+                                if (relTime != null) append(" · $relTime")
+                                if (tx.kind != ScrupleTxKind.RESTORED && tx.memo.isNotBlank()) {
+                                    append(" · ${tx.memo}")
+                                }
+                            }
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                if (tx.counterpartyPubkey != null) {
+                                    ProfilePicture(url = counterpartyProfile?.picture, size = 34)
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                    if (tx.memo.isNotBlank()) {
-                                        Text(
-                                            tx.memo,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Text(
+                                        text = titleText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = subtitleText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 val prefix = if (tx.kind.incoming) "+" else "-"
                                 Text(
                                     text = "$prefix${formatGrains(tx.amountGrains)}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (tx.kind.incoming) ScrupleAccent else MaterialTheme.colorScheme.onSurface
                                 )
@@ -1031,5 +1102,16 @@ private fun ScrupleActionTile(
                 maxLines = 1
             )
         }
+    }
+}
+
+private fun formatScrupleRelativeTime(epochSec: Long): String {
+    val diff = (System.currentTimeMillis() / 1000L - epochSec).coerceAtLeast(0L)
+    return when {
+        diff < 60 -> "just now"
+        diff < 3600 -> "${diff / 60}m ago"
+        diff < 86400 -> "${diff / 3600}h ago"
+        diff < 86400 * 30 -> "${diff / 86400}d ago"
+        else -> "${diff / (86400 * 30)}mo ago"
     }
 }

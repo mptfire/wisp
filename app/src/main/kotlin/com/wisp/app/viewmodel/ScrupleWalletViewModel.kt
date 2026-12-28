@@ -1,6 +1,7 @@
 package com.wisp.app.viewmodel
 
 import android.content.Context
+import android.util.Log
 import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.Filter
 import com.wisp.app.nostr.Nip78
@@ -9,31 +10,46 @@ import com.wisp.app.nostr.NostrSigner
 import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.RelayConfig
 import com.wisp.app.relay.RelayPool
+import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.ScrupleBalanceUnit
 import com.wisp.app.repo.scruple.ScrupleRepository
 import com.wisp.app.repo.scruple.ScrupleRestoreState
 import com.wisp.app.repo.scruple.ScrupleTorBlockedException
+import com.wisp.app.repo.scruple.ScrupleTxKind
 import com.wisp.app.repo.scruple.buildRestoredTipTransactions
 import com.wisp.app.repo.scruple.formatGrains
 import com.wisp.app.repo.scruple.formatRestoreSummaryMessage
 import com.wisp.app.repo.scruple.parseFederationUrlsInput
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import money.scruple.ecash.Grains
 import money.scruple.ecash.MintProgress
 import money.scruple.ecash.MintQuote
 
+data class ScrupleTipSyncSummary(
+    val relaysQueried: Int = 0,
+    val rawRxCount: Int = 0,
+    val rawTxCount: Int = 0,
+    val addedCount: Int = 0,
+    val sentMatched: Int = 0,
+    val receivedMatched: Int = 0
+)
+
 data class ScrupleWalletUiState(
     val busy: Boolean = false,
+    val busyMessage: String? = null,
     val error: String? = null,
     val statusMessage: String? = null,
     val unit: ScrupleBalanceUnit = ScrupleBalanceUnit.GRAINS,
@@ -51,6 +67,7 @@ class ScrupleWalletController(
     private val context: Context,
     val repo: ScrupleRepository,
     private val relayPool: RelayPool,
+    private val eventRepo: EventRepository? = null,
     private val getUserPubkey: () -> String?
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -83,66 +100,99 @@ class ScrupleWalletController(
             val me = getUserPubkey()
             if (me != null && syncedTipHistoryForPubkey != me) {
                 syncedTipHistoryForPubkey = me
-                scope.launch { syncTipHistoryFromRelays() }
+                scope.launch {
+                    _uiState.update { it.copy(busy = true, busyMessage = "Syncing tip history from Nostr relays…") }
+                    try {
+                        syncTipHistoryFromRelays()
+                    } finally {
+                        _uiState.update { it.copy(busy = false, busyMessage = null) }
+                    }
+                }
             }
             return
         }
         scope.launch {
-            _uiState.update { it.copy(busy = true, error = null) }
+            _uiState.update { it.copy(busy = true, busyMessage = "Opening Scruple eCash wallet…", error = null) }
             try {
                 if (repo.openExistingOnly()) {
                     val me = getUserPubkey()
                     if (me != null) {
                         syncedTipHistoryForPubkey = me
+                        _uiState.update { it.copy(busyMessage = "Syncing tip history from Nostr relays…") }
                         syncTipHistoryFromRelays()
                     }
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(error = e.message ?: "Failed to open Scruple wallet") }
             } finally {
-                _uiState.update { it.copy(busy = false) }
+                _uiState.update { it.copy(busy = false, busyMessage = null) }
             }
         }
     }
 
     /**
-     * Queries Nostr relays for both received (`#p = [me]`) and sent (`authors = [me]`)
-     * `kind:9322` Scruple Tip events and merges verified transactions into local history.
-     * Routes exclusively through `relayPool.queryRelays` (Tor-safe) and parses tokens locally.
+     * Queries Nostr relays with two separate single-filter REQs — received (`#p = [me]`) and
+     * sent (`authors = [me]`) `kind:9322` Scruple Tip events — across the user's `kind:10022`
+     * tip relays, NIP-65 read/write relays, and public indexers. Routes exclusively through
+     * `relayPool.queryRelays` (Tor-safe) and parses tokens locally.
      */
-    suspend fun syncTipHistoryFromRelays(): Int {
-        val me = getUserPubkey()?.lowercase() ?: return 0
-        val mySqisignPk = repo.sqisignPubkeyHex ?: return 0
+    suspend fun syncTipHistoryFromRelays(): ScrupleTipSyncSummary {
+        val me = getUserPubkey()?.lowercase() ?: return ScrupleTipSyncSummary()
+        val mySqisignPk = repo.sqisignPubkeyHex ?: return ScrupleTipSyncSummary()
         val joinedFedSet = repo.joinedFedIds.map { it.lowercase() }.toSet()
-        if (joinedFedSet.isEmpty()) return 0
+        if (joinedFedSet.isEmpty()) return ScrupleTipSyncSummary()
 
+        val configRelays = eventRepo?.getScrupleTipConfig(me)?.relays.orEmpty()
         val relays = (
-            relayPool.getReadRelayUrls() +
+            configRelays +
+                relayPool.getReadRelayUrls() +
                 relayPool.getWriteRelayUrls() +
                 RelayConfig.DEFAULT_INDEXER_RELAYS
-            ).distinct().take(8)
-        if (relays.isEmpty()) return 0
+            ).distinct().take(16)
+        if (relays.isEmpty()) return ScrupleTipSyncSummary()
 
-        val collected = java.util.concurrent.ConcurrentHashMap<String, com.wisp.app.nostr.NostrEvent>()
+        val rxCollected = java.util.concurrent.ConcurrentHashMap<String, com.wisp.app.nostr.NostrEvent>()
+        val txCollected = java.util.concurrent.ConcurrentHashMap<String, com.wisp.app.nostr.NostrEvent>()
+        val timeout = if (HttpClientFactory.isTorActive()) 8_000L else 4_500L
+        val ts = System.currentTimeMillis()
+
         withContext(Dispatchers.IO) {
-            val filters = listOf(
-                Filter(kinds = listOf(NipScrupleTips.KIND), pTags = listOf(me), limit = 200),
-                Filter(kinds = listOf(NipScrupleTips.KIND), authors = listOf(me), limit = 200)
-            )
-            relayPool.queryRelays(
-                urls = relays,
-                subId = "scruple-tips-${System.currentTimeMillis()}",
-                filters = filters,
-                timeoutMs = if (HttpClientFactory.isTorActive()) 8_000L else 5_000L
-            ) { relayEv ->
-                val ev = relayEv.event
-                if (ev.kind == NipScrupleTips.KIND && ev.verifySignature()) {
-                    collected.putIfAbsent(ev.id, ev)
+            coroutineScope {
+                val rxJob = async {
+                    relayPool.queryRelays(
+                        urls = relays,
+                        subId = "scruple-tips-rx-$ts",
+                        filters = listOf(Filter(kinds = listOf(NipScrupleTips.KIND), pTags = listOf(me), limit = 200)),
+                        timeoutMs = timeout
+                    ) { relayEv ->
+                        val ev = relayEv.event
+                        if (ev.kind == NipScrupleTips.KIND && ev.verifySignature()) {
+                            rxCollected.putIfAbsent(ev.id, ev)
+                        }
+                    }
                 }
+                val txJob = async {
+                    relayPool.queryRelays(
+                        urls = relays,
+                        subId = "scruple-tips-tx-$ts",
+                        filters = listOf(Filter(kinds = listOf(NipScrupleTips.KIND), authors = listOf(me), limit = 200)),
+                        timeoutMs = timeout
+                    ) { relayEv ->
+                        val ev = relayEv.event
+                        if (ev.kind == NipScrupleTips.KIND && ev.verifySignature()) {
+                            txCollected.putIfAbsent(ev.id, ev)
+                        }
+                    }
+                }
+                rxJob.await()
+                txJob.await()
             }
         }
-        val parsedTips = collected.values.mapNotNull { NipScrupleTips.parse(it) }
-        if (parsedTips.isEmpty()) return 0
+
+        val allEvents = LinkedHashMap<String, com.wisp.app.nostr.NostrEvent>()
+        allEvents.putAll(rxCollected)
+        allEvents.putAll(txCollected)
+        val parsedTips = allEvents.values.mapNotNull { NipScrupleTips.parse(it) }
 
         val swapFee = { fedId: String -> repo.swapFeeGrains(fedId) ?: 0L }
         val txs = withContext(Dispatchers.Default) {
@@ -156,7 +206,28 @@ class ScrupleWalletController(
                 swapFeeGrains = swapFee
             )
         }
-        return repo.history.mergeRestored(txs, swapFee)
+        val added = repo.history.mergeRestored(txs, swapFee)
+        val counterparties = txs.mapNotNull { it.counterpartyPubkey }.distinct()
+        counterparties.forEach { pk ->
+            if (eventRepo?.getProfileData(pk) == null) {
+                eventRepo?.requestProfileIfMissing(pk)
+            }
+        }
+        val sentMatched = txs.count { it.kind == ScrupleTxKind.TIP_SENT }
+        val receivedMatched = txs.count { it.kind == ScrupleTxKind.TIP_RECEIVED }
+        Log.i(
+            "ScrupleSync",
+            "relays=${relays.size} rxRaw=${rxCollected.size} txRaw=${txCollected.size} " +
+                "matchedSent=$sentMatched matchedRx=$receivedMatched added=$added"
+        )
+        return ScrupleTipSyncSummary(
+            relaysQueried = relays.size,
+            rawRxCount = rxCollected.size,
+            rawTxCount = txCollected.size,
+            addedCount = added,
+            sentMatched = sentMatched,
+            receivedMatched = receivedMatched
+        )
     }
 
     fun toggleUnit() {
@@ -398,18 +469,41 @@ class ScrupleWalletController(
 
     fun checkPendingDeposits() {
         scope.launch {
-            _uiState.update { it.copy(busy = true, error = null, statusMessage = null) }
-            val errors = repo.checkPendingDepositsNow(pollQuoteStates = true)
-            val syncedTips = runCatching { syncTipHistoryFromRelays() }.getOrDefault(0)
+            _uiState.update {
+                it.copy(
+                    busy = true,
+                    busyMessage = "Syncing tip history from Nostr relays…",
+                    error = null,
+                    statusMessage = null
+                )
+            }
+            val tipSync = runCatching { syncTipHistoryFromRelays() }.getOrDefault(ScrupleTipSyncSummary())
+            _uiState.update { it.copy(busyMessage = "Checking federation balance & pending deposits…") }
+            val depositResult = withTimeoutOrNull(8_000L) {
+                repo.checkPendingDepositsNow(pollQuoteStates = true)
+            }
+            val timedOut = depositResult == null
+            val errors = depositResult.orEmpty()
+            val summary = buildString {
+                if (tipSync.addedCount > 0) {
+                    append("Synced ${tipSync.addedCount} tips (${tipSync.sentMatched} sent, ${tipSync.receivedMatched} received)")
+                } else if (tipSync.sentMatched + tipSync.receivedMatched > 0) {
+                    append("Tip history up to date (${tipSync.sentMatched} sent, ${tipSync.receivedMatched} received)")
+                } else {
+                    append("Checked ${tipSync.relaysQueried} relays · no new tips")
+                }
+                if (timedOut) {
+                    append(" · federation check timed out")
+                } else if (errors.isEmpty()) {
+                    append(" · deposits checked")
+                }
+            }
             _uiState.update {
                 it.copy(
                     busy = false,
+                    busyMessage = null,
                     error = errors.firstOrNull(),
-                    statusMessage = when {
-                        errors.isNotEmpty() -> null
-                        syncedTips > 0 -> "Synced $syncedTips tip ${if (syncedTips == 1) "entry" else "entries"} from relays."
-                        else -> "Checked pending deposits and tip history."
-                    }
+                    statusMessage = if (errors.isEmpty()) summary else null
                 )
             }
         }
@@ -534,9 +628,9 @@ class ScrupleWalletController(
                     _uiState.update { it.copy(restoreState = ScrupleRestoreState.Restoring(progress)) }
                 }
                 _uiState.update { it.copy(restoreState = ScrupleRestoreState.Restoring("Scanning relay tip history…")) }
-                val syncedTips = runCatching { syncTipHistoryFromRelays() }.getOrDefault(0)
+                val tipSync = runCatching { syncTipHistoryFromRelays() }.getOrDefault(ScrupleTipSyncSummary())
                 val summaryMsg = formatRestoreSummaryMessage(report) +
-                    if (syncedTips > 0) " · $syncedTips relay tips synced" else ""
+                    if (tipSync.addedCount > 0) " · ${tipSync.addedCount} relay tips synced" else ""
                 _uiState.update {
                     it.copy(
                         restoreState = ScrupleRestoreState.Success(report),

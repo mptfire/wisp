@@ -757,7 +757,13 @@ class FeedViewModel(
     fun retryRelayFeed() = feedSub.retryRelayFeed()
     fun loadMore() = feedSub.loadMore()
     fun onVisibleRangeChanged(first: Int, last: Int) = feedSub.onViewportChanged(first, last)
-    fun onViewportChanged(visibleEventIds: List<String>) = feedSub.onViewportChanged(visibleEventIds)
+    fun onViewportChanged(visibleEventIds: List<String>) {
+        feedSub.onViewportChanged(visibleEventIds)
+        if (visibleEventIds.isNotEmpty()) {
+            val authors = visibleEventIds.mapNotNull { eventRepo.getEvent(it)?.pubkey }.distinct()
+            if (authors.isNotEmpty()) metadataFetcher.requestScrupleConfigs(authors)
+        }
+    }
     fun setTrendingMetric(metric: TrendingMetric) = feedSub.setTrendingMetric(metric)
     fun setTrendingTimeframe(timeframe: TrendingTimeframe) = feedSub.setTrendingTimeframe(timeframe)
     fun setTrendingMode(mode: TrendingMode) = feedSub.setTrendingMode(mode)

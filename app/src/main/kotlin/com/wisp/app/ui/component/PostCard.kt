@@ -1228,7 +1228,10 @@ fun PostCard(
 
         if (canSign) {
             val scrupleTipUi = LocalScrupleTipUi.current
-            val authorSupportsScruple = remember(event.pubkey, profile?.supportsScrupleTips, eventRepo) {
+            val authorProfileVersion by remember(event.pubkey, eventRepo) {
+                eventRepo?.profileVersionFor(event.pubkey) ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+            }.collectAsState(initial = 0)
+            val authorSupportsScruple = remember(event.pubkey, authorProfileVersion, profile?.supportsScrupleTips, eventRepo) {
                 profile?.supportsScrupleTips == true || eventRepo?.supportsScrupleTips(event.pubkey) == true
             }
             val scrupleInProgressSet by (

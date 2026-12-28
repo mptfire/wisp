@@ -453,8 +453,11 @@ fun ForumsContent(
     }
 
     if (showNewTopicDialog) {
+        val defaultBoard = if (state.selectedBoard != "all") state.selectedBoard else Nip7dForum.DEFAULT_BOARD_SLUG
         NewForumTopicDialog(
             publishing = state.publishing,
+            existingBoards = state.boards.map { it.first },
+            initialBoard = defaultBoard,
             onDismiss = onDismissNewTopicDialog,
             onPublish = { title, board, body ->
                 viewModel.createTopic(title, board, body, signer) {
@@ -866,11 +869,13 @@ private fun ForumMessageCard(
 @Composable
 private fun NewForumTopicDialog(
     publishing: Boolean,
+    existingBoards: List<String> = emptyList(),
+    initialBoard: String = Nip7dForum.DEFAULT_BOARD_SLUG,
     onDismiss: () -> Unit,
     onPublish: (title: String, board: String, body: String) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
-    var board by remember { mutableStateOf(Nip7dForum.DEFAULT_BOARD_SLUG) }
+    var board by remember(initialBoard) { mutableStateOf(initialBoard) }
     var body by remember { mutableStateOf("") }
 
     AlertDialog(
@@ -888,6 +893,28 @@ private fun NewForumTopicDialog(
                     enabled = !publishing,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (existingBoards.isNotEmpty()) {
+                    Text(
+                        text = "Existing boards",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        existingBoards.forEach { slug ->
+                            val selected = board.trim().removePrefix("#").equals(slug, ignoreCase = true)
+                            BoardFilterChip(
+                                label = "#$slug",
+                                selected = selected,
+                                onClick = { if (!publishing) board = slug }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = board,
                     onValueChange = { board = it },

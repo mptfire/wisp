@@ -29,7 +29,12 @@ class ProfileRepository internal constructor(prefs: SharedPreferences, val avata
         onFailure = { Log.w("ProfileRepository", "Metadata write failed", it) }
     )
 
-    private val scrupleConfigs = ConcurrentHashMap<String, NipScrupleTips.ScrupleTipConfig>()
+    private val scrupleConfigCache = PersistedMetadataCache<NipScrupleTips.ScrupleTipConfig>(
+        prefs, "sc_",
+        encode = { json.encodeToString(it) },
+        decode = { json.decodeFromString<NipScrupleTips.ScrupleTipConfig>(it) },
+        onFailure = { Log.w("ProfileRepository", "Scruple config write failed", it) }
+    )
 
     fun updateFromEvent(event: NostrEvent): ProfileData? {
         if (event.kind != 0) return null
@@ -41,14 +46,11 @@ class ProfileRepository internal constructor(prefs: SharedPreferences, val avata
         if (event.kind != NipScrupleTips.KIND_CONFIG) return null
         val config = NipScrupleTips.parseConfig(event) ?: return null
         val key = event.pubkey.lowercase()
-        val prev = scrupleConfigs[key]
-        if (prev != null && prev.updatedAt > config.updatedAt) return prev
-        scrupleConfigs[key] = config
-        return config
+        return if (scrupleConfigCache.update(key, config, config.updatedAt)) config else scrupleConfigCache.get(key)
     }
 
     fun getScrupleTipConfig(pubkey: String): NipScrupleTips.ScrupleTipConfig? =
-        scrupleConfigs[pubkey.lowercase()]
+        scrupleConfigCache.get(pubkey.lowercase())
 
     fun get(pubkey: String): ProfileData? = cache.get(pubkey)
 
@@ -64,11 +66,20 @@ class ProfileRepository internal constructor(prefs: SharedPreferences, val avata
         }.take(limit)
     }
 
-    suspend fun flush() = cache.flush()
+    suspend fun flush() {
+        cache.flush()
+        scrupleConfigCache.flush()
+    }
 
-    override fun close() = cache.close()
+    override fun close() {
+        cache.close()
+        scrupleConfigCache.close()
+    }
 
-    suspend fun shutdown() = cache.shutdown()
+    suspend fun shutdown() {
+        cache.shutdown()
+        scrupleConfigCache.shutdown()
+    }
 
     /**
      * Returns a local File for the user's cached avatar, or null if not cached.

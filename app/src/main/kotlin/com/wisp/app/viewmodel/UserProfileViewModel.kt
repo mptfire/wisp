@@ -355,8 +355,12 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         // Request relay list for this user
         outboxRouter?.requestMissingRelayLists(listOf(pubkey))
 
-        // Request fresh profile, posts, follow list, and relay list
-        val profileFilter = Filter(kinds = listOf(0), authors = listOf(pubkey), limit = 1)
+        // Request fresh profile (+ kind:10022 Scruple Tip config), posts, follow list, and relay list
+        val profileFilter = Filter(
+            kinds = listOf(0, com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG),
+            authors = listOf(pubkey),
+            limit = 3
+        )
         val postsFilter = Filter(kinds = listOf(1, Nip22.KIND_COMMENT, 5, 6, 1068, 6969, 30023, 20, 21, 22), authors = listOf(pubkey), limit = 50)
         // Gallery posts can be old and curated — fetch separately with no since filter, higher limit
         val galleryFilter = Filter(kinds = listOf(20, 21, 22), authors = listOf(pubkey), limit = 100)
@@ -399,10 +403,11 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userprofile", profileFilter))
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userfollows", followFilter))
         }
-        // Query indexer relays for groups list (kind 10009)
+        // Query indexer relays for groups list (kind 10009) and profile/kind:10022 metadata
         _groupsLoading.value = true
         for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("usergroups", groupsFilter))
+            relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userprofile", profileFilter))
         }
 
         // After posts EOSE, subscribe for engagement data
@@ -436,11 +441,12 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 if (subscriptionId !in SUB_IDS && !subscriptionId.startsWith("followprofiles") && !subscriptionId.startsWith("user-engage") && subscriptionId != "userposts-more" && subscriptionId != "userreplies-more") return@collect
                 if (event.id in _deletedRepostEventIds) return@collect
 
-                // Route engagement events — reactions, zaps, reply counts
+                // Route engagement events — reactions, zaps, Scruple tips, reply counts
                 if (subscriptionId.startsWith("user-engage")) {
                     when (event.kind) {
                         7 -> eventRepo.addEvent(event)
                         9735 -> eventRepo.addEvent(event)
+                        com.wisp.app.nostr.NipScrupleTips.KIND -> eventRepo.addEvent(event)
                         1, Nip22.KIND_COMMENT -> {
                             val parentId = Nip10.getReplyTarget(event)
                             if (parentId != null) eventRepo.addReplyCount(parentId, event.id)
@@ -482,6 +488,9 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                 eventRepo.cacheEvent(event)
                                 _profile.value = eventRepo.getProfileData(pubkey)
                             }
+                        }
+                        com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG -> {
+                            eventRepo.updateScrupleConfigFromEvent(event)
                         }
                         1, Nip22.KIND_COMMENT -> {
                             eventRepo.cacheEvent(event)
@@ -706,7 +715,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 val filters = listOf(
                     Filter(kinds = listOf(7), eTags = batch),
                     Filter(kinds = listOf(6), eTags = batch),
-                    Filter(kinds = listOf(9735), eTags = batch),
+                    Filter(kinds = listOf(9735, com.wisp.app.nostr.NipScrupleTips.KIND), eTags = batch),
                     Filter(kinds = listOf(1, Nip22.KIND_COMMENT), eTags = batch)
                 )
                 relayPool.sendToReadRelays(ClientMessage.req(subId, filters))

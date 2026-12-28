@@ -79,6 +79,12 @@ class MetadataFetcher(
     private val fetchedZapPollVotes = mutableSetOf<String>()
     private var zapPollVoteBatchCounter = 0
 
+    // Session-deduped kind:10022 Scruple Tip config batching for cached profiles
+    private val fetchedScrupleConfigPubkeys = mutableSetOf<String>()
+    private val pendingScrupleConfigPubkeys = mutableSetOf<String>()
+    private var scrupleConfigBatchJob: Job? = null
+    private var scrupleConfigBatchCounter = 0
+
     /** Returns URLs of the top relays by author coverage for quote lookups. Set by FeedViewModel. */
     var quoteRelayProvider: (() -> List<String>)? = null
 
@@ -105,10 +111,69 @@ class MetadataFetcher(
         failedQuoteFetches.clear()
         synchronized(fetchedPollVotes) { fetchedPollVotes.clear() }
         synchronized(fetchedZapPollVotes) { fetchedZapPollVotes.clear() }
+        scrupleConfigBatchJob?.cancel()
+        synchronized(pendingScrupleConfigPubkeys) {
+            pendingScrupleConfigPubkeys.clear()
+            fetchedScrupleConfigPubkeys.clear()
+        }
         metaBatchCounter = 0
         replyCountBatchCounter = 0
         zapCountBatchCounter = 0
         onDemandQuoteBatchCounter = 0
+        scrupleConfigBatchCounter = 0
+    }
+
+    /**
+     * Batched session-deduped `kind:10022` Scruple Tip discovery for visible feed/profile authors
+     * whose `kind:0` profile is already cached locally.
+     */
+    fun requestScrupleConfigs(pubkeys: Collection<String>) {
+        if (pubkeys.isEmpty()) return
+        synchronized(pendingScrupleConfigPubkeys) {
+            var added = false
+            for (raw in pubkeys) {
+                val pk = raw.trim().lowercase()
+                if (pk.length != 64) continue
+                if (pk in fetchedScrupleConfigPubkeys) continue
+                if (profileRepo.getScrupleTipConfig(pk) != null) {
+                    fetchedScrupleConfigPubkeys.add(pk)
+                    continue
+                }
+                if (pendingScrupleConfigPubkeys.add(pk)) added = true
+            }
+            if (!added) return
+            if (pendingScrupleConfigPubkeys.size >= 80) {
+                scrupleConfigBatchJob?.cancel()
+                flushScrupleConfigBatch()
+            } else if (scrupleConfigBatchJob == null || scrupleConfigBatchJob?.isActive != true) {
+                scrupleConfigBatchJob = scope.launch(processingContext) {
+                    delay(250)
+                    synchronized(pendingScrupleConfigPubkeys) { flushScrupleConfigBatch() }
+                }
+            }
+        }
+    }
+
+    private fun flushScrupleConfigBatch() {
+        if (pendingScrupleConfigPubkeys.isEmpty()) return
+        val batch = pendingScrupleConfigPubkeys.toList()
+        pendingScrupleConfigPubkeys.clear()
+        fetchedScrupleConfigPubkeys.addAll(batch)
+        val subId = "scruple-cfg-${scrupleConfigBatchCounter++}"
+        val filter = Filter(
+            kinds = listOf(com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG),
+            authors = batch,
+            limit = batch.size
+        )
+        val msg = ClientMessage.req(subId, filter)
+        relayPool.sendToTopRelays(msg, maxRelays = 6)
+        for (url in com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS) {
+            relayPool.sendToRelayOrEphemeral(url, msg)
+        }
+        scope.launch(processingContext) {
+            subManager.awaitEoseWithTimeout(subId, timeoutMs = 6_000L)
+            subManager.closeSubscription(subId)
+        }
     }
 
     fun queueProfileFetch(pubkey: String) = addToPendingProfiles(pubkey)

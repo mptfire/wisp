@@ -1819,7 +1819,10 @@ private fun ProfileHeader(
                         }
                     }
                     val profileScrupleTipUi = com.wisp.app.ui.component.LocalScrupleTipUi.current
-                    val profileSupportsScruple = remember(pubkey, profile?.supportsScrupleTips, eventRepo) {
+                    val profileScrupleVer by remember(pubkey, eventRepo) {
+                        eventRepo?.profileVersionFor(pubkey) ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+                    }.collectAsState(initial = 0)
+                    val profileSupportsScruple = remember(pubkey, profileScrupleVer, profile?.supportsScrupleTips, eventRepo) {
                         profile?.supportsScrupleTips == true || eventRepo?.supportsScrupleTips(pubkey) == true
                     }
                     if (profileScrupleTipUi != null && profileSupportsScruple) {
@@ -2073,6 +2076,40 @@ private fun ProfileHeader(
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = lightning,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        val profileScrupleVerRow by remember(pubkey, eventRepo) {
+            eventRepo?.profileVersionFor(pubkey) ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+        }.collectAsState(initial = 0)
+        val scrupleConfigForRow = remember(pubkey, profileScrupleVerRow, eventRepo) {
+            eventRepo?.getScrupleTipConfig(pubkey)
+        }
+        val scruplePkForRow = scrupleConfigForRow?.pubkey ?: profile?.scruplePk
+        if (!scruplePkForRow.isNullOrBlank()) {
+            val context = LocalContext.current
+            val shortPk = "${scruplePkForRow.take(8)}…${scruplePkForRow.takeLast(4)}"
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Scruple tip pubkey", scruplePkForRow))
+                    Toast.makeText(context, "Scruple key copied", Toast.LENGTH_SHORT).show()
+                }
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_scruple_logo),
+                    contentDescription = "Scruple eCash",
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Scruple · $shortPk",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
