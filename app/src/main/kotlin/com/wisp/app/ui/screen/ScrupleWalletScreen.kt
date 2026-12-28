@@ -64,12 +64,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wisp.app.R
 import com.wisp.app.nostr.NostrSigner
 import com.wisp.app.relay.HttpClientFactory
 import com.wisp.app.relay.RelayPool
@@ -205,11 +207,22 @@ fun ScrupleWalletTabContent(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Scruple eCash (SIP-0002)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_scruple_logo),
+                            contentDescription = null,
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "Scruple eCash (SIP-0002)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     Text(
                         text = "Post-quantum federated eCash wallet (SQIsign Round-3 L1) with offline-claimable Nostr tips (kind:9322) and hardware-Keystore-encrypted local storage. Strictly opt-in.",
                         style = MaterialTheme.typography.bodySmall,
@@ -254,12 +267,23 @@ fun ScrupleWalletTabContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Scruple eCash · Mainnet",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ScrupleAccent,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_scruple_logo),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Scruple eCash · Mainnet",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ScrupleAccent,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         IconButton(
                             onClick = { controller.checkPendingDeposits() },
                             enabled = !ui.busy && !torActive,
@@ -456,7 +480,11 @@ fun ScrupleWalletTabContent(
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = ScrupleAccent, contentColor = Color.White)
                         ) {
-                            Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(
+                                painter = painterResource(R.drawable.ic_scruple_symbol),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(Modifier.width(6.dp))
                             Text("Send Tip")
                         }

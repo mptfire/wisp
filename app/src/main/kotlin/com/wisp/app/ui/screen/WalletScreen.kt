@@ -278,6 +278,8 @@ fun WalletScreen(
                     ) {
                         listOf("Lightning (NWC)", "Scruple eCash").forEachIndexed { idx, label ->
                             val active = selectedWalletTab == idx
+                            val contentColor = if (active) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
@@ -287,15 +289,37 @@ fun WalletScreen(
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { selectedWalletTab = idx }
                             ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (active) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 9.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp)
+                                ) {
+                                    if (idx == 0) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Bolt,
+                                            contentDescription = null,
+                                            tint = contentColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_scruple_symbol),
+                                            contentDescription = null,
+                                            tint = contentColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = contentColor,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }

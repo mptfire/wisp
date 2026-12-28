@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -347,6 +348,11 @@ fun LiveStreamsScreen(
                             LiveStreamMediaFilter.SPACES -> "${mode.label} ($spacesCount)"
                             else -> mode.label
                         }
+                        val chipTextColor = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) {
@@ -358,17 +364,26 @@ fun LiveStreamsScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { mediaFilter = mode }
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                            ) {
+                                if (mode == LiveStreamMediaFilter.SPACES) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_audio_space),
+                                        contentDescription = null,
+                                        tint = chipTextColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = chipTextColor
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.weight(1f))
@@ -564,12 +579,23 @@ private fun LiveStreamCard(
                                 shape = RoundedCornerShape(6.dp),
                                 color = Color(0xFF7C3AED)
                             ) {
-                                Text(
-                                    text = "SPACE",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_audio_space),
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "SPACE",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                }
                             }
                         } else {
                             LiveBadge()
@@ -608,12 +634,23 @@ private fun LiveStreamCard(
                                 shape = RoundedCornerShape(6.dp),
                                 color = Color(0xFF7C3AED)
                             ) {
-                                Text(
-                                    text = "SPACE",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_audio_space),
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "SPACE",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                }
                             }
                         } else {
                             LiveBadge()

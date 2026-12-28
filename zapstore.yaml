@@ -5,7 +5,7 @@ repository: https://github.com/mptfire/wisp
 homepage: https://app.firewisp.de
 license: MIT
 name: Fire Wisp
-summary: Privacy-hardened, zero-Google Nostr client with built-in Tor, offline translation, Live Streams, Arcade, and Lightning zaps.
+summary: Privacy-hardened, zero-Google Nostr client with built-in Tor, Forums, Live Streams, Arcade, Lightning, and opt-in Scruple eCash.
 icon: ./app/src/main/res/drawable-nodpi/ic_wisp_logo.png
 images:
   - ./fastlane/metadata/android/en-US/images/phoneScreenshots/01-home.png
@@ -23,12 +23,14 @@ description: |
   - **Zero Google telemetry:** Stripped Google Sign-In, Play Services, Firebase, ML Kit, and Clearcut/Datatransport SDKs — pure open-source ZXing QR scanning and native C++ offline translation.
   - **Built-in fail-closed Tor:** Embedded `kmp-tor` with 1-tap toggle, zero clearnet DNS leaks, reactive Mobile Data Saver for metered networks, and dedicated Local Relay support for loopback/LAN relays.
   - **75 Offline Translation Pairs:** On-device C++ `slimt` neural translation with SHA-256 verified Mozilla language models (no cloud calls, Tor-routed optional downloads).
+  - **Opt-In NIP-85 Trusted Assertions:** Off by default — optionally query BIP-340 verified rank and network caution assertions from your chosen provider (`kind:10040` / `kind:30382`, Tor-routed) while keeping local SQLite Web of Trust primary.
 
-  **Feeds, Live Streams, Arcade & Messaging**
+  **Feeds, Forums, Live Streams, Arcade & Wallets**
   - **Modular Home & Web of Trust:** Borderless color-coded source filters (Favorites, Follows, Reposts, Hashtags, Trending, WoT-Zapped), inline reaction emoji chips (Unicode + NIP-30 custom emotes), Share as Image, deterministic anti-spam + NSpam filtering, and Bitcoin block-height timestamping.
-  - **Live Streams (NIP-53):** Full directory, live HLS player with PiP mini-player, real-time live chat with `@` mentions and Blossom uploads, and NSFW filtering.
-  - **Sandboxed Arcade Beta (NIP-5D & multi-file NAPP):** Play 13 decentralized games offline inside a virtual-origin WebView sandbox with fail-closed SHA-256 asset verification and zero clearnet leaks.
-  - **Notifications, Chat & Lightning Zaps:** Grouped-by-note & Compact notification views with multi-series activity charts, NIP-17 encrypted Direct Messages with gated media privacy, Blossom media server gallery & uploads, and NWC / external Lightning wallet zaps.
+  - **Nostr Forums (NIP-7D / NIP-22):** Threaded topic boards (`kind:11` / `kind:1111`), custom forum relay switcher, NIP-42 AUTH support, and NIP-70 protected-event publishing right inside the Chat hub.
+  - **Live Streams & Audio Spaces (NIP-53):** Full directory with `All | Video | Spaces` filters, live HLS player with PiP mini-player, VOD replay, NIP-75 Zap Goals, Top Zappers leaderboard, live Raids (`kind:1312`), real-time live chat with `@` mentions and Blossom uploads, and NSFW filtering.
+  - **Sandboxed Arcade Beta (NIP-5D & multi-file NAPP):** Play 15 decentralized games offline inside a virtual-origin WebView sandbox with fail-closed SHA-256 asset verification and zero clearnet leaks.
+  - **Notifications, Messaging, Lightning & Opt-In Scruple eCash:** Grouped-by-note & Compact notification views with multi-series activity charts, NIP-17 encrypted Direct Messages with gated media privacy, Blossom media server gallery & uploads, NWC / external Lightning wallet zaps, and an opt-in, Tor-fail-closed Scruple eCash (SIP-0002) post-quantum federated wallet (`kind:10022` / `kind:9322`).
   - **Ember Themes:** Ember Dark, OLED Black, Ember Light, and System themes with 6 accent palettes.
 tags:
   - nostr

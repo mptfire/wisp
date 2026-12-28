@@ -1,27 +1,30 @@
-# Fire Wisp v1.3.18 — Release Graphics Brief & Nostr Copy
+# Fire Wisp v1.3.18 — Remaining Graphics Brief
 
 - **Version:** `v1.3.18` (`versionCode 109`)
 - **Date:** 2026-12-28
-- **Format:** 16:9 release banner (`1920x1080` or `1600x900`), dark obsidian/ember palette with crisp high-contrast typography. Keep it clean, punchy, and high-level (no deep security internals).
+- **Style:** Fire Wisp Ember palette (dark obsidian `#120D0A` + ember orange `#FF6B2B` / warm amber + crisp white; icons must be clean single-color tintable SVGs that read cleanly in both Ember Dark and Ember Light).
+- **Already covered (do NOT recreate):**
+  - All 15 Arcade Beta game covers (including Wormstr Offline & NOSTRBLASTMAS) are live HTTP 200.
+  - Official Scruple `℈` badge & symbol SVGs (`ic_scruple_logo.xml`, `ic_scruple_symbol.xml`) are already sourced from `scruple.money`.
+  - Store screenshots (`01`–`06`) will be captured directly from the handset after `v1.3.18` staging install.
 
-## Headline & Key Highlights (for Graphic)
+## 1. Release Banner Graphic (16:9) — if not already rendered with the release post
+- **Size:** `1920x1080` (PNG or WebP, 16:9)
 - **Title:** Fire Wisp v1.3.18
-- **Subtitle:** Scruple eCash Wallet, Nostr Forums, Live Raids & Spaces, NIP-85 & 15 Arcade Games
-- **5 Bullet Callouts:**
-  1. **Opt-In Scruple eCash Wallet (SIP-0002)** — post-quantum eCash alongside Lightning (NWC) with L1 deposit/withdraw, bearer tokens, encrypted relay backup & offline Scruple Tips
-  2. **Nostr Forums (NIP-7D / NIP-22 / NIP-42)** — Fire Wisp Talk, Scruple Talk & custom forum relays right inside Chat with board filters, topics, replies & admission badges
-  3. **Live Stream Raids, Zap Goals & Spaces** — host-verified NIP-53 Raids, Zap Goal bars, collapsible Top Zappers, viewer counts, VOD replays & `All | Video | Spaces`
-  4. **Opt-In NIP-85 Trusted Assertions** — off by default, Brainstorm preset + custom relay, signed follower counts & network caution pills
-  5. **Arcade Beta (15 Offline Games)** — added **Wormstr (Offline)** and **NOSTRBLASTMAS**, verified by SHA-256 inside Fire Wisp's sandbox
+- **Subtitle:** Scruple eCash, Nostr Forums, Live Raids & Spaces, NIP-85 & 15 Arcade Games
+- **5 Short Callouts (keep high-level — no CVE/security internals):**
+  1. **Opt-In Scruple eCash (SIP-0002)** — post-quantum eCash alongside Lightning (NWC), bearer tokens & offline Scruple Tips
+  2. **Nostr Forums (NIP-7D / NIP-22)** — Fire Wisp Talk, Scruple Talk & custom relays right inside Chat
+  3. **Live Raids, Zap Goals & Audio Spaces** — host-verified Raids, Zap Goal bars, Top Zappers, VODs & `All | Video | Spaces`
+  4. **Opt-In NIP-85 Trusted Assertions** — off by default, Brainstorm preset + custom relay, follower counts & caution pills
+  5. **Arcade Beta (15 Games)** — added Wormstr (Offline) & NOSTRBLASTMAS inside Fire Wisp's offline sandbox
 
-## TL;DR Nostr Release Post
-Fire Wisp Android **v1.3.18** is live!
+## 2. Optional Bespoke In-App Vector Icons (SVG — `24x24` viewBox, `2px` stroke, tintable `#FFFFFF`)
+*Note: Material fallback icons already ship cleanly; create these only if you want custom Fire Wisp line-art parity with our bottom-nav icons:*
+1. **`ic_forums.svg`** — Nostr Forums (threaded bulletin / speech-cards motif for Chat → Forums).
+2. **`ic_audio_space.svg`** — Interactive Audio Spaces (`kind: 30312` live mic / soundwave badge for `All | Video | Spaces`).
+3. **`ic_live_raid.svg`** — Live Stream Raid (`kind: 1312` lightning/arrow hop motif for Start Raid & countdown banner).
+4. **`ic_nip85_shield.svg`** — Trusted Assertions shield + checkmark/graph motif for Settings → Safety & Filters & profile NIP-85 rank badge.
 
-- **Opt-In Scruple eCash Wallet (SIP-0002):** Side-by-side with Lightning (NWC) in Wallet — L1 XSL deposits/withdrawals, bearer `scashA…` tokens, `grains` ↔ `XSL` toggle, encrypted NIP-44 relay backup, `kind: 10022` tip discovery, and offline-claimable `kind: 9322` Scruple Tips (Tor-fail-closed).
-- **Nostr Forums in Chat:** Browse, post topics (`kind: 11`), reply (`kind: 1111`), react, and manage your posts on **Fire Wisp Talk**, **Scruple Talk**, or any custom NIP-7D/NIP-42 forum relay.
-- **Live Streams Overhaul:** Host-verified **NIP-53 Raids** (5-second cancellable countdown + Start Raid menu), **Zap Goal** progress bars, collapsible **Top Zappers** leaderboard, live viewer counts, 1-tap Share stream, playable **VOD replays**, and **Audio Spaces (`All | Video | Spaces`)**.
-- **Opt-In NIP-85 Trusted Assertions:** Off by default under Settings → Safety & Filters with a 1-tap **Brainstorm** preset, custom relay support, `kind: 10040` sync, BIP-340 verification, real follower counts, and caution pills.
-- **Arcade Beta (15 games):** Added **Wormstr (Offline)** and **NOSTRBLASTMAS** running cleanly inside Fire Wisp's offline sandbox.
-
-Download via Zapstore, F-Droid, app.firewisp.de, Blossom, or GitHub Releases:
-https://github.com/mptfire/wisp/releases/tag/v1.3.18
+## Deliverables
+- Plain SVGs (`24x24`, no embedded bitmaps, no masks/filters so Android VectorDrawable imports cleanly) + `1920x1080` PNG banner (if needed).

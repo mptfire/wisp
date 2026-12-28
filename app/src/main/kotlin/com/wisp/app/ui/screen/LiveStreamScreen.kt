@@ -79,6 +79,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -319,8 +320,15 @@ fun LiveStreamScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_live_raid),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Text(
                         text = "Raiding $targetName in ${raidCountdownSec}s...",
                         style = MaterialTheme.typography.labelLarge,
@@ -1007,6 +1015,13 @@ private fun StreamInfoBar(
                     if (canRaid && onStartRaid != null) {
                         DropdownMenuItem(
                             text = { Text("Start Raid") },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_live_raid),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
                             onClick = {
                                 showOverflow = false
                                 onStartRaid()
