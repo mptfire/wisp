@@ -247,8 +247,8 @@ class V1315SandboxRemediationTest {
     }
 
     @Test
-    fun `all 14 FireWispNappletCatalog entries decode cleanly to supported manifest AddressRef`() {
-        assertEquals(14, FireWispNappletCatalog.games.size)
+    fun `all 15 FireWispNappletCatalog entries decode cleanly to supported manifest AddressRef`() {
+        assertEquals(15, FireWispNappletCatalog.games.size)
         val seenDTags = mutableSetOf<String>()
         FireWispNappletCatalog.games.forEach { game ->
             val decoded = Nip19.decodeNostrUri("nostr:${game.naddr}") as? NostrUriData.AddressRef

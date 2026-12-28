@@ -31,7 +31,7 @@ class V1318PhaseBTest {
 
     @Test
     fun nostrblastmasIsPresentAndValidKind35130Napp() {
-        assertEquals(14, FireWispNappletCatalog.games.size)
+        assertEquals(15, FireWispNappletCatalog.games.size)
         val game = FireWispNappletCatalog.games.firstOrNull { it.id == "nostrblastmas" }
         assertNotNull("NOSTRBLASTMAS missing from Arcade catalog", game)
         val decoded = Nip19.decodeNostrUri("nostr:${game!!.naddr}") as? NostrUriData.AddressRef
@@ -40,6 +40,16 @@ class V1318PhaseBTest {
         assertEquals("nostrblastmas-napp", decoded.dTag)
         assertEquals("1c950c9fae9240fbb3d8589296b279fd62c84468fa7bc47b89f5bec67dcd435d", decoded.author)
         assertTrue(game.iconUrl.startsWith("https://blossom.mypathtofire.de/"))
+
+        val wormstr = FireWispNappletCatalog.games.firstOrNull { it.id == "wormstr" }
+        assertNotNull("Wormstr missing from Arcade catalog", wormstr)
+        val wormstrDecoded = Nip19.decodeNostrUri("nostr:${wormstr!!.naddr}") as? NostrUriData.AddressRef
+        assertNotNull("Wormstr naddr failed TLV decode", wormstrDecoded)
+        assertEquals(35130, wormstrDecoded!!.kind)
+        assertEquals("firewisp-wormstr-napp", wormstrDecoded.dTag)
+        assertEquals("c492d8e2ae7d9fe7c77729ed62af7e0fc5dde3ae87ce8a4c5c2911fac5f16e25", wormstrDecoded.author)
+        assertTrue(wormstr.iconUrl.startsWith("https://blossom.firewisp.de/"))
+        assertEquals("https://wormstr.vercel.app/", wormstr.externalUrl)
     }
 
     // ── T48: NIP-53 Raids (kind:1312) anti-hijack & lifecycle ──

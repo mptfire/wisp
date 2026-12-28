@@ -20,6 +20,16 @@ data class NappletGame(
 object FireWispNappletCatalog {
     val games: List<NappletGame> = listOf(
         NappletGame(
+            id = "wormstr",
+            title = "Wormstr (Offline)",
+            description = "2.5D turn-based bug artillery by negr0 (MIT) — pass-and-play (2-4 teams), AI, 8 Solo Campaigns & map editor 100% offline. Open in browser for online Nostr multiplayer.",
+            iconUrl = "https://blossom.firewisp.de/059ec7ac3423f666b65df3e6b8558fbfee716720337728d19228c75a0ac34b8d.png",
+            naddr = "naddr1qvzqqqyf8gpzp3yjmr32ulvlulrhw20dv2hhur79mh36ap7w3fx9c2g3ltzlzm39qythwumn8ghj7un9d3shjtnxd9ex2amfwdczuer9qy28wumn8ghj7un9d3shjtnyv9kh2uewd9hsz9nhwden5te0wfjkccte9ec8y6tdv9kzumn9wsqp2enfwfjhw6tnwqkhwmmjd4ehgu3ddeshquq6urq38",
+            externalUrl = "https://wormstr.vercel.app/",
+            badgeLabel = "NAPP",
+            protocolLabel = "kind:35130"
+        ),
+        NappletGame(
             id = "nostrblastmas",
             title = "NOSTRBLASTMAS",
             description = "Neo-arcade vertical shmup — 4 sectors (Frozen Relay Trench to Fiat Dreadnought Core), Swop Shop, bosses, vSats & supply drops.",
