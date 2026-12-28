@@ -81,6 +81,7 @@ import com.wisp.app.repo.GroupRoom
 import com.wisp.app.ui.component.GroupCard
 import com.wisp.app.ui.component.ProfilePicture
 import com.wisp.app.viewmodel.DmListViewModel
+import com.wisp.app.viewmodel.ForumsViewModel
 import com.wisp.app.ui.theme.wispSwitchColors
 import com.wisp.app.viewmodel.GroupListViewModel
 import java.text.SimpleDateFormat
@@ -92,6 +93,7 @@ import java.util.Locale
 fun DmListScreen(
     viewModel: DmListViewModel,
     groupListViewModel: GroupListViewModel,
+    forumsViewModel: ForumsViewModel,
     eventRepo: EventRepository,
     pendingScrollToTop: Boolean = false,
     onScrollToTopConsumed: () -> Unit = {},
@@ -102,24 +104,28 @@ fun DmListScreen(
     onSearchQuery: (String) -> Unit = { onSearch() },
     onConversation: (DmConversation) -> Unit,
     onNewGroupDm: () -> Unit = {},
-    onGroupRoom: (relayUrl: String, groupId: String) -> Unit = { _, _ -> }
+    onGroupRoom: (relayUrl: String, groupId: String) -> Unit = { _, _ -> },
+    onQueueProfileFetches: (Collection<String>) -> Unit = {}
 ) {
     val conversations by viewModel.conversationList.collectAsState()
     val groups by groupListViewModel.groups.collectAsState()
+    val forumsState by forumsViewModel.uiState.collectAsState()
     val dmListState = rememberLazyListState()
     val groupListState = rememberLazyListState()
+    val forumListState = rememberLazyListState()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showNewForumTopicDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingScrollToTop) {
         if (pendingScrollToTop) {
             onScrollToTopConsumed()
-            if (selectedTab == 0) {
-                dmListState.animateScrollToItem(0)
-            } else {
-                groupListState.animateScrollToItem(0)
+            when (selectedTab) {
+                0 -> dmListState.animateScrollToItem(0)
+                1 -> groupListState.animateScrollToItem(0)
+                2 -> forumListState.animateScrollToItem(0)
             }
         }
     }
@@ -168,10 +174,10 @@ fun DmListScreen(
                             modifier = Modifier.weight(1f),
                             contentAlignment = Alignment.Center
                         ) {
-                            val activeTabLabel = if (selectedTab == 0) {
-                                stringResource(R.string.tab_direct_messages)
-                            } else {
-                                stringResource(R.string.tab_chat_rooms)
+                            val activeTabLabel = when (selectedTab) {
+                                0 -> stringResource(R.string.tab_direct_messages)
+                                1 -> stringResource(R.string.tab_chat_rooms)
+                                else -> stringResource(R.string.tab_forums)
                             }
                             Box {
                                 NonPillDropdownTrigger(
@@ -182,7 +188,8 @@ fun DmListScreen(
                                     expanded = showTabDropdown,
                                     options = listOf(
                                         WispDropdownOption(0, stringResource(R.string.tab_direct_messages)),
-                                        WispDropdownOption(1, stringResource(R.string.tab_chat_rooms))
+                                        WispDropdownOption(1, stringResource(R.string.tab_chat_rooms)),
+                                        WispDropdownOption(2, stringResource(R.string.tab_forums))
                                     ),
                                     selectedValue = selectedTab,
                                     onDismiss = { showTabDropdown = false },
@@ -222,37 +229,43 @@ fun DmListScreen(
             }
         },
         floatingActionButton = {
-            Box {
-                FloatingActionButton(
-                    onClick = {
-                        if (selectedTab == 0) onNewGroupDm()
-                        else showFabMenu = true
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary
-                ) {
-                    if (selectedTab == 0) {
-                        Icon(Icons.Outlined.Edit, contentDescription = "New Message")
-                    } else {
-                        Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.cd_group_actions))
-                    }
-                }
-                if (selectedTab == 1) {
-                    DropdownMenu(
-                        expanded = showFabMenu,
-                        onDismissRequest = { showFabMenu = false }
+            val showForumsFab = selectedTab == 2 && signer != null && forumsState.selectedTopic == null
+            if (selectedTab != 2 || showForumsFab) {
+                Box {
+                    FloatingActionButton(
+                        onClick = {
+                            when (selectedTab) {
+                                0 -> onNewGroupDm()
+                                1 -> showFabMenu = true
+                                2 -> showNewForumTopicDialog = true
+                            }
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_discover_groups)) },
-                            onClick = { showFabMenu = false; showDiscoverSheet = true }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_join_group)) },
-                            onClick = { showFabMenu = false; showJoinDialog = true }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_create_group)) },
-                            onClick = { showFabMenu = false; showCreateDialog = true }
-                        )
+                        when (selectedTab) {
+                            0 -> Icon(Icons.Outlined.Edit, contentDescription = "New Message")
+                            1 -> Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.cd_group_actions))
+                            else -> Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.forums_new_topic_title))
+                        }
+                    }
+                    if (selectedTab == 1) {
+                        DropdownMenu(
+                            expanded = showFabMenu,
+                            onDismissRequest = { showFabMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_discover_groups)) },
+                                onClick = { showFabMenu = false; showDiscoverSheet = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_join_group)) },
+                                onClick = { showFabMenu = false; showJoinDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_create_group)) },
+                                onClick = { showFabMenu = false; showCreateDialog = true }
+                            )
+                        }
                     }
                 }
             }
@@ -294,6 +307,18 @@ fun DmListScreen(
                     onToggleNotify = { relayUrl, groupId, enabled ->
                         groupListViewModel.setGroupNotified(relayUrl, groupId, enabled)
                     }
+                )
+                2 -> ForumsContent(
+                    viewModel = forumsViewModel,
+                    eventRepo = eventRepo,
+                    listState = forumListState,
+                    userPubkey = userPubkey,
+                    signer = signer,
+                    searchQuery = searchQuery,
+                    showNewTopicDialog = showNewForumTopicDialog,
+                    onDismissNewTopicDialog = { showNewForumTopicDialog = false },
+                    onOpenNewTopicDialog = { showNewForumTopicDialog = true },
+                    onAuthorPubkeysDiscovered = onQueueProfileFetches
                 )
             }
         }

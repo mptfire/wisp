@@ -224,6 +224,7 @@ fun WispNavHost(
     val composeViewModel: ComposeViewModel = viewModel()
     val dmListViewModel: DmListViewModel = viewModel()
     val groupListViewModel: com.wisp.app.viewmodel.GroupListViewModel = viewModel()
+    val forumsViewModel: com.wisp.app.viewmodel.ForumsViewModel = viewModel()
     val appContext = LocalContext.current.applicationContext
     val walletViewModel: WalletViewModel = viewModel(
         factory = object : androidx.lifecycle.ViewModelProvider.Factory {
@@ -345,6 +346,7 @@ fun WispNavHost(
                 }
                 groupListViewModel.reset()
                 notificationsViewModel.resetForAccountSwitch()
+                forumsViewModel.reloadForAccount(pubkeyHex)
                 scheduledPostRepo.clear(clearPersisted = false)
                 walletViewModel.suspendForAccountSwitch()
             },
@@ -379,6 +381,7 @@ fun WispNavHost(
                 }
                 groupListViewModel.reset()
                 notificationsViewModel.resetForAccountSwitch()
+                forumsViewModel.reloadForAccount(null)
                 scheduledPostRepo.clear(clearPersisted = false)
                 walletViewModel.suspendForAccountSwitch()
             },
@@ -528,6 +531,7 @@ fun WispNavHost(
         if (feedViewModel.accountSwitching.value || npub == null || authViewModel.isAddingAccount) return@LaunchedEffect
         groupListViewModel.reset()
         notificationsViewModel.resetForAccountSwitch()
+        forumsViewModel.reloadForAccount(feedViewModel.getUserPubkey())
         scheduledPostRepo.reload(feedViewModel.getUserPubkey())
         feedViewModel.onGroupReconnect = { groupListViewModel.resubscribeNotifiedGroups() }
         groupListViewModel.init(feedViewModel.groupRepo, feedViewModel.relayPool, feedViewModel.eventRepo,
@@ -947,6 +951,7 @@ fun WispNavHost(
                     com.wisp.app.ui.component.clearDecryptedDmBitmapCache()
                     groupListViewModel.reset()
                     notificationsViewModel.resetForAccountSwitch()
+                    forumsViewModel.reloadForAccount(if (hasRemaining) authViewModel.keyRepo.getPubkeyHex() else null)
                     scheduledPostRepo.clear(clearPersisted = true)
                     com.wisp.app.repo.NappletStorageStore.clearForAccount(appContext, loggedOutPubkey)
                     walletViewModel.suspendForAccountSwitch()
@@ -1311,6 +1316,7 @@ fun WispNavHost(
                     pendingPostLoginReload = false
                     feedViewModel.reloadForNewAccount()
                     notificationsViewModel.resetForAccountSwitch()
+                    forumsViewModel.reloadForAccount(feedViewModel.getUserPubkey())
                     scheduledPostRepo.reload(feedViewModel.getUserPubkey())
                     searchViewModel.reload()
                     composeViewModel.reloadBlossomRepo()
@@ -1860,6 +1866,7 @@ fun WispNavHost(
             DmListScreen(
                 viewModel = dmListViewModel,
                 groupListViewModel = groupListViewModel,
+                forumsViewModel = forumsViewModel,
                 eventRepo = feedViewModel.eventRepo,
                 pendingScrollToTop = pendingChatScrollToTop,
                 onScrollToTopConsumed = { pendingChatScrollToTop = false },
@@ -1890,6 +1897,9 @@ fun WispNavHost(
                         android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
                     )
                     navController.navigate("group_room/$encoded/${android.net.Uri.encode(groupId)}")
+                },
+                onQueueProfileFetches = { pubkeys ->
+                    pubkeys.forEach { pk -> feedViewModel.metadataFetcher.queueProfileFetch(pk) }
                 }
             )
         }

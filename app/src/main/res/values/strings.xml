@@ -939,9 +939,42 @@
     <string name="wallet_recent">Recent</string>
     <string name="wallet_view_all">View all</string>
 
-    <!-- NIP-29 Chat Rooms -->
+    <!-- NIP-29 Chat Rooms & NIP-7D Forums -->
     <string name="tab_direct_messages">Direct Messages</string>
     <string name="tab_chat_rooms">Chat Rooms</string>
+    <string name="tab_forums">Forums</string>
+    <string name="forums_add_relay">Add</string>
+    <string name="forums_add_relay_title">Add Forum Relay</string>
+    <string name="forums_add_relay_confirm">Add</string>
+    <string name="forums_relay_name_optional">Display name (optional)</string>
+    <string name="forums_remove_relay">Remove forum relay</string>
+    <string name="forums_open_full">Open full forum</string>
+    <string name="forums_refresh">Refresh forum</string>
+    <string name="forums_connecting">Connecting to %1$s (NIP-42)…</string>
+    <string name="forums_protected_title">Protected Forum Relay</string>
+    <string name="forums_not_whitelisted_hint">Your pubkey is not whitelisted on this forum yet.</string>
+    <string name="forums_open_admission_gate">Open Admission Gate</string>
+    <string name="forums_empty_topics">No topics posted yet.</string>
+    <string name="forums_create_first_topic">Create First Topic</string>
+    <string name="forums_new_topic_title">New Forum Topic</string>
+    <string name="forums_topic_title_label">Topic title</string>
+    <string name="forums_board_label">Board slug</string>
+    <string name="forums_message_label">Message</string>
+    <string name="forums_post_topic">Post Topic</string>
+    <string name="forums_back_to_topics">Back to topics</string>
+    <string name="forums_loading_replies">Loading replies…</string>
+    <string name="forums_no_replies">No replies yet. Be the first to chime in.</string>
+    <string name="forums_reply_placeholder">Write a reply…</string>
+    <string name="forums_send_reply">Send reply</string>
+    <string name="forums_delete_post">Delete post</string>
+    <string name="forums_badge_admin">Admin</string>
+    <string name="forums_badge_whitelisted">Whitelisted</string>
+    <string name="forums_badge_verified">NIP-42 Verified</string>
+    <string name="forums_badge_required">Admission Required</string>
+    <string name="forums_badge_checking">Checking…</string>
+    <string name="forums_tor_external_title">Leave Tor for external browser?</string>
+    <string name="forums_tor_external_body">Tor is active. Opening %1$s in your external browser will bypass Fire Wisp\'s Tor proxy.</string>
+    <string name="forums_open_external_confirm">Open in Browser</string>
     <string name="title_join_chat_room">Join Chat Room</string>
     <string name="title_create_group">Create Chat Room</string>
     <string name="error_invalid_invite_link">Invalid invite link</string>

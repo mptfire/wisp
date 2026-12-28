@@ -35,9 +35,11 @@ object Nip46 {
 
     const val DEFAULT_PERMISSIONS =
         "sign_event:0,sign_event:1,sign_event:3,sign_event:5,sign_event:6,sign_event:7," +
-            "sign_event:13,sign_event:16,sign_event:1111,sign_event:9734," +
+            "sign_event:11,sign_event:13,sign_event:16,sign_event:1111,sign_event:1311," +
+            "sign_event:1312,sign_event:9734," +
             "sign_event:10000,sign_event:10001,sign_event:10002,sign_event:10003," +
-            "sign_event:10030,sign_event:10050,sign_event:10063,sign_event:22242,sign_event:24242," +
+            "sign_event:10030,sign_event:10040,sign_event:10050,sign_event:10063," +
+            "sign_event:22242,sign_event:24242," +
             "sign_event:30000,sign_event:30003,sign_event:30030,sign_event:30078," +
             "nip44_encrypt,nip44_decrypt"
 

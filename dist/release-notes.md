@@ -1,5 +1,8 @@
 ## Fire Wisp 1.3.18 (versionCode 109)
 
+- **Nostr Forums (`NIP-7D kind: 11` + `NIP-22 kind: 1111` + `NIP-42 AUTH` + `NIP-70`)**:
+  - Added a **Forums** view under the Chat top-bar selector (`Direct Messages` / `Chat Rooms` / `Forums`) backed by a dedicated, Tor-aware on-demand WebSocket session (zero background overhead, never suppressed by general paywall filters).
+  - Preloaded **Fire Wisp Talk** (`wss://talk.firewisp.de`) and **Scruple Talk** (`wss://talk.scruple.money`) plus custom per-account `wss://` forum bookmarks, multi-signal admission status (`Admin` / `Whitelisted` / `NIP-42 Verified` / `Admission Required` with admission gate link), board filters, topic creation, inline replies, `🔥` reactions, own-post NIP-09 deletion, and `nsec1` paste protection.
 - **Arcade Beta — NOSTRBLASTMAS (`kind: 35130`, 14 Playable Games)**:
   - Added **NOSTRBLASTMAS** (104 SHA-256 verified assets, neo-arcade vertical shmup) to Fire Wisp Arcade Beta, bringing the offline sandboxed library to 14 games.
 - **Live Streams Parity: Verified Raids, Zap Goals, Top Zappers & Audio Spaces**:
