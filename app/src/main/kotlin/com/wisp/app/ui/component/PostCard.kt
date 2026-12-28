@@ -1227,6 +1227,15 @@ fun PostCard(
         }
 
         if (canSign) {
+            val scrupleTipUi = LocalScrupleTipUi.current
+            val authorSupportsScruple = remember(event.pubkey, profile?.supportsScrupleTips, eventRepo) {
+                profile?.supportsScrupleTips == true || eventRepo?.supportsScrupleTips(event.pubkey) == true
+            }
+            val scrupleInProgressSet by (
+                scrupleTipUi?.manager?.tipInProgress ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptySet()) }
+            ).collectAsState()
+            val noteScrupleGrains = eventRepo?.getScrupleTipGrains(event.id) ?: 0L
+            val hasUserScrupleTipped = eventRepo?.hasUserScrupleTipped(event.id) ?: false
             ActionBar(
                 onReply = onReply,
                 onReact = onReact,
@@ -1257,6 +1266,20 @@ fun PostCard(
                 // `zapEnabled` short-circuit in ActionBar).
                 zapEnabled = zapEnabled && !isOwnEvent,
                 onZapDisabledTap = onZapDisabledTap,
+                showScrupleTip = !isOwnEvent && !isPrivate && scrupleTipUi != null && authorSupportsScruple,
+                onScrupleTip = {
+                    scrupleTipUi?.onRequestTip?.invoke(
+                        ScrupleTipRequest(
+                            recipientPubkey = event.pubkey,
+                            recipientLabel = displayName,
+                            eventId = event.id,
+                            eventKind = event.kind
+                        )
+                    )
+                },
+                scrupleTipGrains = noteScrupleGrains,
+                hasUserScrupleTipped = hasUserScrupleTipped,
+                isScrupleTipInProgress = event.id in scrupleInProgressSet,
                 showBookmark = showBookmark,
                 modifier = Modifier.fillMaxWidth()
             )

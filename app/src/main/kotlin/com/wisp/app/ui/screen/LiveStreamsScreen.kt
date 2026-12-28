@@ -334,12 +334,12 @@ fun LiveStreamsScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Always visible media-type filter bar (All | Video | Spaces) + optional NSFW toggle
+                // Always visible flat borderless media-type tab bar (All | Video | Spaces) + optional NSFW toggle
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LiveStreamMediaFilter.entries.forEach { mode ->
@@ -348,72 +348,64 @@ fun LiveStreamsScreen(
                             LiveStreamMediaFilter.SPACES -> "${mode.label} ($spacesCount)"
                             else -> mode.label
                         }
-                        val chipTextColor = if (selected) {
+                        val tabColor = if (selected) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            },
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { mediaFilter = mode }
+                                .padding(vertical = 6.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 if (mode == LiveStreamMediaFilter.SPACES) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_audio_space),
                                         contentDescription = null,
-                                        tint = chipTextColor,
+                                        tint = tabColor,
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
                                 Text(
                                     text = label,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = chipTextColor
+                                    color = tabColor
                                 )
                             }
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(if (selected) 24.dp else 0.dp)
+                                    .height(2.dp)
+                                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            )
                         }
                     }
                     Spacer(Modifier.weight(1f))
                     if (hiddenNsfwCount > 0 || showNsfw) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (showNsfw) {
-                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        Text(
+                            text = if (showNsfw) {
+                                "NSFW: Shown ($hiddenNsfwCount)"
                             } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                "NSFW: Hidden ($hiddenNsfwCount)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (showNsfw) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (showNsfw) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { showNsfw = !showNsfw }
-                        ) {
-                            Text(
-                                text = if (showNsfw) {
-                                    "NSFW: Shown ($hiddenNsfwCount)"
-                                } else {
-                                    "NSFW: Hidden ($hiddenNsfwCount)"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (showNsfw) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                        )
                     }
                 }
 

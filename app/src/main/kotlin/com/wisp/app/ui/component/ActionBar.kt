@@ -89,6 +89,11 @@ fun ActionBar(
     isPrivate: Boolean = false,
     zapEnabled: Boolean = true,
     onZapDisabledTap: () -> Unit = {},
+    showScrupleTip: Boolean = false,
+    onScrupleTip: () -> Unit = {},
+    scrupleTipGrains: Long = 0L,
+    hasUserScrupleTipped: Boolean = false,
+    isScrupleTipInProgress: Boolean = false,
     showBookmark: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -283,6 +288,36 @@ fun ActionBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+
+        // 4b. Scruple eCash Tip (shown when author advertises kind:10022 Scruple tips)
+        if (showScrupleTip) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val scrupleTint = when {
+                    hasUserScrupleTipped -> ScrupleTipGreen
+                    else -> ScrupleTipGreen.copy(alpha = 0.85f)
+                }
+                IconButton(
+                    onClick = onScrupleTip,
+                    enabled = !isScrupleTipInProgress
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_scruple_symbol),
+                        contentDescription = "Tip with Scruple eCash",
+                        tint = if (isScrupleTipInProgress) scrupleTint.copy(alpha = 0.45f) else scrupleTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                if (!isScrupleTipInProgress && scrupleTipGrains > 0L) {
+                    Text(
+                        text = com.wisp.app.repo.scruple.formatGrainsCompact(scrupleTipGrains),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ScrupleTipGreen,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

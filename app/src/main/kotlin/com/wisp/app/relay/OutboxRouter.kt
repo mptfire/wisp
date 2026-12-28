@@ -220,7 +220,7 @@ class OutboxRouter(
         val knownPubkeys = pubkeys.filter { relayListRepo.hasRelayList(it) }
         val unknownPubkeys = pubkeys.filter { !relayListRepo.hasRelayList(it) }
 
-        val profileKinds = listOf(0, 30315)
+        val profileKinds = listOf(0, 30315, com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG)
 
         if (knownPubkeys.isNotEmpty()) {
             val relayToAuthors = groupAuthorsByWriteRelay(knownPubkeys)

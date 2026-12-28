@@ -724,6 +724,106 @@ fun FeedScreen(
                         searchQuery = ""
                     }
                 )
+                // Live username / profile autocomplete inside the Home search accordion
+                var liveUserMatches by remember { mutableStateOf<List<com.wisp.app.nostr.ProfileData>>(emptyList()) }
+                LaunchedEffect(searchExpanded, searchQuery) {
+                    val trimmed = searchQuery.trim()
+                    if (!searchExpanded || trimmed.length < 2) {
+                        liveUserMatches = emptyList()
+                        return@LaunchedEffect
+                    }
+                    delay(100L)
+                    val qLower = trimmed.removePrefix("@").lowercase()
+                    if (qLower.length < 2) {
+                        liveUserMatches = emptyList()
+                        return@LaunchedEffect
+                    }
+                    val matches = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val seen = LinkedHashMap<String, com.wisp.app.nostr.ProfileData>()
+                        for (p in viewModel.profileRepo.search(qLower, limit = 16)) {
+                            seen.putIfAbsent(p.pubkey, p)
+                        }
+                        if (seen.size < 8) {
+                            val persisted = viewModel.eventPersistence?.searchProfiles(qLower, limit = 24).orEmpty()
+                            for (ev in persisted) {
+                                if (ev.pubkey !in seen) {
+                                    com.wisp.app.nostr.ProfileData.fromEvent(ev)?.let { parsed ->
+                                        if (parsed.name?.lowercase()?.contains(qLower) == true ||
+                                            parsed.displayName?.lowercase()?.contains(qLower) == true ||
+                                            parsed.nip05?.lowercase()?.contains(qLower) == true
+                                        ) {
+                                            seen[parsed.pubkey] = parsed
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        seen.values.sortedWith(
+                            compareByDescending<com.wisp.app.nostr.ProfileData> { viewModel.contactRepo.isFollowing(it.pubkey) }
+                                .thenByDescending {
+                                    it.displayString.lowercase().startsWith(qLower) ||
+                                        it.name?.lowercase()?.startsWith(qLower) == true
+                                }
+                                .thenBy { it.displayString.lowercase() }
+                        ).take(6)
+                    }
+                    liveUserMatches = matches
+                }
+                if (searchExpanded && liveUserMatches.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            liveUserMatches.forEachIndexed { idx, match ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                        thickness = 0.5.dp
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            searchExpanded = false
+                                            searchQuery = ""
+                                            onProfileClick(match.pubkey)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    ProfilePicture(url = match.picture, size = 32)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = match.displayString,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val handle = match.nip05?.takeIf { it.isNotBlank() }
+                                            ?: match.name?.takeIf { it.isNotBlank() && !it.equals(match.displayString, ignoreCase = true) }?.let { "@$it" }
+                                        if (handle != null) {
+                                            Text(
+                                                text = handle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
             floatingActionButton = {
@@ -2506,40 +2606,43 @@ private fun ForYouSourcesBar(
 ) {
     val isLightTheme = MaterialTheme.colorScheme.isLight
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
     ) {
         items(com.wisp.app.repo.ForYouSource.entries) { source ->
             val selected = source in enabledSources
             val accent = forYouSourceAccentColor(source, isLightTheme)
-            Surface(
-                onClick = { onToggleSource(source) },
-                shape = RoundedCornerShape(10.dp),
-                color = if (selected) accent.copy(alpha = if (isLightTheme) 0.14f else 0.18f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                border = null
+            val tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clickable { onToggleSource(source) }
+                    .padding(vertical = 4.dp)
             ) {
                 if (source == com.wisp.app.repo.ForYouSource.FAVORITES) {
                     Icon(
                         imageVector = if (selected) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = source.label,
-                        tint = if (selected) accent
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                            .size(18.dp)
+                        tint = tint,
+                        modifier = Modifier.size(18.dp)
                     )
                 } else {
                     Text(
                         text = source.label,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) accent
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = tint
                     )
                 }
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .width(if (selected) 18.dp else 0.dp)
+                        .height(2.dp)
+                        .background(if (selected) accent else Color.Transparent)
+                )
             }
         }
     }

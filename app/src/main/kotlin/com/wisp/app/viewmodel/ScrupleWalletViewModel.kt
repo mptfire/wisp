@@ -13,9 +13,11 @@ import com.wisp.app.repo.ScrupleBalanceUnit
 import com.wisp.app.repo.scruple.ScrupleRepository
 import com.wisp.app.repo.scruple.ScrupleRestoreState
 import com.wisp.app.repo.scruple.ScrupleTorBlockedException
+import com.wisp.app.repo.scruple.buildRestoredTipTransactions
 import com.wisp.app.repo.scruple.formatGrains
 import com.wisp.app.repo.scruple.formatRestoreSummaryMessage
 import com.wisp.app.repo.scruple.parseFederationUrlsInput
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +66,7 @@ class ScrupleWalletController(
     val uiState: StateFlow<ScrupleWalletUiState> = _uiState.asStateFlow()
 
     private var watchQuoteJob: Job? = null
+    private var syncedTipHistoryForPubkey: String? = null
 
     fun refreshUiPrefs() {
         _uiState.update {
@@ -75,17 +78,85 @@ class ScrupleWalletController(
     }
 
     fun openExistingIfPresent() {
-        if (!repo.hasWallet() || repo.isConnected.value) return
+        if (!repo.hasWallet()) return
+        if (repo.isConnected.value) {
+            val me = getUserPubkey()
+            if (me != null && syncedTipHistoryForPubkey != me) {
+                syncedTipHistoryForPubkey = me
+                scope.launch { syncTipHistoryFromRelays() }
+            }
+            return
+        }
         scope.launch {
             _uiState.update { it.copy(busy = true, error = null) }
             try {
-                repo.openExistingOnly()
+                if (repo.openExistingOnly()) {
+                    val me = getUserPubkey()
+                    if (me != null) {
+                        syncedTipHistoryForPubkey = me
+                        syncTipHistoryFromRelays()
+                    }
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(error = e.message ?: "Failed to open Scruple wallet") }
             } finally {
                 _uiState.update { it.copy(busy = false) }
             }
         }
+    }
+
+    /**
+     * Queries Nostr relays for both received (`#p = [me]`) and sent (`authors = [me]`)
+     * `kind:9322` Scruple Tip events and merges verified transactions into local history.
+     * Routes exclusively through `relayPool.queryRelays` (Tor-safe) and parses tokens locally.
+     */
+    suspend fun syncTipHistoryFromRelays(): Int {
+        val me = getUserPubkey()?.lowercase() ?: return 0
+        val mySqisignPk = repo.sqisignPubkeyHex ?: return 0
+        val joinedFedSet = repo.joinedFedIds.map { it.lowercase() }.toSet()
+        if (joinedFedSet.isEmpty()) return 0
+
+        val relays = (
+            relayPool.getReadRelayUrls() +
+                relayPool.getWriteRelayUrls() +
+                RelayConfig.DEFAULT_INDEXER_RELAYS
+            ).distinct().take(8)
+        if (relays.isEmpty()) return 0
+
+        val collected = java.util.concurrent.ConcurrentHashMap<String, com.wisp.app.nostr.NostrEvent>()
+        withContext(Dispatchers.IO) {
+            val filters = listOf(
+                Filter(kinds = listOf(NipScrupleTips.KIND), pTags = listOf(me), limit = 200),
+                Filter(kinds = listOf(NipScrupleTips.KIND), authors = listOf(me), limit = 200)
+            )
+            relayPool.queryRelays(
+                urls = relays,
+                subId = "scruple-tips-${System.currentTimeMillis()}",
+                filters = filters,
+                timeoutMs = if (HttpClientFactory.isTorActive()) 8_000L else 5_000L
+            ) { relayEv ->
+                val ev = relayEv.event
+                if (ev.kind == NipScrupleTips.KIND && ev.verifySignature()) {
+                    collected.putIfAbsent(ev.id, ev)
+                }
+            }
+        }
+        val parsedTips = collected.values.mapNotNull { NipScrupleTips.parse(it) }
+        if (parsedTips.isEmpty()) return 0
+
+        val swapFee = { fedId: String -> repo.swapFeeGrains(fedId) ?: 0L }
+        val txs = withContext(Dispatchers.Default) {
+            buildRestoredTipTransactions(
+                tips = parsedTips,
+                myNostrPubkey = me,
+                restoredSqisignPkHex = mySqisignPk,
+                joinedFedIds = joinedFedSet,
+                includeSentTips = true,
+                inspectToken = repo::inspectToken,
+                swapFeeGrains = swapFee
+            )
+        }
+        return repo.history.mergeRestored(txs, swapFee)
     }
 
     fun toggleUnit() {
@@ -329,11 +400,16 @@ class ScrupleWalletController(
         scope.launch {
             _uiState.update { it.copy(busy = true, error = null, statusMessage = null) }
             val errors = repo.checkPendingDepositsNow(pollQuoteStates = true)
+            val syncedTips = runCatching { syncTipHistoryFromRelays() }.getOrDefault(0)
             _uiState.update {
                 it.copy(
                     busy = false,
                     error = errors.firstOrNull(),
-                    statusMessage = if (errors.isEmpty()) "Checked pending deposits." else null
+                    statusMessage = when {
+                        errors.isNotEmpty() -> null
+                        syncedTips > 0 -> "Synced $syncedTips tip ${if (syncedTips == 1) "entry" else "entries"} from relays."
+                        else -> "Checked pending deposits and tip history."
+                    }
                 )
             }
         }
@@ -457,11 +533,15 @@ class ScrupleWalletController(
                 val report = repo.restoreFromMnemonic(phrase, fedUrls) { progress ->
                     _uiState.update { it.copy(restoreState = ScrupleRestoreState.Restoring(progress)) }
                 }
+                _uiState.update { it.copy(restoreState = ScrupleRestoreState.Restoring("Scanning relay tip history…")) }
+                val syncedTips = runCatching { syncTipHistoryFromRelays() }.getOrDefault(0)
+                val summaryMsg = formatRestoreSummaryMessage(report) +
+                    if (syncedTips > 0) " · $syncedTips relay tips synced" else ""
                 _uiState.update {
                     it.copy(
                         restoreState = ScrupleRestoreState.Success(report),
                         relayBackupPhrase = null,
-                        statusMessage = formatRestoreSummaryMessage(report)
+                        statusMessage = summaryMsg
                     )
                 }
                 if (signer != null && !HttpClientFactory.isTorActive()) {

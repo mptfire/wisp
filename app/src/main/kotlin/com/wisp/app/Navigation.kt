@@ -618,7 +618,7 @@ fun WispNavHost(
         }
     }
 
-    val hideBottomBarRoutes = nonAppRoutes + Routes.DM_CONVERSATION + Routes.DM_CONVERSATION_GROUP + Routes.CONTACT_PICKER + Routes.GROUP_ROOM + Routes.GROUP_DETAIL + Routes.LIVE_STREAM
+    val hideBottomBarRoutes = nonAppRoutes + Routes.DM_CONVERSATION + Routes.DM_CONVERSATION_GROUP + Routes.CONTACT_PICKER + Routes.GROUP_ROOM + Routes.GROUP_DETAIL + Routes.LIVE_STREAM + Routes.ARCADE
     val showBottomBar by remember(currentRoute) {
         derivedStateOf { currentRoute != null && currentRoute !in hideBottomBarRoutes }
     }
@@ -1257,11 +1257,66 @@ fun WispNavHost(
         topBarPubkey?.let { feedViewModel.eventRepo.getProfileData(it)?.picture }
     }
 
+    var pendingScrupleTip by remember { mutableStateOf<com.wisp.app.ui.component.ScrupleTipRequest?>(null) }
+    LaunchedEffect(feedViewModel.scrupleTipManager) {
+        feedViewModel.scrupleTipManager.tipSent.collect { sent ->
+            android.widget.Toast.makeText(
+                context,
+                "Sent ${com.wisp.app.repo.scruple.formatGrains(sent.amountGrains)} Scruple tip",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+    LaunchedEffect(feedViewModel.scrupleTipManager) {
+        feedViewModel.scrupleTipManager.tipError.collect { err ->
+            android.widget.Toast.makeText(context, err, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    val scrupleTipUi = remember(feedViewModel.scrupleTipManager, feedViewModel.scrupleRepo) {
+        com.wisp.app.ui.component.ScrupleTipUi(
+            manager = feedViewModel.scrupleTipManager,
+            isWalletConnected = { feedViewModel.scrupleRepo.isConnected.value },
+            hasWallet = { feedViewModel.scrupleRepo.hasWallet() },
+            onRequestTip = { req -> pendingScrupleTip = req },
+            onOpenScrupleWallet = {
+                navController.navigate(Routes.WALLET) {
+                    launchSingleTop = true
+                }
+            }
+        )
+    }
+
+    pendingScrupleTip?.let { req ->
+        com.wisp.app.ui.component.ScrupleTipSheet(
+            recipientLabel = req.recipientLabel,
+            isWalletConnected = feedViewModel.scrupleRepo.isConnected.value,
+            onDismiss = { pendingScrupleTip = null },
+            onGoToWallet = {
+                pendingScrupleTip = null
+                navController.navigate(Routes.WALLET) {
+                    launchSingleTop = true
+                }
+            },
+            onSend = { amountGrains, msg, isAnon ->
+                feedViewModel.scrupleTipManager.sendTip(
+                    recipientPubkey = req.recipientPubkey,
+                    amountGrains = amountGrains,
+                    message = msg,
+                    isAnonymous = isAnon,
+                    eventId = req.eventId,
+                    aTag = req.aTag,
+                    eventKind = req.eventKind
+                )
+            }
+        )
+    }
+
     Box(modifier = Modifier.padding(innerPadding)) {
     CompositionLocalProvider(
         LocalCanSign provides (signingMode != SigningMode.READ_ONLY),
         com.wisp.app.ui.component.LocalCurrentUserAvatarUrl provides topBarAvatarUrl,
         com.wisp.app.ui.util.LocalFavoriteAuthorActions provides favoriteAuthorActions,
+        com.wisp.app.ui.component.LocalScrupleTipUi provides scrupleTipUi,
         com.wisp.app.translate.LocalTranslationRepository provides feedViewModel.translationRepo
     ) {
     NavHost(

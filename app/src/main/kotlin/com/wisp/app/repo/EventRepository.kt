@@ -222,6 +222,11 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     private val _zapVersion = MutableStateFlow(0)
     val zapVersion: StateFlow<Int> = _zapVersion
 
+    // Per-note Scruple eCash tip tracking (kind:9322)
+    private val scrupleTipGrains = LruCache<String, Long>(15000)
+    private val userScrupleTippedIds = ConcurrentHashMap.newKeySet<String>()
+    private val countedScrupleTipIds = ConcurrentHashMap.newKeySet<String>()
+
     // Relay provenance tracking: eventId -> set of relay URLs
     private val eventRelays = LruCache<String, MutableSet<String>>(15000)
     private val _relaySourceVersion = MutableStateFlow(0)
@@ -734,7 +739,32 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 val cachedExpected = expectedZapAuthorCachedOrSchedule(event) ?: return
                 processVerifiedZapReceipt(event, cachedExpected)
             }
+            com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG -> {
+                val updated = profileRepo?.updateScrupleConfigFromEvent(event)
+                if (updated != null) {
+                    profileDirty = true
+                    markProfileVersionDirty(event.pubkey)
+                }
+            }
+            com.wisp.app.nostr.NipScrupleTips.KIND -> {
+                processScrupleTipEvent(event)
+            }
         }
+    }
+
+    private fun processScrupleTipEvent(event: NostrEvent) {
+        if (!countedScrupleTipIds.add(event.id)) return
+        val tip = com.wisp.app.nostr.NipScrupleTips.parse(event) ?: return
+        val amount = tip.amountGrains ?: return
+        if (amount <= 0L) return
+        val targetId = tip.targetEventId ?: return
+        val current = scrupleTipGrains.get(targetId) ?: 0L
+        scrupleTipGrains.put(targetId, current + amount)
+        if (currentUserPubkey != null && tip.senderPubkey.equals(currentUserPubkey, ignoreCase = true)) {
+            userScrupleTippedIds.add(targetId)
+        }
+        zapDirty = true
+        markEventVersionDirty(targetId)
     }
 
     private fun addReaction(event: NostrEvent) {
@@ -1410,8 +1440,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     fun getProfileData(pubkey: String): ProfileData? = profileRepo?.get(pubkey)
     fun getScrupleTipConfig(pubkey: String): com.wisp.app.nostr.NipScrupleTips.ScrupleTipConfig? =
         profileRepo?.getScrupleTipConfig(pubkey)
+    fun supportsScrupleTips(pubkey: String): Boolean =
+        getScrupleTipConfig(pubkey) != null || getProfileData(pubkey)?.supportsScrupleTips == true
     fun updateScrupleConfigFromEvent(event: NostrEvent) =
         profileRepo?.updateScrupleConfigFromEvent(event)
+    fun getScrupleTipGrains(eventId: String): Long = scrupleTipGrains.get(eventId) ?: 0L
+    fun hasUserScrupleTipped(eventId: String): Boolean = eventId in userScrupleTippedIds
 
     /**
      * Keep the drawer's account switcher in sync with the newest kind 0 for
@@ -2436,6 +2470,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         clearRelayFeed()
         replyCounts.evictAll()
         zapSats.evictAll()
+        scrupleTipGrains.evictAll()
+        userScrupleTippedIds.clear()
+        countedScrupleTipIds.clear()
         eventRelays.evictAll()
         repostAuthors.evictAll()
         repostEvents.evictAll()

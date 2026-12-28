@@ -12,6 +12,7 @@ import com.wisp.app.repo.scruple.ScrupleRepository
 import com.wisp.app.repo.scruple.ScrupleTorBlockedException
 import com.wisp.app.repo.scruple.ScrupleTx
 import com.wisp.app.repo.scruple.ScrupleTxKind
+import com.wisp.app.repo.scruple.buildRestoredTipTransactions
 import com.wisp.app.repo.scruple.formatGrains
 import com.wisp.app.repo.scruple.formatScruples
 import com.wisp.app.repo.scruple.mergeRestoredTransactions
@@ -172,6 +173,100 @@ class V1318ScrupleEcashTest {
         val (merged, added) = mergeRestoredTransactions(existing, restored)
         assertEquals(1, merged.size)
         assertEquals(0, added)
+    }
+
+    @Test
+    fun buildRestoredTipTransactionsReconstructsSentAndReceivedTips() {
+        val otherPubkey = "f".repeat(64)
+        val salt = "9".repeat(64)
+        val rxTip = NipScrupleTips.ScrupleTip(
+            eventId = "1".repeat(64),
+            senderPubkey = otherPubkey,
+            createdAt = 1_700_000_100L,
+            token = "scashA_rx_token",
+            recipientPubkey = validPubkey,
+            fedId = validFedId,
+            fedUrl = "https://scruple.grownostr.org",
+            amountGrains = 10_000L,
+            targetEventId = null,
+            targetATag = null,
+            targetKind = null,
+            message = "nice post",
+            salt = salt
+        )
+        val txTip = NipScrupleTips.ScrupleTip(
+            eventId = "2".repeat(64),
+            senderPubkey = validPubkey,
+            createdAt = 1_700_000_200L,
+            token = "scashA_tx_token",
+            recipientPubkey = otherPubkey,
+            fedId = validFedId,
+            fedUrl = "https://scruple.grownostr.org",
+            amountGrains = 5_000L,
+            targetEventId = null,
+            targetATag = null,
+            targetKind = null,
+            message = "sent from another client",
+            salt = salt
+        )
+        val fakeNoteRx = money.scruple.ecash.TokenNoteInfo(
+            treeId = 1,
+            leafIndex = 0L,
+            amount = Grains.of(10_000L),
+            lock = money.scruple.ecash.TokenLockInfo.P2pk(validSqisignPk, 0L, ""),
+            commitmentHex = "",
+            nullifierHex = ""
+        )
+        val fakeNoteTx = money.scruple.ecash.TokenNoteInfo(
+            treeId = 1,
+            leafIndex = 1L,
+            amount = Grains.of(5_000L),
+            lock = money.scruple.ecash.TokenLockInfo.P2pk("e".repeat(166), 0L, ""),
+            commitmentHex = "",
+            nullifierHex = ""
+        )
+        val restored = buildRestoredTipTransactions(
+            tips = listOf(rxTip, txTip),
+            myNostrPubkey = validPubkey,
+            restoredSqisignPkHex = validSqisignPk,
+            joinedFedIds = setOf(validFedId),
+            includeSentTips = true,
+            inspectToken = { tok ->
+                when (tok) {
+                    "scashA_rx_token" -> money.scruple.ecash.TokenInfo(
+                        version = 1,
+                        suiteId = 1,
+                        federationId = validFedId,
+                        gatewayUrl = "https://scruple.grownostr.org",
+                        memo = "",
+                        totalAmount = Grains.of(10_000L),
+                        noteCount = 1,
+                        notes = listOf(fakeNoteRx)
+                    )
+                    "scashA_tx_token" -> money.scruple.ecash.TokenInfo(
+                        version = 1,
+                        suiteId = 1,
+                        federationId = validFedId,
+                        gatewayUrl = "https://scruple.grownostr.org",
+                        memo = "",
+                        totalAmount = Grains.of(5_000L),
+                        noteCount = 1,
+                        notes = listOf(fakeNoteTx)
+                    )
+                    else -> null
+                }
+            },
+            contextVerifier = { _, _, _ -> true },
+            blake3Fn = { "0".repeat(64) },
+            swapFeeGrains = { 100L }
+        )
+        assertEquals(2, restored.size)
+        assertEquals(ScrupleTxKind.TIP_SENT, restored[0].kind)
+        assertEquals(5_000L, restored[0].amountGrains)
+        assertEquals(otherPubkey, restored[0].counterpartyPubkey)
+        assertEquals(ScrupleTxKind.TIP_RECEIVED, restored[1].kind)
+        assertEquals(9_900L, restored[1].amountGrains)
+        assertEquals(otherPubkey, restored[1].counterpartyPubkey)
     }
 
     @Test

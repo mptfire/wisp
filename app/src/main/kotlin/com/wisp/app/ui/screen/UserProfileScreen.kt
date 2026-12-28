@@ -1818,6 +1818,32 @@ private fun ProfileHeader(
                             )
                         }
                     }
+                    val profileScrupleTipUi = com.wisp.app.ui.component.LocalScrupleTipUi.current
+                    val profileSupportsScruple = remember(pubkey, profile?.supportsScrupleTips, eventRepo) {
+                        profile?.supportsScrupleTips == true || eventRepo?.supportsScrupleTips(pubkey) == true
+                    }
+                    if (profileScrupleTipUi != null && profileSupportsScruple) {
+                        Surface(
+                            onClick = {
+                                profileScrupleTipUi.onRequestTip(
+                                    com.wisp.app.ui.component.ScrupleTipRequest(
+                                        recipientPubkey = pubkey,
+                                        recipientLabel = profile?.displayString ?: pubkey.take(12)
+                                    )
+                                )
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_scruple_symbol),
+                                contentDescription = "Tip with Scruple eCash",
+                                tint = com.wisp.app.ui.component.ScrupleTipGreen,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     // Explicit Follow / Unfollow pill button
                     Surface(
                         onClick = onToggleFollow,

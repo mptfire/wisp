@@ -2,6 +2,7 @@ package com.wisp.app.db
 
 import android.util.Log
 import com.wisp.app.nostr.Nip22
+import com.wisp.app.nostr.NipScrupleTips
 import com.wisp.app.nostr.NostrEvent
 import io.objectbox.Box
 import io.objectbox.query.QueryBuilder.StringOrder
@@ -321,7 +322,11 @@ class EventPersistence(
 
     companion object {
         private val DISPLAY_KINDS = intArrayOf(1, 6, 20, 21, 22, 1068, 6969, Nip22.KIND_COMMENT, 30023, 36787)
-        // 1111 = NIP-22 comments — persisted so thread replies and notifications survive restarts
-        private val PERSISTED_KINDS = setOf(0, 1, 6, 7, 9735, 20, 21, 22, 1068, 6969, Nip22.KIND_COMMENT, 30023, 36787)
+        // 1111 = NIP-22 comments; 9322 / 10022 = SIP-0002 Scruple tips & recipient tip configs
+        private val PERSISTED_KINDS = setOf(
+            0, 1, 6, 7, 9735,
+            NipScrupleTips.KIND, NipScrupleTips.KIND_CONFIG,
+            20, 21, 22, 1068, 6969, Nip22.KIND_COMMENT, 30023, 36787
+        )
     }
 }

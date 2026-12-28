@@ -2,6 +2,7 @@ package com.wisp.app.ui.screen
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -112,22 +113,16 @@ fun ArcadeScreen(
     }
 
     activeGame?.let { playing ->
-        Dialog(
-            onDismissRequest = { activeGame = null },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            NappletPlayerScreen(
-                game = playing,
-                relayPool = relayPool,
-                accountPubkeyHex = accountPubkeyHex,
-                accountDisplayName = accountDisplayName,
-                signer = signer,
-                onBack = { activeGame = null }
-            )
-        }
+        BackHandler { activeGame = null }
+        NappletPlayerScreen(
+            game = playing,
+            relayPool = relayPool,
+            accountPubkeyHex = accountPubkeyHex,
+            accountDisplayName = accountDisplayName,
+            signer = signer,
+            onBack = { activeGame = null }
+        )
+        return
     }
 
     Scaffold(

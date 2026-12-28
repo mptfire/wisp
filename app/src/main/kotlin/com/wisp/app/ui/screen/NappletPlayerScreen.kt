@@ -319,6 +319,7 @@ fun NappletPlayerScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .navigationBarsPadding()
+                .padding(bottom = 8.dp)
                 .background(Color(0xFF0E0E11)),
             contentAlignment = Alignment.Center
         ) {

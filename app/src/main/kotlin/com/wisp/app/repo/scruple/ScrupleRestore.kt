@@ -1,8 +1,11 @@
 package com.wisp.app.repo.scruple
 
+import com.wisp.app.nostr.NipScrupleTips
 import com.wisp.app.nostr.SafeHttp
 import money.scruple.ecash.NoteState
 import money.scruple.ecash.RestoreSummary
+import money.scruple.ecash.ScrupleToken
+import money.scruple.ecash.TokenInfo
 import money.scruple.ecash.WalletNote
 import java.net.URI
 import kotlin.math.abs
@@ -116,6 +119,85 @@ internal fun buildRestoredMintTransactions(
             )
         }
         .toList()
+}
+
+/**
+ * Reconstructs incoming (`TIP_RECEIVED`) and outgoing (`TIP_SENT`) Scruple tip history entries
+ * from `kind:9322` Nostr events queried from relays, so cross-client tips sent from another app
+ * sharing the same Nostr identity and Scruple seed appear in Recent Activity.
+ */
+internal fun buildRestoredTipTransactions(
+    tips: List<NipScrupleTips.ScrupleTip>,
+    myNostrPubkey: String,
+    restoredSqisignPkHex: String,
+    joinedFedIds: Set<String>,
+    includeSentTips: Boolean,
+    inspectToken: (String) -> TokenInfo?,
+    contextVerifier: ((token: String, contextHashHex: String, saltHex: String) -> Boolean)? = ScrupleToken::verifyContext,
+    blake3Fn: (ByteArray) -> String = ScrupleToken::blake3Hex,
+    swapFeeGrains: (federationId: String) -> Long = { 0L },
+): List<ScrupleTx> {
+    val myPubLower = myNostrPubkey.lowercase()
+    val fedSet = joinedFedIds.map { it.lowercase() }.toSet()
+    val seenIds = HashSet<String>()
+    val out = ArrayList<ScrupleTx>()
+
+    for (tip in tips.sortedByDescending { it.createdAt }) {
+        val eventIdLower = tip.eventId.lowercase()
+        val info = inspectToken(tip.token) ?: continue
+        val fedLower = info.federationId.lowercase()
+        if (fedLower != tip.fedId.lowercase()) continue
+        val amountGrains = info.totalAmount.value
+        if (amountGrains <= 0L) continue
+
+        if (tip.recipientPubkey.equals(myPubLower, ignoreCase = true)) {
+            val valid = NipScrupleTips.validateForRecipient(
+                tip = tip,
+                info = info,
+                recipientScruplePk = restoredSqisignPkHex,
+                acceptedFedIds = fedSet,
+                contextVerifier = contextVerifier,
+                blake3Fn = blake3Fn,
+            ) ?: continue
+            val txId = "tip-rx:$eventIdLower"
+            if (!seenIds.add(txId)) continue
+            val sent = valid.totalAmount.value
+            val received = (sent - swapFeeGrains(fedLower).coerceAtLeast(0L)).takeIf { it > 0L } ?: sent
+            out.add(
+                ScrupleTx(
+                    id = txId,
+                    kind = ScrupleTxKind.TIP_RECEIVED,
+                    amountGrains = received,
+                    memo = tip.message.trim(),
+                    timestampSec = tip.createdAt,
+                    federationId = fedLower,
+                    counterpartyPubkey = tip.senderPubkey.lowercase(),
+                )
+            )
+        } else if (includeSentTips &&
+            tip.senderPubkey.equals(myPubLower, ignoreCase = true) &&
+            fedLower in fedSet &&
+            info.notes.isNotEmpty()
+        ) {
+            if (tip.salt != null && !NipScrupleTips.verifyTipAttribution(tip, contextVerifier, blake3Fn)) {
+                continue
+            }
+            val txId = "tip-tx:$eventIdLower"
+            if (!seenIds.add(txId)) continue
+            out.add(
+                ScrupleTx(
+                    id = txId,
+                    kind = ScrupleTxKind.TIP_SENT,
+                    amountGrains = amountGrains,
+                    memo = tip.message.trim(),
+                    timestampSec = tip.createdAt,
+                    federationId = fedLower,
+                    counterpartyPubkey = tip.recipientPubkey.lowercase(),
+                )
+            )
+        }
+    }
+    return out
 }
 
 internal fun mergeRestoredTransactions(
