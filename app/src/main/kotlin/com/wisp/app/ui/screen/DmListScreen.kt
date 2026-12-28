@@ -160,7 +160,7 @@ fun DmListScreen(
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(64.dp)
+                        .height(56.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -169,34 +169,16 @@ fun DmListScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TopBarLogoButton(onClick = onOpenDrawer)
-                        // Header trigger: same NonPillDropdownTrigger + WispTextDropdownMenu as the other tabs
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val activeTabLabel = when (selectedTab) {
-                                0 -> stringResource(R.string.tab_direct_messages)
-                                1 -> stringResource(R.string.tab_chat_rooms)
-                                else -> stringResource(R.string.tab_forums)
-                            }
-                            Box {
-                                NonPillDropdownTrigger(
-                                    label = activeTabLabel,
-                                    onClick = { showTabDropdown = true }
-                                )
-                                WispTextDropdownMenu(
-                                    expanded = showTabDropdown,
-                                    options = listOf(
-                                        WispDropdownOption(0, stringResource(R.string.tab_direct_messages)),
-                                        WispDropdownOption(1, stringResource(R.string.tab_chat_rooms)),
-                                        WispDropdownOption(2, stringResource(R.string.tab_forums))
-                                    ),
-                                    selectedValue = selectedTab,
-                                    onDismiss = { showTabDropdown = false },
-                                    onSelect = { selectedTab = it }
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Chat",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp)
+                        )
                         val dmCtx = androidx.compose.ui.platform.LocalContext.current
                         val dmDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(dmCtx).collectAsState()
                         com.wisp.app.ui.component.DataSaverToggleButton(
@@ -212,6 +194,51 @@ fun DmListScreen(
                         )
                     }
                 }
+                // Flat borderless 3-tab strip: DMs | Forums | Chat Rooms (1-tap switching, zero pill boxes)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val chatTabs = listOf(
+                        0 to "DMs",
+                        2 to stringResource(R.string.tab_forums),
+                        1 to stringResource(R.string.tab_chat_rooms)
+                    )
+                    chatTabs.forEach { (tabIndex, label) ->
+                        val active = selectedTab == tabIndex
+                        val contentColor = if (active) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { selectedTab = tabIndex }
+                                .padding(top = 6.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = contentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.65f)
+                                    .height(2.dp)
+                                    .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    thickness = 0.5.dp
+                )
                 InlineSearchAccordionBar(
                     expanded = searchExpanded,
                     query = searchQuery,
