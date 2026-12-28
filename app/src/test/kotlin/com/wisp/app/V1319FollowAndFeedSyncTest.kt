@@ -1,6 +1,12 @@
 package com.wisp.app
 
 import android.app.Application
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.ComposeNavigator
+import androidx.navigation.compose.composable
+import androidx.navigation.createGraph
+import androidx.navigation.navArgument
 import androidx.test.core.app.ApplicationProvider
 import com.wisp.app.nostr.Keys
 import com.wisp.app.nostr.LocalSigner
@@ -248,6 +254,127 @@ class V1319FollowAndFeedSyncTest {
         assertEquals("wss://relay.firewisp.de", safetyNet[0])
         assertTrue(safetyNet.contains("wss://relay.primal.net"))
         assertTrue(safetyNet.contains("wss://relay.ditto.pub"))
+    }
+
+    @Test
+    fun recipientDmDeliveryRelayNeverPromptsForNip42Auth() {
+        // Untrusted recipient DM delivery relay (not in groupRelayAuthTargets) -> needsApproval=false -> IGNORE
+        assertEquals(
+            com.wisp.app.relay.AuthChallengeDecision.IGNORE,
+            com.wisp.app.relay.RelayAuthPolicy.decideAuthChallengeAction(
+                trusted = false,
+                relayAuthConfigured = true,
+                userApproved = false,
+                needsApproval = false,
+                paymentRequired = false
+            )
+        )
+        // Own DM inbox relay (trusted=true) still auto-authenticates silently without prompting
+        assertEquals(
+            com.wisp.app.relay.AuthChallengeDecision.AUTO_AUTH,
+            com.wisp.app.relay.RelayAuthPolicy.decideAuthChallengeAction(
+                trusted = true,
+                relayAuthConfigured = true,
+                userApproved = false,
+                needsApproval = false,
+                paymentRequired = false
+            )
+        )
+    }
+
+    @Test
+    fun mediaSettingsAutoLoadsImagesUnlessDataSaverIsOnAndNeverAutoPlaysVideos() {
+        val base = com.wisp.app.ui.component.MediaSettings(
+            autoLoadMedia = true,
+            videoAutoPlay = false,
+            linkPreviewsEnabled = true
+        )
+        val normal = base.effectiveFor(mobileDataSaving = false, pipActive = false)
+        assertTrue(normal.autoLoadMedia)
+        assertFalse(normal.videoAutoPlay)
+        assertTrue(normal.linkPreviewsEnabled)
+        assertFalse(normal.mobileDataSaving)
+
+        val metered = base.effectiveFor(mobileDataSaving = true, pipActive = false)
+        assertFalse(metered.autoLoadMedia)
+        assertFalse(metered.videoAutoPlay)
+        assertFalse(metered.linkPreviewsEnabled)
+        assertTrue(metered.mobileDataSaving)
+    }
+
+    @Test
+    fun navigationRoutesHandleSlashesEmptyAndSpecialCharsInDTags() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val navController = NavHostController(app).apply {
+            navigatorProvider.addNavigator(ComposeNavigator())
+            graph = createGraph(startDestination = Routes.FEED) {
+                composable(Routes.FEED) {}
+                composable(
+                    Routes.LIST_DETAIL,
+                    arguments = listOf(
+                        navArgument("pubkey") { type = NavType.StringType },
+                        navArgument("dTag") { type = NavType.StringType; defaultValue = "" }
+                    )
+                ) {}
+                composable(
+                    Routes.BOOKMARK_SET_DETAIL,
+                    arguments = listOf(
+                        navArgument("pubkey") { type = NavType.StringType },
+                        navArgument("dTag") { type = NavType.StringType; defaultValue = "" }
+                    )
+                ) {}
+                composable(
+                    Routes.ARTICLE,
+                    arguments = listOf(
+                        navArgument("kind") { type = NavType.IntType },
+                        navArgument("author") { type = NavType.StringType },
+                        navArgument("dTag") { type = NavType.StringType; defaultValue = "" }
+                    )
+                ) {}
+                composable(
+                    Routes.LIVE_STREAM,
+                    arguments = listOf(
+                        navArgument("hostPubkey") { type = NavType.StringType },
+                        navArgument("dTag") { type = NavType.StringType; defaultValue = "" },
+                        navArgument("relayHint") { type = NavType.StringType; nullable = true; defaultValue = null }
+                    )
+                ) {}
+            }
+        }
+
+        val owner = hexPk(101)
+        val peer = hexPk(202)
+        val hostileDTags = listOf(
+            "chats/$peer/lastOpened",
+            "",
+            "2026/12/article?foo=1&bar=2#frag%25+plus space",
+            "🔥 Favorites & Friends"
+        )
+
+        for (dTag in hostileDTags) {
+            navController.navigate(Routes.listDetail(owner, dTag))
+            assertEquals(owner, navController.currentBackStackEntry?.arguments?.getString("pubkey"))
+            assertEquals(dTag, navController.currentBackStackEntry?.arguments?.getString("dTag"))
+
+            navController.navigate(Routes.bookmarkSetDetail(owner, dTag))
+            assertEquals(owner, navController.currentBackStackEntry?.arguments?.getString("pubkey"))
+            assertEquals(dTag, navController.currentBackStackEntry?.arguments?.getString("dTag"))
+
+            navController.navigate(Routes.article(30023, owner, dTag))
+            assertEquals(30023, navController.currentBackStackEntry?.arguments?.getInt("kind"))
+            assertEquals(owner, navController.currentBackStackEntry?.arguments?.getString("author"))
+            assertEquals(dTag, navController.currentBackStackEntry?.arguments?.getString("dTag"))
+
+            val hint = "wss://relay.example.invalid/live"
+            navController.navigate(Routes.liveStream(owner, dTag, hint))
+            assertEquals(owner, navController.currentBackStackEntry?.arguments?.getString("hostPubkey"))
+            assertEquals(dTag, navController.currentBackStackEntry?.arguments?.getString("dTag"))
+            assertEquals(hint, navController.currentBackStackEntry?.arguments?.getString("relayHint"))
+
+            navController.navigate(Routes.liveStream(owner, dTag, null))
+            assertEquals(dTag, navController.currentBackStackEntry?.arguments?.getString("dTag"))
+            assertEquals(null, navController.currentBackStackEntry?.arguments?.getString("relayHint"))
+        }
     }
 
     private fun anyRelayCallback(): suspend (RelayEvent) -> Unit {

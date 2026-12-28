@@ -167,10 +167,10 @@ object Routes {
     const val SAFETY = "safety"
     const val SEARCH = "search"
     const val KEYS = "keys"
-    const val LIST_DETAIL = "list/{pubkey}/{dTag}"
+    const val LIST_DETAIL = "list/{pubkey}?dTag={dTag}"
     const val LISTS_HUB = "lists"
     const val BOOKMARKS = "bookmarks"
-    const val BOOKMARK_SET_DETAIL = "bookmark_set/{pubkey}/{dTag}"
+    const val BOOKMARK_SET_DETAIL = "bookmark_set/{pubkey}?dTag={dTag}"
     const val LOADING = "loading"
     const val ONBOARDING_GRAPH = "onboarding"
     const val ONBOARDING_BACKUP_KEY = "onboarding/backup-key"
@@ -184,10 +184,24 @@ object Routes {
     const val HASHTAG_SET_FEED = "hashtag_set/{name}/{tags}"
     const val POW_SETTINGS = "pow_settings"
     const val INTERFACE_SETTINGS = "interface_settings"
-    const val ARTICLE = "article/{kind}/{author}/{dTag}"
+    const val ARTICLE = "article/{kind}/{author}?dTag={dTag}"
     const val LIVE_STREAMS = "live_streams"
-    const val LIVE_STREAM = "live_stream/{hostPubkey}/{dTag}?relayHint={relayHint}"
+    const val LIVE_STREAM = "live_stream/{hostPubkey}?dTag={dTag}&relayHint={relayHint}"
     const val ARCADE = "arcade"
+
+    fun listDetail(pubkey: String, dTag: String): String =
+        "list/${android.net.Uri.encode(pubkey)}?dTag=${android.net.Uri.encode(dTag)}"
+
+    fun bookmarkSetDetail(pubkey: String, dTag: String): String =
+        "bookmark_set/${android.net.Uri.encode(pubkey)}?dTag=${android.net.Uri.encode(dTag)}"
+
+    fun article(kind: Int, author: String, dTag: String): String =
+        "article/$kind/${android.net.Uri.encode(author)}?dTag=${android.net.Uri.encode(dTag)}"
+
+    fun liveStream(hostPubkey: String, dTag: String, relayHint: String? = null): String = buildString {
+        append("live_stream/${android.net.Uri.encode(hostPubkey)}?dTag=${android.net.Uri.encode(dTag)}")
+        if (relayHint != null) append("&relayHint=${android.net.Uri.encode(relayHint)}")
+    }
 }
 
 /**
@@ -198,11 +212,9 @@ fun NostrUriData.toRoute(): String? = when (this) {
     is NostrUriData.ProfileRef -> "profile/$pubkey"
     is NostrUriData.NoteRef -> "thread/$eventId"
     is NostrUriData.AddressRef -> when {
-        kind == 30023 && author != null -> "article/$kind/$author/${android.net.Uri.encode(dTag)}"
-        kind == com.wisp.app.nostr.Nip53.KIND_LIVE_ACTIVITY && author != null -> buildString {
-            append("live_stream/$author/${android.net.Uri.encode(dTag)}")
-            relays.firstOrNull()?.let { append("?relayHint=${android.net.Uri.encode(it)}") }
-        }
+        kind == 30023 && author != null -> Routes.article(kind, author, dTag)
+        kind == com.wisp.app.nostr.Nip53.KIND_LIVE_ACTIVITY && author != null ->
+            Routes.liveStream(author, dTag, relays.firstOrNull())
         else -> null
     }
 }
@@ -1490,7 +1502,7 @@ fun WispNavHost(
                     navController.navigate("hashtag_set/$encodedName/$encodedTags")
                 },
                 onArticleClick = { kind, author, dTag ->
-                    navController.navigate("article/$kind/$author/${java.net.URLEncoder.encode(dTag, "UTF-8")}")
+                    navController.navigate(Routes.article(kind, author, dTag))
                 },
                 onGroupRoom = { relayUrl, groupId ->
                     val encoded = android.util.Base64.encodeToString(
@@ -1500,11 +1512,7 @@ fun WispNavHost(
                     navController.navigate("group_room/$encoded/${android.net.Uri.encode(groupId)}")
                 },
                 onLiveStreamClick = { hostPubkey, dTag, relayHint ->
-                    val route = buildString {
-                        append("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
-                        if (relayHint != null) append("?relayHint=${android.net.Uri.encode(relayHint)}")
-                    }
-                    navController.navigate(route)
+                    navController.navigate(Routes.liveStream(hostPubkey, dTag, relayHint))
                 },
                 fetchGroupPreview = { relayUrl, groupId ->
                     groupListViewModel.fetchGroupPreview(relayUrl, groupId)
@@ -1742,7 +1750,7 @@ fun WispNavHost(
                 translationRepo = feedViewModel.translationRepo,
                 autoTranslate = feedViewModel.interfacePrefs.isAutoTranslate(),
                 onArticleClick = { kind, articleAuthor, articleDTag ->
-                    navController.navigate("article/$kind/$articleAuthor/${java.net.URLEncoder.encode(articleDTag, "UTF-8")}")
+                    navController.navigate(Routes.article(kind, articleAuthor, articleDTag))
                 },
                 onPollVote = { pollId, optionIds -> feedViewModel.publishPollVote(pollId, optionIds) },
                 resolvedEmojis = profileResolvedEmojis,
@@ -1772,11 +1780,7 @@ fun WispNavHost(
                     navController.navigate("group_room/$encodedRelay/${android.net.Uri.encode(groupId)}")
                 },
                 onLiveStreamClick = { hostPubkey, dTag, relayHint ->
-                    val route = buildString {
-                        append("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
-                        if (relayHint != null) append("?relayHint=${android.net.Uri.encode(relayHint)}")
-                    }
-                    navController.navigate(route)
+                    navController.navigate(Routes.liveStream(hostPubkey, dTag, relayHint))
                 },
                 fetchGroupPreview = { relayUrl, groupId -> groupListViewModel.fetchGroupPreview(relayUrl, groupId) },
                 onAddEmojiSet = { pk, dTag -> feedViewModel.addSetToEmojiList(pk, dTag) },
@@ -1901,11 +1905,7 @@ fun WispNavHost(
                 onOpenRoute = { route -> navController.navigate(route) },
                 liveStreams = feedViewModel.allLiveStreams.collectAsState().value,
                 onLiveStreamClick = { hostPubkey, dTag, relayHint ->
-                    val route = buildString {
-                        append("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
-                        if (relayHint != null) append("?relayHint=${android.net.Uri.encode(relayHint)}")
-                    }
-                    navController.navigate(route)
+                    navController.navigate(Routes.liveStream(hostPubkey, dTag, relayHint))
                 }
             )
         }
@@ -2568,7 +2568,7 @@ fun WispNavHost(
                     navController.popBackStack(Routes.FEED, inclusive = false)
                 },
                 onArticleClick = { kind, author, dTag ->
-                    navController.navigate("article/$kind/$author/${java.net.URLEncoder.encode(dTag, "UTF-8")}")
+                    navController.navigate(Routes.article(kind, author, dTag))
                 },
                 translationRepo = feedViewModel.translationRepo,
                 autoTranslate = feedViewModel.interfacePrefs.isAutoTranslate(),
@@ -2582,11 +2582,7 @@ fun WispNavHost(
                     navController.navigate("group_room/$encodedRelay/${android.net.Uri.encode(groupId)}")
                 },
                 onLiveStreamClick = { hostPubkey, dTag, relayHint ->
-                    val route = buildString {
-                        append("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
-                        if (relayHint != null) append("?relayHint=${android.net.Uri.encode(relayHint)}")
-                    }
-                    navController.navigate(route)
+                    navController.navigate(Routes.liveStream(hostPubkey, dTag, relayHint))
                 },
                 fetchGroupPreview = { relayUrl, groupId -> groupListViewModel.fetchGroupPreview(relayUrl, groupId) },
                 onAddEmojiSet = { pubkey, dTag -> feedViewModel.addSetToEmojiList(pubkey, dTag) },
@@ -2702,7 +2698,7 @@ fun WispNavHost(
                         navController.popBackStack(Routes.FEED, inclusive = false)
                     },
                     onArticleClick = { kind, author, dTag ->
-                        navController.navigate("article/$kind/$author/${java.net.URLEncoder.encode(dTag, "UTF-8")}")
+                        navController.navigate(Routes.article(kind, author, dTag))
                     },
                     onPayInvoice = { bolt11 -> feedViewModel.payInvoice(bolt11) },
                     onPollVote = { pollId, optionIds -> feedViewModel.publishPollVote(pollId, optionIds) },
@@ -2856,7 +2852,7 @@ fun WispNavHost(
                         navController.popBackStack(Routes.FEED, inclusive = false)
                     },
                     onArticleClick = { kind, author, dTag ->
-                        navController.navigate("article/$kind/$author/${java.net.URLEncoder.encode(dTag, "UTF-8")}")
+                        navController.navigate(Routes.article(kind, author, dTag))
                     },
                     onPayInvoice = { bolt11 -> feedViewModel.payInvoice(bolt11) },
                     onPollVote = { pollId, optionIds -> feedViewModel.publishPollVote(pollId, optionIds) },
@@ -2916,14 +2912,12 @@ fun WispNavHost(
             arguments = listOf(
                 navArgument("kind") { type = NavType.IntType },
                 navArgument("author") { type = NavType.StringType },
-                navArgument("dTag") { type = NavType.StringType }
+                navArgument("dTag") { type = NavType.StringType; defaultValue = "" }
             )
         ) { backStackEntry ->
             val kind = backStackEntry.arguments?.getInt("kind") ?: return@composable
             val author = backStackEntry.arguments?.getString("author") ?: return@composable
-            val dTag = java.net.URLDecoder.decode(
-                backStackEntry.arguments?.getString("dTag") ?: return@composable, "UTF-8"
-            )
+            val dTag = backStackEntry.arguments?.getString("dTag") ?: ""
             val articleViewModel: ArticleViewModel = viewModel()
             LaunchedEffect(kind, author, dTag) {
                 articleViewModel.loadArticle(kind, author, dTag, feedViewModel.eventRepo)
@@ -3017,7 +3011,7 @@ fun WispNavHost(
                         navController.navigate("hashtag/${java.net.URLEncoder.encode(tag, "UTF-8")}")
                     },
                     onArticleClick = { k, a, d ->
-                        navController.navigate("article/$k/$a/${java.net.URLEncoder.encode(d, "UTF-8")}")
+                        navController.navigate(Routes.article(k, a, d))
                     },
                     onPayInvoice = { bolt11 -> feedViewModel.payInvoice(bolt11) },
                     onPollVote = { pollId, optionIds -> feedViewModel.publishPollVote(pollId, optionIds) },
@@ -3108,11 +3102,7 @@ fun WispNavHost(
                     feedViewModel.refreshLiveStreams()
                 },
                 onStreamClick = { hostPubkey, dTag, relayHint ->
-                    val route = buildString {
-                        append("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
-                        if (relayHint != null) append("?relayHint=${android.net.Uri.encode(relayHint)}")
-                    }
-                    navController.navigate(route)
+                    navController.navigate(Routes.liveStream(hostPubkey, dTag, relayHint))
                 }
             )
         }
@@ -3133,13 +3123,13 @@ fun WispNavHost(
             Routes.LIVE_STREAM,
             arguments = listOf(
                 navArgument("hostPubkey") { type = NavType.StringType },
-                navArgument("dTag") { type = NavType.StringType },
+                navArgument("dTag") { type = NavType.StringType; defaultValue = "" },
                 navArgument("relayHint") { type = NavType.StringType; nullable = true; defaultValue = null }
             )
         ) { backStackEntry ->
             val hostPubkey = backStackEntry.arguments?.getString("hostPubkey") ?: return@composable
             // NavType.StringType already percent-decodes path/query args once; do not double-decode (AUD-05).
-            val dTag = backStackEntry.arguments?.getString("dTag") ?: return@composable
+            val dTag = backStackEntry.arguments?.getString("dTag") ?: ""
             val relayHint = backStackEntry.arguments?.getString("relayHint")
             val naddrHints = listOfNotNull(relayHint)
             val liveStreamViewModel: LiveStreamViewModel = viewModel()
@@ -3336,11 +3326,7 @@ fun WispNavHost(
                 zapInProgressIds = liveZapInProgress,
                 allLiveStreams = feedViewModel.allLiveStreams.collectAsState().value,
                 onNavigateToStream = { nextHost, nextDTag, nextRelay ->
-                    val route = buildString {
-                        append("live_stream/$nextHost/${android.net.Uri.encode(nextDTag)}")
-                        if (nextRelay != null) append("?relayHint=${android.net.Uri.encode(nextRelay)}")
-                    }
-                    navController.navigate(route) {
+                    navController.navigate(Routes.liveStream(nextHost, nextDTag, nextRelay)) {
                         popUpTo(Routes.LIVE_STREAM) { inclusive = true }
                     }
                 }
@@ -3495,11 +3481,11 @@ fun WispNavHost(
             Routes.LIST_DETAIL,
             arguments = listOf(
                 navArgument("pubkey") { type = NavType.StringType },
-                navArgument("dTag") { type = NavType.StringType }
+                navArgument("dTag") { type = NavType.StringType; defaultValue = "" }
             )
         ) { backStackEntry ->
             val listPubkey = backStackEntry.arguments?.getString("pubkey") ?: return@composable
-            val dTag = backStackEntry.arguments?.getString("dTag") ?: return@composable
+            val dTag = backStackEntry.arguments?.getString("dTag") ?: ""
             val isOwnList = listPubkey == feedViewModel.getUserPubkey()
 
             LaunchedEffect(listPubkey) {
@@ -3551,10 +3537,10 @@ fun WispNavHost(
                 eventRepo = feedViewModel.eventRepo,
                 onBack = { navController.popBackStack() },
                 onListDetail = { list ->
-                    navController.navigate("list/${list.pubkey}/${list.dTag}")
+                    navController.navigate(Routes.listDetail(list.pubkey, list.dTag))
                 },
                 onBookmarkSetDetail = { set ->
-                    navController.navigate("bookmark_set/${set.pubkey}/${set.dTag}")
+                    navController.navigate(Routes.bookmarkSetDetail(set.pubkey, set.dTag))
                 },
                 onBookmarksClick = { navController.navigate(Routes.BOOKMARKS) },
                 onCreateList = { name, isPrivate -> feedViewModel.createList(name, isPrivate) },
@@ -3599,11 +3585,11 @@ fun WispNavHost(
             Routes.BOOKMARK_SET_DETAIL,
             arguments = listOf(
                 navArgument("pubkey") { type = NavType.StringType },
-                navArgument("dTag") { type = NavType.StringType }
+                navArgument("dTag") { type = NavType.StringType; defaultValue = "" }
             )
         ) { backStackEntry ->
             val setPubkey = backStackEntry.arguments?.getString("pubkey") ?: return@composable
-            val dTag = backStackEntry.arguments?.getString("dTag") ?: return@composable
+            val dTag = backStackEntry.arguments?.getString("dTag") ?: ""
             val isOwnList = setPubkey == feedViewModel.getUserPubkey()
 
             LaunchedEffect(dTag) {
@@ -3893,7 +3879,7 @@ fun WispNavHost(
                 },
                 onSearchQuery = navigateToSearchQuery,
                 onLiveStreamClick = { hostPubkey, dTag ->
-                    navController.navigate("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}")
+                    navController.navigate(Routes.liveStream(hostPubkey, dTag))
                 },
                 onNoteClick = { eventId ->
                     navController.navigate("thread/$eventId")
@@ -4100,7 +4086,7 @@ fun WispNavHost(
             pipFullScreenStartPosition = positionMs
         },
         onReturnToLiveStream = { hostPubkey, dTag ->
-            navController.navigate("live_stream/$hostPubkey/${android.net.Uri.encode(dTag)}") {
+            navController.navigate(Routes.liveStream(hostPubkey, dTag)) {
                 launchSingleTop = true
             }
         },

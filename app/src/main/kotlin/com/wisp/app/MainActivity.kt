@@ -194,8 +194,8 @@ class MainActivity : FragmentActivity() {
             val isLargeText = textSizeOption == InterfacePreferences.TextSizeOption.LARGE
             var mediaSettings by remember {
                 mutableStateOf(MediaSettings(
-                    autoLoadMedia = interfacePrefs.isAutoLoadMedia(),
-                    videoAutoPlay = interfacePrefs.isVideoAutoPlay(),
+                    autoLoadMedia = true,
+                    videoAutoPlay = false,
                     videoLoop = interfacePrefs.isVideoLoop(),
                     mediaLayoutStyle = interfacePrefs.getMediaLayoutStyle(),
                     linkPreviewsEnabled = interfacePrefs.isLinkPreviewsEnabled(),
@@ -293,8 +293,8 @@ class MainActivity : FragmentActivity() {
                                 accentOption = interfacePrefs.getAccentOption()
                                 textSizeOption = interfacePrefs.getTextSizeOption()
                                 mediaSettings = MediaSettings(
-                                    autoLoadMedia = interfacePrefs.isAutoLoadMedia(),
-                                    videoAutoPlay = interfacePrefs.isVideoAutoPlay(),
+                                    autoLoadMedia = true,
+                                    videoAutoPlay = false,
                                     videoLoop = interfacePrefs.isVideoLoop(),
                                     mediaLayoutStyle = interfacePrefs.getMediaLayoutStyle(),
                                     linkPreviewsEnabled = interfacePrefs.isLinkPreviewsEnabled(),

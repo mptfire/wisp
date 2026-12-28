@@ -718,7 +718,11 @@ class RelayPool(
                     if (authSigner == null || relayIndex[url] !== relay || !relay.isConnected) return@collect
                     val trusted = pinnedRelayUrls.any { authKey(it) == key } || dmRelays.any { authKey(it.config.url) == key }
                     val inGroup = key in groupRelayAuthTargets
-                    val needsApproval = key in dmDeliveryTargets || inGroup
+                    // NIP-17 DM delivery relays (dmDeliveryTargets) must NEVER prompt for NIP-42 AUTH:
+                    // gift wraps are signed with random ephemeral keys to hide sender identity, and
+                    // authenticating to a recipient's relay leaks the sender pubkey unnecessarily.
+                    // Own DM inbox relays (dmRelays) are already trusted and auto-authenticate silently.
+                    val needsApproval = inGroup
                     val userApproved = key in userApprovedAuthRelays
                     val userDenied = key in userDeniedAuthRelays
                     val restricted = key in restrictedAuthRelays
@@ -740,7 +744,7 @@ class RelayPool(
                     clearRelayAuthSession(url)
                     val trusted = pinnedRelayUrls.any { authKey(it) == key } || dmRelays.any { authKey(it.config.url) == key }
                     val inGroup = key in groupRelayAuthTargets
-                    val needsApproval = key in dmDeliveryTargets || inGroup
+                    val needsApproval = inGroup
                     val userApproved = key in userApprovedAuthRelays
                     val userDenied = key in userDeniedAuthRelays
                     when (RelayAuthPolicy.decideAuthChallengeAction(

@@ -2665,48 +2665,8 @@ internal fun InlineVideoPlayerWithFullscreen(
 ) {
     val url = meta.url
     val mediaSettings = LocalMediaSettings.current
-    var manuallyLoaded by remember(url) { mutableStateOf(false) }
-    val loaded = mediaSettings.autoLoadMedia || manuallyLoaded || PipController.hasPendingReclaim(url)
-
-    if (!loaded) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(200.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { manuallyLoaded = true },
-            color = MaterialTheme.colorScheme.surfaceVariant
-        ) {
-            val blurPainter = rememberMediaPlaceholderPainter(meta.thumbhash, meta.blurhash, meta.dimension)
-            if (blurPainter != null) {
-                Image(
-                    painter = blurPainter,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = "Load video",
-                    modifier = Modifier.size(48.dp),
-                    tint = if (blurPainter != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Tap to load",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (blurPainter != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        return
-    }
+    // Videos never auto-download or auto-play; exoPlayer stays null (showing blurhash or
+    // imeta thumbnail when Data Saver is off) until the user explicitly taps Play once.
 
     // Show placeholder when this video is playing in PiP; tapping docks it back inline
     val pipState by PipController.pipState.collectAsState()
@@ -2790,7 +2750,6 @@ internal fun InlineVideoPlayerWithFullscreen(
 
     LaunchedEffect(url, pipState?.url) {
         if (PipController.hasPendingReclaim(url)) {
-            manuallyLoaded = true
             userPaused = false
             playOnCreate = false
             playerWanted = true

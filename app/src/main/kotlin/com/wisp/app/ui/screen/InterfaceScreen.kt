@@ -161,10 +161,8 @@ fun InterfaceScreen(
     var newNotesHidden by remember { mutableStateOf(interfacePrefs.isNewNotesButtonHidden()) }
     var clientTagEnabled by remember { mutableStateOf(interfacePrefs.isClientTagEnabled()) }
     var blockHeightTagEnabled by remember { mutableStateOf(interfacePrefs.isBlockHeightTagEnabled()) }
-    var autoLoadMedia by remember { mutableStateOf(interfacePrefs.isAutoLoadMedia()) }
     var linkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isLinkPreviewsEnabled()) }
     var dmLinkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isDmLinkPreviewsEnabled()) }
-    var videoAutoPlay by remember { mutableStateOf(interfacePrefs.isVideoAutoPlay()) }
     var videoLoop by remember { mutableStateOf(interfacePrefs.isVideoLoop()) }
     val mobileDataSaving by InterfacePreferences.mobileDataSavingFlow(application).collectAsState()
     var mediaLayout by remember { mutableStateOf(interfacePrefs.getMediaLayoutStyle()) }
@@ -936,12 +934,11 @@ fun InterfaceScreen(
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 SettingsSwitchRow(
-                                    title = stringResource(R.string.settings_auto_load_media),
-                                    subtitle = stringResource(R.string.settings_auto_load_description),
-                                    checked = autoLoadMedia,
+                                    title = stringResource(R.string.settings_mobile_data_saving),
+                                    subtitle = stringResource(R.string.settings_mobile_data_saving_desc),
+                                    checked = mobileDataSaving,
                                     onCheckedChange = {
-                                        autoLoadMedia = it
-                                        interfacePrefs.setAutoLoadMedia(it)
+                                        interfacePrefs.setMobileDataSaving(it)
                                         onChanged()
                                     }
                                 )
@@ -969,33 +966,12 @@ fun InterfaceScreen(
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 SettingsSwitchRow(
-                                    title = stringResource(R.string.settings_video_autoplay),
-                                    subtitle = stringResource(R.string.settings_video_autoplay_description),
-                                    checked = videoAutoPlay,
-                                    onCheckedChange = {
-                                        videoAutoPlay = it
-                                        interfacePrefs.setVideoAutoPlay(it)
-                                        onChanged()
-                                    }
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                SettingsSwitchRow(
                                     title = stringResource(R.string.settings_video_loop),
                                     subtitle = stringResource(R.string.settings_video_loop_description),
                                     checked = videoLoop,
                                     onCheckedChange = {
                                         videoLoop = it
                                         interfacePrefs.setVideoLoop(it)
-                                        onChanged()
-                                    }
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                SettingsSwitchRow(
-                                    title = stringResource(R.string.settings_mobile_data_saving),
-                                    subtitle = stringResource(R.string.settings_mobile_data_saving_desc),
-                                    checked = mobileDataSaving,
-                                    onCheckedChange = {
-                                        interfacePrefs.setMobileDataSaving(it)
                                         onChanged()
                                     }
                                 )

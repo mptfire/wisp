@@ -1124,7 +1124,7 @@
     <string name="settings_dm_link_previews">Auto-fetch DM link previews</string>
     <string name="settings_dm_link_previews_desc">Allows automatic link previews inside private messages (off by default to prevent IP/DNS leaks)</string>
     <string name="settings_mobile_data_saving">Mobile Data Saving Mode</string>
-    <string name="settings_mobile_data_saving_desc">Prefer &lt;= 480p (~1.5 Mbps) when available; manual quality selection overrides</string>
+    <string name="settings_mobile_data_saving_desc">Pause auto-loading images &amp; link previews and prefer &lt;= 480p (~1.5 Mbps) video playback</string>
     <string name="settings_block_timestamp">Bitcoin Block Timestamp</string>
     <string name="settings_block_timestamp_desc">Stamp posts, replies, quotes, reposts, reactions, and live chat with the current Bitcoin block height</string>
     <string name="settings_custom_emojis_desc">Manage custom emoji sets and favorites</string>

@@ -18,8 +18,8 @@ fun AuthApprovalDialog(
         text = {
             Text(
                 text = "The relay $relayUrl is requesting NIP-42 authentication.\n\n" +
-                    "• Deny (recommended for sending DMs): keeps your sender pubkey hidden from this relay operator — safe if the recipient uses other relays.\n" +
-                    "• Allow: reveals your pubkey to this relay operator, needed only if this relay blocks unauthenticated DM delivery or chat room access.\n\n" +
+                    "• Allow: reveals your pubkey to this relay operator so you can access this chat room.\n" +
+                    "• Deny: keeps your pubkey hidden from this relay operator.\n\n" +
                     "Your choice will be remembered for this relay.",
                 style = MaterialTheme.typography.bodyMedium
             )
