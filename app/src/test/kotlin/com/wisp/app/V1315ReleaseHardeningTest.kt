@@ -618,7 +618,7 @@ class V1315ReleaseHardeningTest {
         assertEquals("https://firewisp.de/emotes/standard/PepeLaugh.webp", emojiRepo.resolvedEmojis.value["pepelaugh"])
         assertEquals("https://firewisp.de/emotes/webp/maxi.webp", emojiRepo.resolvedEmojis.value["fw_maxi"])
 
-        assertEquals(13, FireWispNappletCatalog.games.size)
+        assertEquals(14, FireWispNappletCatalog.games.size)
         assertTrue(FireWispNappletCatalog.games.all { it.naddr.startsWith("naddr1") && it.playerUrl.startsWith("https://") })
         assertTrue(
             FireWispNappletCatalog.games

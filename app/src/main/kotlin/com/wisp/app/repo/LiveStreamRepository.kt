@@ -18,7 +18,18 @@ data class LiveChatMessage(
     val reactionEmojiTags: Map<String, String> = emptyMap(),
     val emojiTags: Map<String, String> = emptyMap(),
     val isZapAnnouncement: Boolean = false,
-    val zapAmountSats: Long = 0
+    val zapAmountSats: Long = 0,
+    val isRaidEvent: Boolean = false,
+    val isOutgoingRaid: Boolean = false,
+    val raidTargetHost: String? = null,
+    val raidTargetDTag: String? = null,
+    val raidTargetRelay: String? = null
+)
+
+data class TopStreamZapper(
+    val pubkey: String,
+    val totalSats: Long,
+    val count: Int
 )
 
 data class LiveStream(
@@ -32,6 +43,8 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
     private val streams = ConcurrentHashMap<String, LiveStream>()
     private val latestActivitySeen = ConcurrentHashMap<String, Pair<Long, String>>()
     private val seenChatIds = ConcurrentHashMap.newKeySet<String>()
+    private val handledRaidIds = ConcurrentHashMap.newKeySet<String>()
+    private val streamGoals = ConcurrentHashMap<String, Nip53.ZapGoal>()
     private var currentStreamKey: String? = null
 
     private val _liveStreams = MutableStateFlow<Map<String, LiveStream>>(emptyMap())
@@ -43,6 +56,15 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
     private val _streamZapTotal = MutableStateFlow(0L)
     val streamZapTotal: StateFlow<Long> = _streamZapTotal
 
+    private val _topZappers = MutableStateFlow<List<TopStreamZapper>>(emptyList())
+    val topZappers: StateFlow<List<TopStreamZapper>> = _topZappers
+
+    private val _activeOutgoingRaid = MutableStateFlow<Nip53.LiveRaid?>(null)
+    val activeOutgoingRaid: StateFlow<Nip53.LiveRaid?> = _activeOutgoingRaid
+
+    private val _currentStreamGoal = MutableStateFlow<Nip53.ZapGoal?>(null)
+    val currentStreamGoal: StateFlow<Nip53.ZapGoal?> = _currentStreamGoal
+
     private val chatMessages = ConcurrentHashMap<String, MutableList<LiveChatMessage>>()
     private val pendingFollowChatters = ConcurrentHashMap<String, MutableSet<String>>()
     private val pendingFollowChatAt = ConcurrentHashMap<String, Long>()
@@ -51,7 +73,7 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
 
     fun addActivity(event: NostrEvent) {
         val activity = Nip53.parseLiveActivity(event) ?: return
-        val key = Nip53.aTagValue(activity.hostPubkey, activity.dTag)
+        val key = Nip53.aTagValue(activity.hostPubkey, activity.dTag, activity.kind)
         val prevSeen = latestActivitySeen[key]
         if (!Nip53.shouldAcceptActivityUpdate(prevSeen?.first, prevSeen?.second, activity.createdAt, activity.status)) {
             return
@@ -61,19 +83,18 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         val existing = streams[key]
         val nowSec = System.currentTimeMillis() / 1000L
         val endsExpired = activity.ends != null && activity.ends > 0L && activity.ends <= nowSec
-        // Only keep if status is "live", playable HTTPS URL, and not expired
-        if (activity.status != "live" || !Nip53.isPlayableStreamUrl(activity.streamingUrl) || endsExpired) {
+        val playable = activity.isAudioSpace || Nip53.isPlayableStreamUrl(activity.streamingUrl)
+        // Only keep if status is "live", playable (or Audio Space), and not expired
+        if (activity.status != "live" || !playable || endsExpired) {
             if (existing != null) {
                 streams.remove(key)
                 emitStreams()
             }
             return
         }
-        // Update or insert — keep follow chatter data from existing entry
         if (existing != null) {
             streams[key] = existing.copy(activity = activity)
         } else {
-            // Apply any pending follow chatter data from messages that arrived before the activity
             val pending = pendingFollowChatters.remove(key) ?: emptySet()
             val pendingAt = pendingFollowChatAt.remove(key) ?: 0L
             streams[key] = LiveStream(
@@ -86,10 +107,6 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         emitStreams()
     }
 
-    /**
-     * Discovery-only: track chatter counts for pill ranking without consuming events
-     * from the RelayPool dedup set. Does NOT add messages to the chat list.
-     */
     fun trackChatter(event: NostrEvent) {
         val aTagValue = Nip53.getChatActivityRef(event) ?: return
         val stream = streams[aTagValue]
@@ -109,10 +126,6 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         }
     }
 
-    /**
-     * Full chat processing: add message to the chat list for display.
-     * Used by the dedicated per-stream subscription.
-     */
     fun addChatMessage(event: NostrEvent) {
         if (!seenChatIds.add(event.id)) return
         val aTagValue = Nip53.getChatActivityRef(event)
@@ -131,7 +144,6 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
             emojiTags = emojiTags
         )
 
-        // Also update chatter counts
         val stream = streams[aTagValue]
         if (stream != null && event.pubkey !in stream.chatters) {
             streams[aTagValue] = stream.copy(
@@ -141,16 +153,100 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
             emitStreams()
         }
 
-        // Add to chat messages for the stream
         val msgs = chatMessages.getOrPut(aTagValue) { mutableListOf() }
         synchronized(msgs) {
             msgs.add(msg)
             msgs.sortBy { it.createdAt }
         }
 
-        // Update current view if this is the active stream
         if (aTagValue == currentStreamKey) {
             emitCurrentChat()
+        }
+    }
+
+    /**
+     * Handle a NIP-53 live-stream Raid event (`kind: 1312`).
+     * Enforces strict anti-hijack sender verification (`sender == sourceHost || sourceStreamer`)
+     * before accepting or triggering any outgoing raid redirect.
+     */
+    fun addRaidEvent(event: NostrEvent, nowSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+        val raid = Nip53.parseLiveRaid(event) ?: return false
+        val sourceActivity = streams[raid.fromATag]?.activity
+        val authorized = Nip53.isAuthorizedOutgoingRaid(raid, sourceActivity, raid.fromHostPubkey)
+        if (!authorized) return false
+
+        var inserted = false
+        // Outgoing raid card in source stream chat
+        if (seenChatIds.add("raid-out-${raid.id}")) {
+            val outMsg = LiveChatMessage(
+                id = "raid-out-${raid.id}",
+                senderPubkey = raid.senderPubkey,
+                content = raid.content,
+                createdAt = raid.createdAt,
+                isRaidEvent = true,
+                isOutgoingRaid = true,
+                raidTargetHost = raid.toHostPubkey,
+                raidTargetDTag = raid.toDTag,
+                raidTargetRelay = raid.toRelayHint
+            )
+            val msgs = chatMessages.getOrPut(raid.fromATag) { mutableListOf() }
+            synchronized(msgs) {
+                msgs.add(outMsg)
+                msgs.sortBy { it.createdAt }
+            }
+            inserted = true
+        }
+
+        // Incoming raid card in destination stream chat
+        if (seenChatIds.add("raid-in-${raid.id}")) {
+            val inMsg = LiveChatMessage(
+                id = "raid-in-${raid.id}",
+                senderPubkey = raid.senderPubkey,
+                content = raid.content,
+                createdAt = raid.createdAt,
+                isRaidEvent = true,
+                isOutgoingRaid = false,
+                raidTargetHost = raid.fromHostPubkey,
+                raidTargetDTag = raid.fromDTag,
+                raidTargetRelay = null
+            )
+            val msgs = chatMessages.getOrPut(raid.toATag) { mutableListOf() }
+            synchronized(msgs) {
+                msgs.add(inMsg)
+                msgs.sortBy { it.createdAt }
+            }
+            inserted = true
+        }
+
+        val activeKey = currentStreamKey
+        if (activeKey != null && (activeKey == raid.fromATag || activeKey == raid.toATag)) {
+            emitCurrentChat()
+            // Trigger cancellable countdown banner only on fresh (<60s) authorized outgoing raids
+            if (
+                activeKey == raid.fromATag &&
+                kotlin.math.abs(nowSec - raid.createdAt) < 60L &&
+                handledRaidIds.add(raid.id)
+            ) {
+                _activeOutgoingRaid.value = raid
+            }
+        }
+        return inserted
+    }
+
+    fun dismissActiveRaid(raidId: String? = null) {
+        if (raidId != null) handledRaidIds.add(raidId)
+        _activeOutgoingRaid.value = null
+    }
+
+    fun addZapGoal(event: NostrEvent, fallbackATag: String? = null) {
+        val goal = Nip53.parseZapGoal(event) ?: return
+        val key = goal.aTag ?: fallbackATag?.let { Nip53.normalizeATag(it) ?: it } ?: return
+        val existing = streamGoals[key]
+        if (existing == null || goal.createdAt >= existing.createdAt) {
+            streamGoals[key] = goal
+            if (key == currentStreamKey) {
+                _currentStreamGoal.value = goal
+            }
         }
     }
 
@@ -199,10 +295,6 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         }
     }
 
-    /**
-     * Handle a stream-level zap receipt (kind 9735 with a-tag).
-     * Inserts a zap announcement message into the chat list.
-     */
     fun addStreamZap(event: NostrEvent, aTagValue: String) {
         val key = Nip53.normalizeATag(aTagValue) ?: aTagValue
         if (!seenChatIds.add("zap-${event.id}")) return
@@ -229,7 +321,7 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         }
 
         if (key == currentStreamKey) {
-            _streamZapTotal.value += sats
+            recomputeCurrentZapStats(key)
             emitCurrentChat()
         }
     }
@@ -237,17 +329,37 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
     fun setCurrentStream(aTagValue: String?) {
         val key = aTagValue?.let { Nip53.normalizeATag(it) ?: it }
         currentStreamKey = key
+        _activeOutgoingRaid.value = null
         if (key != null) {
-            // Recalculate stream zap total from existing messages
-            val msgs = chatMessages[key]
-            _streamZapTotal.value = if (msgs != null) {
-                synchronized(msgs) { msgs.filter { it.isZapAnnouncement }.sumOf { it.zapAmountSats } }
-            } else 0L
+            recomputeCurrentZapStats(key)
+            _currentStreamGoal.value = streamGoals[key]
             emitCurrentChat()
         } else {
             _streamZapTotal.value = 0L
+            _topZappers.value = emptyList()
+            _currentStreamGoal.value = null
             _currentChatMessages.value = emptyList()
         }
+    }
+
+    private fun recomputeCurrentZapStats(key: String) {
+        val msgs = chatMessages[key]
+        if (msgs == null) {
+            _streamZapTotal.value = 0L
+            _topZappers.value = emptyList()
+            return
+        }
+        val zaps = synchronized(msgs) { msgs.filter { it.isZapAnnouncement } }
+        _streamZapTotal.value = zaps.sumOf { it.zapAmountSats }
+        val bySender = HashMap<String, Pair<Long, Int>>()
+        for (z in zaps) {
+            val prev = bySender[z.senderPubkey] ?: (0L to 0)
+            bySender[z.senderPubkey] = (prev.first + z.zapAmountSats) to (prev.second + 1)
+        }
+        _topZappers.value = bySender.entries
+            .map { (pk, pair) -> TopStreamZapper(pubkey = pk, totalSats = pair.first, count = pair.second) }
+            .sortedByDescending { it.totalSats }
+            .take(10)
     }
 
     fun getActivity(aTagValue: String): Nip53.LiveActivity? {
@@ -277,11 +389,16 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         latestActivitySeen.clear()
         chatMessages.clear()
         seenChatIds.clear()
+        handledRaidIds.clear()
+        streamGoals.clear()
         pendingFollowChatters.clear()
         pendingFollowChatAt.clear()
         currentStreamKey = null
         _liveStreams.value = emptyMap()
         _currentChatMessages.value = emptyList()
         _streamZapTotal.value = 0L
+        _topZappers.value = emptyList()
+        _activeOutgoingRaid.value = null
+        _currentStreamGoal.value = null
     }
 }

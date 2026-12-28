@@ -38,9 +38,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
@@ -100,7 +104,9 @@ import com.wisp.app.nostr.hexToByteArray
 import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.LiveChatMessage
 import com.wisp.app.repo.LiveProbeResult
+import com.wisp.app.repo.LiveStream
 import com.wisp.app.repo.MentionCandidate
+import com.wisp.app.repo.TopStreamZapper
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.NostrUriData
 import com.wisp.app.ui.component.EmojiReactionPopup
@@ -142,7 +148,9 @@ fun LiveStreamScreen(
     streamActivityEventId: String? = null,
     zapVersion: Int = 0,
     zapAnimatingIds: Set<String> = emptySet(),
-    zapInProgressIds: Set<String> = emptySet()
+    zapInProgressIds: Set<String> = emptySet(),
+    allLiveStreams: List<LiveStream> = emptyList(),
+    onNavigateToStream: ((hostPubkey: String, dTag: String, relayHint: String?) -> Unit)? = null
 ) {
     val activity by viewModel.activity.collectAsState()
     val messages by viewModel.messages.collectAsState()
@@ -153,6 +161,22 @@ fun LiveStreamScreen(
     val mentionCandidates by viewModel.mentionCandidates.collectAsState()
     val verifying by viewModel.verifying.collectAsState()
     val probeResult by viewModel.probeResult.collectAsState()
+    val topZappers by viewModel.topZappers.collectAsState()
+    val activeRaid by viewModel.activeOutgoingRaid.collectAsState()
+    val streamGoal by viewModel.streamGoal.collectAsState()
+    var showTopZappers by remember { mutableStateOf(false) }
+    var showRaidDialog by remember { mutableStateOf(false) }
+    var raidCountdownSec by remember(activeRaid?.id) { mutableStateOf(5) }
+    LaunchedEffect(activeRaid?.id) {
+        val raid = activeRaid ?: return@LaunchedEffect
+        raidCountdownSec = 5
+        for (sec in 5 downTo 1) {
+            raidCountdownSec = sec
+            kotlinx.coroutines.delay(1000L)
+        }
+        viewModel.dismissActiveRaid(raid.id)
+        onNavigateToStream?.invoke(raid.toHostPubkey, raid.toDTag, raid.toRelayHint)
+    }
     var tfv by remember { mutableStateOf(TextFieldValue()) }
     LaunchedEffect(messageText) {
         if (tfv.text != messageText) tfv = TextFieldValue(messageText, TextRange(messageText.length))
@@ -189,8 +213,9 @@ fun LiveStreamScreen(
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.statusBars)
     ) {
-        // Video player or thumbnail directly at top for maximum screen space
-        val streamUrl = activity?.streamingUrl
+        // Video player or thumbnail directly at top for maximum screen space (plays live HLS or ended VOD recording)
+        val streamUrl = activity?.streamingUrl ?: activity?.recordingUrl
+        val isLivePlayback = activity?.status == "live" && activity?.streamingUrl != null
         val imageUrl = activity?.image
         if (streamUrl != null) {
             Box(
@@ -206,7 +231,7 @@ fun LiveStreamScreen(
                         thumbhash = null,
                         blurhash = null
                     ),
-                    isLiveStream = true,
+                    isLiveStream = isLivePlayback,
                     liveHostPubkey = viewModel.hostPubkey,
                     liveDTag = viewModel.dTag,
                     streamTitle = activity?.title
@@ -226,20 +251,173 @@ fun LiveStreamScreen(
         // Stream info bar
         val isStreamZapInProgress = streamActivityEventId != null && streamActivityEventId in zapInProgressIds
         val isStreamZapAnimating = streamActivityEventId != null && streamActivityEventId in zapAnimatingIds
+        val isHostOrStreamer = myPubkey != null && (
+            myPubkey.equals(viewModel.hostPubkey, ignoreCase = true) ||
+                myPubkey.equals(activity?.streamerPubkey, ignoreCase = true)
+            )
         StreamInfoBar(
             hostPubkey = activity?.streamerPubkey ?: activity?.hostPubkey ?: viewModel.hostPubkey,
             title = activity?.title,
             status = activity?.status,
+            currentParticipants = activity?.currentParticipants,
             eventRepo = eventRepo,
             onProfileClick = onProfileClick,
             onZapStream = onZapStream,
             streamZapTotal = streamZapTotal,
+            hasTopZappers = topZappers.isNotEmpty(),
+            showTopZappers = showTopZappers,
+            onToggleTopZappers = { showTopZappers = !showTopZappers },
             isZapInProgress = isStreamZapInProgress,
             isZapAnimating = isStreamZapAnimating,
             verifying = verifying,
             probeResult = probeResult,
-            onRefreshAndVerify = { viewModel.refreshAndVerifyStream() }
+            onRefreshAndVerify = { viewModel.refreshAndVerifyStream() },
+            onShareStream = {
+                val naddr = Nip19.naddrEncode(
+                    dTag = viewModel.dTag,
+                    author = viewModel.hostPubkey,
+                    kind = activity?.kind ?: com.wisp.app.nostr.Nip53.KIND_LIVE_ACTIVITY,
+                    relays = viewModel.chatRelays.take(2)
+                )
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, "nostr:$naddr")
+                }
+                runCatching { context.startActivity(android.content.Intent.createChooser(intent, "Share stream")) }
+            },
+            canRaid = isHostOrStreamer && signer != null,
+            onStartRaid = { showRaidDialog = true }
         )
+
+        // Active Zap Goal progress bar (NIP-75 kind:9041)
+        streamGoal?.let { goal ->
+            if (goal.targetSats > 0L) {
+                StreamZapGoalBar(goal = goal, collectedSats = streamZapTotal)
+            }
+        }
+
+        // Collapsible Top Zappers leaderboard
+        AnimatedVisibility(visible = showTopZappers && topZappers.isNotEmpty()) {
+            StreamTopZappersPanel(
+                topZappers = topZappers,
+                eventRepo = eventRepo,
+                onProfileClick = onProfileClick
+            )
+        }
+
+        // Verified outgoing Raid 5-second cancellable countdown banner
+        activeRaid?.let { raid ->
+            val targetProfile = rememberProfile(eventRepo, raid.toHostPubkey)
+            val targetName = targetProfile?.displayString ?: raid.toDTag
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "Raiding $targetName in ${raidCountdownSec}s...",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.TextButton(
+                        onClick = { viewModel.dismissActiveRaid(raid.id) }
+                    ) {
+                        Text("Stay")
+                    }
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            viewModel.dismissActiveRaid(raid.id)
+                            onNavigateToStream?.invoke(raid.toHostPubkey, raid.toDTag, raid.toRelayHint)
+                        }
+                    ) {
+                        Text("Join now", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        if (showRaidDialog) {
+            val raidTargets = remember(allLiveStreams, viewModel.hostPubkey, viewModel.dTag) {
+                allLiveStreams.filterNot {
+                    it.activity.hostPubkey.equals(viewModel.hostPubkey, ignoreCase = true) &&
+                        it.activity.dTag == viewModel.dTag
+                }
+            }
+            var raidMsg by remember { mutableStateOf("") }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showRaidDialog = false },
+                title = { Text("Start Raid") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = raidMsg,
+                            onValueChange = { raidMsg = it },
+                            label = { Text("Raid message (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (raidTargets.isEmpty()) {
+                            Text(
+                                "No other active live streams found right now.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                                items(raidTargets, key = { it.aTagValue }) { target ->
+                                    val pk = target.activity.streamerPubkey ?: target.activity.hostPubkey
+                                    val prof = rememberProfile(eventRepo, pk)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                viewModel.sendRaid(
+                                                    targetHostPubkey = target.activity.hostPubkey,
+                                                    targetDTag = target.activity.dTag,
+                                                    targetRelayHint = target.activity.relayHints.firstOrNull(),
+                                                    message = raidMsg,
+                                                    signer = signer
+                                                )
+                                                showRaidDialog = false
+                                            }
+                                            .padding(vertical = 8.dp)
+                                    ) {
+                                        ProfilePicture(url = prof?.picture, size = 30)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = target.activity.title?.takeIf { it.isNotBlank() } ?: prof?.displayString ?: target.activity.dTag,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = prof?.displayString ?: pk.take(12),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = { showRaidDialog = false }) {
+                        Text(stringResource(R.string.btn_cancel))
+                    }
+                }
+            )
+        }
 
         HorizontalDivider()
 
@@ -261,7 +439,19 @@ fun LiveStreamScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(messages.asReversed(), key = { it.id }) { msg ->
-                    if (msg.isZapAnnouncement) {
+                    if (msg.isRaidEvent) {
+                        RaidAnnouncementBubble(
+                            message = msg,
+                            eventRepo = eventRepo,
+                            onJumpToTarget = {
+                                val th = msg.raidTargetHost
+                                val td = msg.raidTargetDTag
+                                if (th != null && td != null) {
+                                    onNavigateToStream?.invoke(th, td, msg.raidTargetRelay)
+                                }
+                            }
+                        )
+                    } else if (msg.isZapAnnouncement) {
                         ZapAnnouncementBubble(
                             message = msg,
                             eventRepo = eventRepo,
@@ -654,15 +844,23 @@ private fun StreamInfoBar(
     uploadError: String? = null,
     onClearUploadError: (() -> Unit)? = null,
     streamZapTotal: Long = 0,
+    currentParticipants: Int? = null,
+    hasTopZappers: Boolean = false,
+    showTopZappers: Boolean = false,
+    onToggleTopZappers: () -> Unit = {},
     isZapInProgress: Boolean = false,
     isZapAnimating: Boolean = false,
     verifying: Boolean = false,
     probeResult: LiveProbeResult? = null,
-    onRefreshAndVerify: () -> Unit = {}
+    onRefreshAndVerify: () -> Unit = {},
+    onShareStream: (() -> Unit)? = null,
+    canRaid: Boolean = false,
+    onStartRaid: (() -> Unit)? = null
 ) {
     val profile = rememberProfile(eventRepo, hostPubkey)
     val displayName = profile?.displayString ?: hostPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
     val zapColor = com.wisp.app.ui.theme.WispThemeColors.zapColor
+    var showOverflow by remember { mutableStateOf(false) }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -700,10 +898,33 @@ private fun StreamInfoBar(
                 .weight(1f)
                 .clickable { onProfileClick(hostPubkey) }
         )
+        if (currentParticipants != null && currentParticipants > 0) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 6.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Visibility,
+                    contentDescription = "Watching",
+                    modifier = Modifier.size(13.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = currentParticipants.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         if (streamZapTotal > 0) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 8.dp)
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(if (hasTopZappers) Modifier.clickable(onClick = onToggleTopZappers) else Modifier)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             ) {
                 Icon(
                     Icons.Filled.Bolt,
@@ -717,6 +938,14 @@ private fun StreamInfoBar(
                     fontWeight = FontWeight.Bold,
                     color = zapColor
                 )
+                if (hasTopZappers) {
+                    Icon(
+                        imageVector = if (showTopZappers) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = "Top Zappers",
+                        modifier = Modifier.size(14.dp),
+                        tint = zapColor
+                    )
+                }
             }
         }
         IconButton(
@@ -740,6 +969,45 @@ private fun StreamInfoBar(
                     },
                     modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+        if (onShareStream != null || canRaid) {
+            Box {
+                IconButton(
+                    onClick = { showOverflow = true },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Stream options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showOverflow,
+                    onDismissRequest = { showOverflow = false }
+                ) {
+                    if (onShareStream != null) {
+                        DropdownMenuItem(
+                            text = { Text("Share stream") },
+                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                showOverflow = false
+                                onShareStream()
+                            }
+                        )
+                    }
+                    if (canRaid && onStartRaid != null) {
+                        DropdownMenuItem(
+                            text = { Text("Start Raid") },
+                            onClick = {
+                                showOverflow = false
+                                onStartRaid()
+                            }
+                        )
+                    }
+                }
             }
         }
         if (onZapStream != null) {
@@ -795,6 +1063,156 @@ private fun StreamInfoBar(
                         modifier = Modifier.size(80.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamZapGoalBar(
+    goal: com.wisp.app.nostr.Nip53.ZapGoal,
+    collectedSats: Long
+) {
+    val zapColor = com.wisp.app.ui.theme.WispThemeColors.zapColor
+    val progress = if (goal.targetSats > 0L) {
+        (collectedSats.toFloat() / goal.targetSats.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = goal.summary.ifBlank { "Zap Goal" },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "${formatZapSats(collectedSats)} / ${formatZapSats(goal.targetSats)} sats",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = zapColor
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress)
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(zapColor)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StreamTopZappersPanel(
+    topZappers: List<TopStreamZapper>,
+    eventRepo: EventRepository,
+    onProfileClick: (String) -> Unit
+) {
+    val zapColor = com.wisp.app.ui.theme.WispThemeColors.zapColor
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Text(
+                text = "Top Zappers",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            topZappers.take(5).forEachIndexed { idx, entry ->
+                val prof = rememberProfile(eventRepo, entry.pubkey)
+                val name = prof?.displayString ?: entry.pubkey.toNpub().let { "${it.take(10)}...${it.takeLast(4)}" }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onProfileClick(entry.pubkey) }
+                        .padding(vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "#${idx + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(24.dp)
+                    )
+                    ProfilePicture(url = prof?.picture, size = 22)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Filled.Bolt, contentDescription = null, tint = zapColor, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = formatZapSats(entry.totalSats),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = zapColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RaidAnnouncementBubble(
+    message: LiveChatMessage,
+    eventRepo: EventRepository,
+    onJumpToTarget: () -> Unit
+) {
+    val targetPk = message.raidTargetHost
+    val targetProfile = if (targetPk != null) rememberProfile(eventRepo, targetPk) else null
+    val labelName = targetProfile?.displayString ?: message.raidTargetDTag ?: "stream"
+    val headline = if (message.isOutgoingRaid) "Raiding $labelName" else "Raid from $labelName"
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clickable(enabled = message.isOutgoingRaid && targetPk != null, onClick = onJumpToTarget)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                text = headline,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            if (message.content.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }

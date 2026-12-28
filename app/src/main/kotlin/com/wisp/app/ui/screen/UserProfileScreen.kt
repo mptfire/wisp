@@ -217,7 +217,8 @@ fun UserProfileScreen(
     onRemoveEmojiSet: ((String, String) -> Unit)? = null,
     isEmojiSetAdded: ((String, String) -> Boolean)? = null,
     onMuteUser: (() -> Unit)? = null,
-    liveNowStreams: List<LiveStream> = emptyList()
+    liveNowStreams: List<LiveStream> = emptyList(),
+    nip85Assertion: com.wisp.app.repo.Nip85Assertion? = null
 ) {
     val resolvedEmojisState = rememberUpdatedState(resolvedEmojis)
     val unicodeEmojisState = rememberUpdatedState(unicodeEmojis)
@@ -716,7 +717,9 @@ fun UserProfileScreen(
                     onSendDm = onSendDm,
                     onZapClick = if (onZapProfile != null) { { showProfileZapDialog = true } } else null,
                     followingCount = followList.size,
-                    followerCount = followers.size.takeIf { followers.isNotEmpty() },
+                    followerCount = followers.size.takeIf { followers.isNotEmpty() }
+                        ?: nip85Assertion?.followers?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt(),
+                    nip85Assertion = nip85Assertion,
                     onFollowingClick = {
                         val idx = profileTabs.indexOfFirst { it.first == 4 }
                         if (idx >= 0) selectedTab = idx
@@ -1593,12 +1596,20 @@ private fun ProfileStreamCard(
     onClick: () -> Unit
 ) {
     val isLive = activity.status == "live"
-    val badgeBg = if (isLive) Color(0xFFE53935) else MaterialTheme.colorScheme.surfaceVariant
-    val badgeText = if (isLive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-    val badgeLabel = when (activity.status) {
-        "live" -> "LIVE"
-        "ended" -> "ENDED"
-        "planned" -> "PLANNED"
+    val isPlanned = activity.status == "planned"
+    val hasVod = !isLive && activity.recordingUrl != null
+    val badgeBg = when {
+        isLive -> Color(0xFFE53935)
+        isPlanned -> MaterialTheme.colorScheme.primary
+        hasVod -> Color(0xFF047857)
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val badgeText = if (isLive || isPlanned || hasVod) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    val badgeLabel = when {
+        isLive -> if (activity.isAudioSpace) "LIVE SPACE" else "LIVE"
+        isPlanned -> "UPCOMING"
+        hasVod -> "VOD"
+        activity.status == "ended" -> "ENDED"
         else -> "STREAM"
     }
 
@@ -1712,7 +1723,8 @@ private fun ProfileHeader(
     onMuteUser: (() -> Unit)? = null,
     onUnmuteUser: (() -> Unit)? = null,
     onAddToListClick: (() -> Unit)? = null,
-    sortContent: (@Composable RowScope.() -> Unit)? = null
+    sortContent: (@Composable RowScope.() -> Unit)? = null,
+    nip85Assertion: com.wisp.app.repo.Nip85Assertion? = null
 ) {
     var fullScreenImageUrl by remember { mutableStateOf<String?>(null) }
     val canSign = LocalCanSign.current
@@ -2042,6 +2054,45 @@ private fun ProfileHeader(
         }
 
         // Following / Followers counts row — sort button sits on the right
+        if (nip85Assertion != null && (nip85Assertion.hasNetworkWarning || nip85Assertion.rank != null)) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (nip85Assertion.hasNetworkWarning) {
+                    val parts = buildList {
+                        nip85Assertion.reporters?.takeIf { it > 0 }?.let { add("$it reports") }
+                        nip85Assertion.muters?.takeIf { it > 0 }?.let { add("$it mutes") }
+                    }.joinToString(" · ")
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f)
+                    ) {
+                        Text(
+                            text = "NIP-85 caution · $parts",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                nip85Assertion.rank?.let { rank ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = "NIP-85 Rank $rank",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(10.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,

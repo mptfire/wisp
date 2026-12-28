@@ -1,3 +1,16 @@
+## Fire Wisp 1.3.18 (versionCode 109)
+
+- **Arcade Beta — NOSTRBLASTMAS (`kind: 35130`, 14 Playable Games)**:
+  - Added **NOSTRBLASTMAS** (104 SHA-256 verified assets, neo-arcade vertical shmup) to Fire Wisp Arcade Beta, bringing the offline sandboxed library to 14 games.
+- **Live Streams Parity: Verified Raids, Zap Goals, Top Zappers & Audio Spaces**:
+  - Added **NIP-53 Live Stream Raids (`kind: 1312`)** with strict fail-closed host/streamer signature verification (blocking viewer-spoofed raid hijacks), clickable chat raid banners, a 5-second cancellable countdown toast, and a **Start Raid** launcher for hosts.
+  - Added **NIP-75 Zap Goal (`kind: 9041`)** progress bars, a collapsible **Top Zappers** leaderboard, live viewer counts (`current_participants`), 1-tap **Share stream** (`naddr`), playable ended **VOD (`recording`)** replays + **UPCOMING** badges on profile Streams, and **Interactive Audio Spaces (`kind: 30312`)** with an `All | Video | Spaces` filter.
+- **Opt-In NIP-85 Trusted Assertions (`kind: 10040` + `kind: 30382`)**:
+  - Added opt-in **NIP-85 Trusted Assertions** under Settings → Safety & Filters (off by default, Tor-routed, BIP-340 signature verified, 24h local cache, account-isolated) with a 1-tap **Brainstorm** preset (`wss://nip85.brainstorm.world`), custom relay support, and `kind: 10040` provider sync.
+  - When enabled, surfaces signed follower counts in place of `∞`, NIP-85 rank badges, and network muter/reporter caution pills on profiles while keeping local SQLite Web of Trust as the primary sovereign default.
+
+---
+
 ## Fire Wisp 1.3.17 (versionCode 108)
 
 - **Arcade Beta — Multi-File NAPP Support (`kind: 35130`) + 2 New Games**:

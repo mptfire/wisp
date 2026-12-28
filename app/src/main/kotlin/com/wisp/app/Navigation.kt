@@ -1603,6 +1603,14 @@ fun WispNavHost(
             val profileResolvedEmojis by feedViewModel.customEmojiRepo.resolvedEmojis.collectAsState()
             val profileUnicodeEmojis by feedViewModel.customEmojiRepo.sortedUnicodeEmojis.collectAsState()
             var showProfileEmojiLibrary by remember { mutableStateOf(false) }
+            val profileNip85Enabled by feedViewModel.safetyPrefs.nip85Enabled.collectAsState()
+            val profileNip85Map by feedViewModel.nip85Repo.assertions.collectAsState()
+            val profileNip85Assertion = if (profileNip85Enabled) profileNip85Map[pubkey.lowercase()] else null
+            LaunchedEffect(pubkey, profileNip85Enabled) {
+                if (profileNip85Enabled) {
+                    feedViewModel.fetchNip85Assertion(pubkey)
+                }
+            }
             UserProfileScreen(
                 viewModel = userProfileViewModel,
                 contactRepo = feedViewModel.contactRepo,
@@ -1713,7 +1721,8 @@ fun WispNavHost(
                     feedViewModel.customEmojiRepo.userEmojiList.value?.setReferences?.contains(ref) ?: false
                 },
                 onMuteUser = if (!isOwnProfile) { { feedViewModel.requestBlockUser(pubkey) } } else null,
-                liveNowStreams = feedViewModel.liveNowStreams.collectAsState().value
+                liveNowStreams = feedViewModel.liveNowStreams.collectAsState().value,
+                nip85Assertion = profileNip85Assertion
             )
             if (showProfileEmojiLibrary) {
                 com.wisp.app.ui.component.WispEmojiPickerSheet(
@@ -3255,7 +3264,17 @@ fun WispNavHost(
                 streamActivityEventId = streamActivityEventId,
                 zapVersion = liveZapVersion,
                 zapAnimatingIds = liveZapAnimatingIds,
-                zapInProgressIds = liveZapInProgress
+                zapInProgressIds = liveZapInProgress,
+                allLiveStreams = feedViewModel.allLiveStreams.collectAsState().value,
+                onNavigateToStream = { nextHost, nextDTag, nextRelay ->
+                    val route = buildString {
+                        append("live_stream/$nextHost/${android.net.Uri.encode(nextDTag)}")
+                        if (nextRelay != null) append("?relayHint=${android.net.Uri.encode(nextRelay)}")
+                    }
+                    navController.navigate(route) {
+                        popUpTo(Routes.LIVE_STREAM) { inclusive = true }
+                    }
+                }
             )
         }
 
@@ -3272,7 +3291,9 @@ fun WispNavHost(
                 discoveryState = feedViewModel.extendedNetworkRepo.discoveryState,
                 isNetworkReady = { feedViewModel.extendedNetworkRepo.isNetworkReady() },
                 onRefreshWot = { feedViewModel.refreshWotNetwork() },
-                onWotToggled = { feedViewModel.eventRepo.refilterFeedForWot() }
+                onWotToggled = { feedViewModel.eventRepo.refilterFeedForWot() },
+                onSyncNip85Providers = { feedViewModel.syncNip85Providers() },
+                onClearNip85Cache = { feedViewModel.nip85Repo.clear() }
             )
         }
 

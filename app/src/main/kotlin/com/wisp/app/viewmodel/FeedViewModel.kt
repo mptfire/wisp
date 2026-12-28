@@ -292,6 +292,19 @@ class FeedViewModel(
         }
     )
     val safetyPrefs = SafetyPreferences(app, pubkeyHex)
+    val nip85Repo = com.wisp.app.repo.Nip85Repository()
+
+    fun fetchNip85Assertion(targetPubkey: String) {
+        if (!safetyPrefs.nip85Enabled.value) return
+        viewModelScope.launch {
+            nip85Repo.fetchAssertion(targetPubkey, relayPool, safetyPrefs)
+        }
+    }
+
+    suspend fun syncNip85Providers(): Pair<String, String?>? {
+        val me = getUserPubkey() ?: return null
+        return nip85Repo.syncUserProviders(me, relayPool, safetyPrefs)
+    }
     val socialGraphDb = SocialGraphDb(app, pubkeyHex)
     val extendedNetworkRepo = ExtendedNetworkRepository(
         app, contactRepo, muteRepo, relayListRepo, relayPool, subManager, relayScoreBoard, pubkeyHex, socialGraphDb, safetyPrefs
@@ -471,7 +484,11 @@ class FeedViewModel(
         val nowSec = System.currentTimeMillis() / 1000L
         val activityMsg = ClientMessage.req(
             "live-activities",
-            Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), since = nowSec - 12 * 3600L, limit = 50)
+            Filter(
+                kinds = listOf(Nip53.KIND_LIVE_ACTIVITY, Nip53.KIND_AUDIO_SPACE),
+                since = nowSec - 12 * 3600L,
+                limit = 60
+            )
         )
         for (url in Nip53.LIVE_DISCOVERY_RELAYS) {
             relayPool.sendToRelayOrEphemeral(url, activityMsg)
@@ -584,6 +601,7 @@ class FeedViewModel(
     fun reloadForNewAccount(resumePublications: Boolean = true) {
         if (!resumePublications || eventRepo.notePublisher?.accountPubkey != getUserPubkey()) stopPublications()
         safetyPrefs.reload(getUserPubkey())
+        nip85Repo.clear()
         startup.reloadForNewAccount()
         groupRepo.reload(getUserPubkey())
         val pk = getUserPubkey()

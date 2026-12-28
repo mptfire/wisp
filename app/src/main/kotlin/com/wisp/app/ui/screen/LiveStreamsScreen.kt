@@ -79,6 +79,12 @@ enum class LiveStreamAudienceFilter {
     LIST
 }
 
+enum class LiveStreamMediaFilter(val label: String) {
+    ALL("All"),
+    VIDEO("Video"),
+    SPACES("Spaces")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveStreamsScreen(
@@ -107,6 +113,7 @@ fun LiveStreamsScreen(
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showNsfw by rememberSaveable { mutableStateOf(false) }
+    var mediaFilter by rememberSaveable { mutableStateOf(LiveStreamMediaFilter.ALL) }
 
     LaunchedEffect(Unit) {
         onRefresh()
@@ -169,8 +176,17 @@ fun LiveStreamsScreen(
     val hiddenNsfwCount = remember(baseFilteredStreams) {
         baseFilteredStreams.count { it.activity.isNsfw }
     }
-    val filteredStreams = remember(baseFilteredStreams, showNsfw) {
-        if (showNsfw) baseFilteredStreams else baseFilteredStreams.filterNot { it.activity.isNsfw }
+    val spacesCount = remember(baseFilteredStreams, showNsfw) {
+        val visible = if (showNsfw) baseFilteredStreams else baseFilteredStreams.filterNot { it.activity.isNsfw }
+        visible.count { it.activity.isAudioSpace }
+    }
+    val filteredStreams = remember(baseFilteredStreams, showNsfw, mediaFilter) {
+        val nsfwFiltered = if (showNsfw) baseFilteredStreams else baseFilteredStreams.filterNot { it.activity.isNsfw }
+        when (mediaFilter) {
+            LiveStreamMediaFilter.ALL -> nsfwFiltered
+            LiveStreamMediaFilter.VIDEO -> nsfwFiltered.filterNot { it.activity.isAudioSpace }
+            LiveStreamMediaFilter.SPACES -> nsfwFiltered.filter { it.activity.isAudioSpace }
+        }
     }
 
     Scaffold(
@@ -371,36 +387,68 @@ fun LiveStreamsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    if (hiddenNsfwCount > 0 || showNsfw) {
+                    if (spacesCount > 0 || mediaFilter != LiveStreamMediaFilter.ALL || hiddenNsfwCount > 0 || showNsfw) {
                         item(key = "nsfw-filter-row") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (showNsfw) {
-                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                                    },
-                                    modifier = Modifier.clickable { showNsfw = !showNsfw }
-                                ) {
-                                    Text(
-                                        text = if (showNsfw) {
-                                            "NSFW: Shown ($hiddenNsfwCount)"
-                                        } else {
-                                            "NSFW: Hidden ($hiddenNsfwCount)"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
+                                if (spacesCount > 0 || mediaFilter != LiveStreamMediaFilter.ALL) {
+                                    LiveStreamMediaFilter.entries.forEach { mode ->
+                                        val selected = mediaFilter == mode
+                                        val label = if (mode == LiveStreamMediaFilter.SPACES && spacesCount > 0) {
+                                            "${mode.label} ($spacesCount)"
+                                        } else mode.label
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                            },
+                                            modifier = Modifier.clickable { mediaFilter = mode }
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (hiddenNsfwCount > 0 || showNsfw) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
                                         color = if (showNsfw) {
-                                            MaterialTheme.colorScheme.onErrorContainer
+                                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
                                         } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                                         },
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
+                                        modifier = Modifier.clickable { showNsfw = !showNsfw }
+                                    ) {
+                                        Text(
+                                            text = if (showNsfw) {
+                                                "NSFW: Shown ($hiddenNsfwCount)"
+                                            } else {
+                                                "NSFW: Hidden ($hiddenNsfwCount)"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (showNsfw) {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -497,8 +545,36 @@ private fun LiveStreamCard(
                             .align(Alignment.TopStart)
                             .padding(10.dp)
                     ) {
-                        LiveBadge()
+                        if (stream.activity.isAudioSpace) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFF7C3AED)
+                            ) {
+                                Text(
+                                    text = "SPACE",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        } else {
+                            LiveBadge()
+                        }
                         ProbeStatusBadge(probeResult)
+                        val viewers = stream.activity.currentParticipants
+                        if (viewers != null && viewers > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.Black.copy(alpha = 0.65f)
+                            ) {
+                                Text(
+                                    text = "$viewers watching",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         if (chatterCount > 0) {
                             ChatterCountPill(chatterCount)
                         }
@@ -513,8 +589,36 @@ private fun LiveStreamCard(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(bottom = 8.dp)
                     ) {
-                        LiveBadge()
+                        if (stream.activity.isAudioSpace) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFF7C3AED)
+                            ) {
+                                Text(
+                                    text = "SPACE",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        } else {
+                            LiveBadge()
+                        }
                         ProbeStatusBadge(probeResult)
+                        val viewers = stream.activity.currentParticipants
+                        if (viewers != null && viewers > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.Black.copy(alpha = 0.65f)
+                            ) {
+                                Text(
+                                    text = "$viewers watching",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         if (chatterCount > 0) {
                             ChatterCountPill(chatterCount)
                         }

@@ -5,7 +5,11 @@ import java.net.URI
 
 object Nip53 {
     const val KIND_LIVE_ACTIVITY = 30311
+    const val KIND_AUDIO_SPACE = 30312
     const val KIND_LIVE_CHAT_MESSAGE = 1311
+    const val KIND_LIVE_RAID = 1312
+    const val KIND_LIVE_CLIP = 1313
+    const val KIND_ZAP_GOAL = 9041
     const val LIVE_HEARTBEAT_MAX_AGE_SEC = 2 * 3600L
     const val LIVE_CHAT_GRACE_MAX_AGE_SEC = 3 * 3600L
     const val LIVE_RECENT_CHAT_WINDOW_SEC = 30 * 60L
@@ -53,28 +57,84 @@ object Nip53 {
         val starts: Long? = null,
         val ends: Long? = null,
         val eventId: String? = null,
-        val isNsfw: Boolean = false
+        val isNsfw: Boolean = false,
+        val recordingUrl: String? = null,
+        val currentParticipants: Int? = null,
+        val hashtags: List<String> = emptyList(),
+        val isAudioSpace: Boolean = false,
+        val kind: Int = KIND_LIVE_ACTIVITY,
+        val goalId: String? = null
+    )
+
+    data class LiveRaid(
+        val id: String,
+        val senderPubkey: String,
+        val fromATag: String,
+        val toATag: String,
+        val fromHostPubkey: String,
+        val fromDTag: String,
+        val toHostPubkey: String,
+        val toDTag: String,
+        val toRelayHint: String?,
+        val content: String,
+        val createdAt: Long
+    )
+
+    data class ZapGoal(
+        val id: String,
+        val authorPubkey: String,
+        val targetMsats: Long,
+        val summary: String,
+        val closedAt: Long?,
+        val relays: List<String>,
+        val aTag: String?,
+        val createdAt: Long
+    ) {
+        val targetSats: Long get() = targetMsats / 1000L
+    }
+
+    data class LiveClip(
+        val id: String,
+        val authorPubkey: String,
+        val title: String?,
+        val videoUrl: String,
+        val aTag: String?,
+        val createdAt: Long
     )
 
     fun parseLiveActivity(event: NostrEvent): LiveActivity? {
-        if (event.kind != KIND_LIVE_ACTIVITY) return null
+        if (event.kind != KIND_LIVE_ACTIVITY && event.kind != KIND_AUDIO_SPACE) return null
+        val isSpace = event.kind == KIND_AUDIO_SPACE
         val dTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "d" }?.get(1)?.trim()
             ?.takeIf { it.isNotEmpty() } ?: return null
-        val title = event.tags.firstOrNull { it.size >= 2 && it[0] == "title" }?.get(1)
+        val title = event.tags.firstOrNull { it.size >= 2 && (it[0] == "title" || (isSpace && it[0] == "room")) }?.get(1)
         val summary = event.tags.firstOrNull { it.size >= 2 && it[0] == "summary" }?.get(1)
         val image = event.tags.firstOrNull { it.size >= 2 && it[0] == "image" }?.get(1)
-        val status = event.tags.firstOrNull { it.size >= 2 && it[0] == "status" }?.get(1)
+        val rawStatus = event.tags.firstOrNull { it.size >= 2 && it[0] == "status" }?.get(1)
             ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val status = when {
+            isSpace && rawStatus == "open" -> "live"
+            isSpace && rawStatus == "closed" -> "ended"
+            else -> rawStatus
+        }
         val streamingCandidates = event.tags
-            .filter { it.size >= 2 && it[0] == "streaming" }
+            .filter { it.size >= 2 && (it[0] == "streaming" || (isSpace && it[0] == "service")) }
             .map { it[1].trim() }
             .filter { it.startsWith("https://", ignoreCase = true) }
         val streamingUrl = streamingCandidates.firstOrNull { isPlayableStreamUrl(it) }
             ?: streamingCandidates.firstOrNull()
+        val recordingUrl = event.tags
+            .firstOrNull { it.size >= 2 && it[0] == "recording" }
+            ?.get(1)?.trim()
+            ?.takeIf { isPlayableStreamUrl(it) }
         val starts = event.tags.firstOrNull { it.size >= 2 && it[0] == "starts" }?.get(1)
             ?.trim()?.toLongOrNull()?.takeIf { it > 0L }
         val ends = event.tags.firstOrNull { it.size >= 2 && it[0] == "ends" }?.get(1)
             ?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+        val currentParticipants = event.tags.firstOrNull { it.size >= 2 && it[0] == "current_participants" }?.get(1)
+            ?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+        val goalId = event.tags.firstOrNull { it.size >= 2 && it[0] == "goal" }?.get(1)
+            ?.trim()?.lowercase()?.takeIf { HEX_64_REGEX.matches(it) }
         val participants = event.tags
             .filter { it.size >= 2 && it[0] == "p" }
             .map { it[1].lowercase() to it.getOrNull(3) }
@@ -94,10 +154,16 @@ object Nip53 {
             }
             .distinct()
             .toList()
+        val hashtags = event.tags
+            .asSequence()
+            .filter { it.size >= 2 && it[0].equals("t", ignoreCase = true) }
+            .map { it[1].trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(8)
+            .toList()
         val hasContentWarning = event.tags.any { it.isNotEmpty() && it[0].equals("content-warning", ignoreCase = true) }
-        val hasNsfwHashtag = event.tags.any { tag ->
-            tag.size >= 2 && tag[0].equals("t", ignoreCase = true) && tag[1].trim().lowercase() in NSFW_HASHTAGS
-        }
+        val hasNsfwHashtag = hashtags.any { it in NSFW_HASHTAGS }
         val hasNsfwText = (title != null && NSFW_TEXT_REGEX.containsMatchIn(title)) ||
             (summary != null && NSFW_TEXT_REGEX.containsMatchIn(summary))
         val isNsfw = hasContentWarning || hasNsfwHashtag || hasNsfwText
@@ -117,23 +183,157 @@ object Nip53 {
             starts = starts,
             ends = ends,
             eventId = event.id.takeIf { it.isNotBlank() },
-            isNsfw = isNsfw
+            isNsfw = isNsfw,
+            recordingUrl = recordingUrl,
+            currentParticipants = currentParticipants,
+            hashtags = hashtags,
+            isAudioSpace = isSpace,
+            kind = event.kind,
+            goalId = goalId
         )
     }
 
-    fun aTagValue(hostPubkey: String, dTag: String): String =
-        "$KIND_LIVE_ACTIVITY:${hostPubkey.lowercase()}:$dTag"
+    fun aTagValue(hostPubkey: String, dTag: String, kind: Int = KIND_LIVE_ACTIVITY): String =
+        "$kind:${hostPubkey.lowercase()}:$dTag"
 
     fun normalizeATag(raw: String?): String? {
         val clean = raw?.trim() ?: return null
-        val prefix = "$KIND_LIVE_ACTIVITY:"
-        if (!clean.startsWith(prefix)) return null
-        val secondSep = clean.indexOf(':', prefix.length)
-        if (secondSep <= prefix.length) return null
-        val pubkey = clean.substring(prefix.length, secondSep)
+        val kindPrefix = when {
+            clean.startsWith("$KIND_LIVE_ACTIVITY:") -> "$KIND_LIVE_ACTIVITY:"
+            clean.startsWith("$KIND_AUDIO_SPACE:") -> "$KIND_AUDIO_SPACE:"
+            else -> return null
+        }
+        val secondSep = clean.indexOf(':', kindPrefix.length)
+        if (secondSep <= kindPrefix.length) return null
+        val pubkey = clean.substring(kindPrefix.length, secondSep)
         val dTag = clean.substring(secondSep + 1)
         if (!HEX_64_REGEX.matches(pubkey) || dTag.isEmpty()) return null
-        return "$prefix${pubkey.lowercase()}:$dTag"
+        return "$kindPrefix${pubkey.lowercase()}:$dTag"
+    }
+
+    /** Split a normalized `30311:<pubkey>:<dTag>` or `30312:<pubkey>:<dTag>` into (kind, pubkey, dTag). */
+    fun parseATagParts(raw: String?): Triple<Int, String, String>? {
+        val normalized = normalizeATag(raw) ?: return null
+        val firstSep = normalized.indexOf(':')
+        val secondSep = normalized.indexOf(':', firstSep + 1)
+        val kind = normalized.substring(0, firstSep).toIntOrNull() ?: return null
+        val pubkey = normalized.substring(firstSep + 1, secondSep)
+        val dTag = normalized.substring(secondSep + 1)
+        return Triple(kind, pubkey, dTag)
+    }
+
+    /**
+     * Parses a NIP-53 live-stream raid event (`kind: 1312`).
+     * Convention: `"a"` tag with marker `"root"` = source stream being raided from;
+     * `"a"` tag with marker `"mention"` = destination stream being raided to.
+     */
+    fun parseLiveRaid(event: NostrEvent): LiveRaid? {
+        if (event.kind != KIND_LIVE_RAID) return null
+        val rootTag = event.tags.firstOrNull { it.size >= 4 && it[0] == "a" && it[3].equals("root", ignoreCase = true) }
+            ?: return null
+        val mentionTag = event.tags.firstOrNull { it.size >= 4 && it[0] == "a" && it[3].equals("mention", ignoreCase = true) }
+            ?: return null
+        val fromATag = normalizeATag(rootTag[1]) ?: return null
+        val toATag = normalizeATag(mentionTag[1]) ?: return null
+        if (fromATag == toATag) return null
+        val (_, fromHost, fromDTag) = parseATagParts(fromATag) ?: return null
+        val (_, toHost, toDTag) = parseATagParts(toATag) ?: return null
+        val toRelayHint = mentionTag.getOrNull(2)?.trim()?.let { raw ->
+            RelayConfig.publicationUrl(raw)?.takeIf { RelayConfig.isValidUrl(it) }
+        }
+        return LiveRaid(
+            id = event.id,
+            senderPubkey = event.pubkey.lowercase(),
+            fromATag = fromATag,
+            toATag = toATag,
+            fromHostPubkey = fromHost,
+            fromDTag = fromDTag,
+            toHostPubkey = toHost,
+            toDTag = toDTag,
+            toRelayHint = toRelayHint,
+            content = event.content.trim(),
+            createdAt = event.created_at
+        )
+    }
+
+    /**
+     * Fail-closed anti-hijack check: an outgoing raid from a stream MUST be signed by either the
+     * stream's hosting pubkey or its declared `"Host"` streamer pubkey. Rejects spoofed kind:1312
+     * events from arbitrary chat viewers.
+     */
+    fun isAuthorizedOutgoingRaid(
+        raid: LiveRaid,
+        sourceActivity: LiveActivity?,
+        sourceHostPubkey: String = raid.fromHostPubkey
+    ): Boolean {
+        val sender = raid.senderPubkey.lowercase()
+        if (sender == sourceHostPubkey.lowercase()) return true
+        val streamer = sourceActivity?.streamerPubkey?.lowercase()
+        if (!streamer.isNullOrBlank() && sender == streamer) return true
+        return false
+    }
+
+    fun buildRaidEventTags(
+        fromHostPubkey: String,
+        fromDTag: String,
+        fromRelayHint: String,
+        toHostPubkey: String,
+        toDTag: String,
+        toRelayHint: String
+    ): List<List<String>> = listOf(
+        listOf("a", aTagValue(fromHostPubkey, fromDTag), fromRelayHint, "root"),
+        listOf("a", aTagValue(toHostPubkey, toDTag), toRelayHint, "mention"),
+        listOf("p", toHostPubkey.lowercase())
+    )
+
+    /** Parses a NIP-75 Zap Goal (`kind: 9041`). */
+    fun parseZapGoal(event: NostrEvent): ZapGoal? {
+        if (event.kind != KIND_ZAP_GOAL) return null
+        val targetMsats = event.tags.firstOrNull { it.size >= 2 && it[0] == "amount" }?.get(1)
+            ?.trim()?.toLongOrNull()?.takeIf { it > 0L } ?: return null
+        val closedAt = event.tags.firstOrNull { it.size >= 2 && it[0] == "closed_at" }?.get(1)
+            ?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+        val relays = event.tags
+            .asSequence()
+            .filter { it.size >= 2 && it[0] == "relays" }
+            .flatMap { it.drop(1).asSequence() }
+            .mapNotNull { RelayConfig.publicationUrl(it.trim())?.takeIf { u -> RelayConfig.isValidUrl(u) } }
+            .distinct()
+            .toList()
+        val aTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "a" }?.get(1)
+            ?.let { normalizeATag(it) }
+        val summary = event.content.trim().ifEmpty {
+            event.tags.firstOrNull { it.size >= 2 && it[0] == "summary" }?.get(1)?.trim().orEmpty()
+        }
+        return ZapGoal(
+            id = event.id,
+            authorPubkey = event.pubkey.lowercase(),
+            targetMsats = targetMsats,
+            summary = summary,
+            closedAt = closedAt,
+            relays = relays,
+            aTag = aTag,
+            createdAt = event.created_at
+        )
+    }
+
+    /** Parses a NIP-53 Live Stream Clip (`kind: 1313`). */
+    fun parseLiveClip(event: NostrEvent): LiveClip? {
+        if (event.kind != KIND_LIVE_CLIP) return null
+        val videoUrl = event.tags.firstOrNull { it.size >= 2 && it[0] == "r" }?.get(1)?.trim()
+            ?.takeIf { isPlayableStreamUrl(it) } ?: return null
+        val title = event.tags.firstOrNull { it.size >= 2 && it[0] == "title" }?.get(1)?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: event.content.trim().takeIf { it.isNotEmpty() }
+        val aTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "a" }?.get(1)
+            ?.let { normalizeATag(it) }
+        return LiveClip(
+            id = event.id,
+            authorPubkey = event.pubkey.lowercase(),
+            title = title,
+            videoUrl = videoUrl,
+            aTag = aTag,
+            createdAt = event.created_at
+        )
     }
 
     fun isPlayableStreamUrl(rawUrl: String?): Boolean {
@@ -173,7 +373,7 @@ object Nip53 {
         nowSec: Long = System.currentTimeMillis() / 1000L
     ): Boolean {
         if (activity.status != "live") return false
-        if (!isPlayableStreamUrl(activity.streamingUrl)) return false
+        if (!activity.isAudioSpace && !isPlayableStreamUrl(activity.streamingUrl)) return false
         val ends = activity.ends
         if (ends != null && ends > 0L && ends <= nowSec) return false
         if (activity.createdAt > nowSec + 300L) return false

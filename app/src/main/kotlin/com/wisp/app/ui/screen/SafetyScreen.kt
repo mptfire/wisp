@@ -63,7 +63,9 @@ fun SafetyScreen(
     discoveryState: StateFlow<DiscoveryState>? = null,
     isNetworkReady: () -> Boolean = { false },
     onRefreshWot: () -> Unit = {},
-    onWotToggled: () -> Unit = {}
+    onWotToggled: () -> Unit = {},
+    onSyncNip85Providers: (suspend () -> Pair<String, String?>?)? = null,
+    onClearNip85Cache: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -114,7 +116,9 @@ fun SafetyScreen(
                         discoveryState = discoveryState,
                         isNetworkReady = isNetworkReady,
                         onRefreshWot = onRefreshWot,
-                        onWotToggled = onWotToggled
+                        onWotToggled = onWotToggled,
+                        onSyncNip85Providers = onSyncNip85Providers,
+                        onClearNip85Cache = onClearNip85Cache
                     )
                 }
                 1 -> MutedWordsTab(muteRepo, onChanged)

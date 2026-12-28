@@ -33,6 +33,15 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
     private val _forYouSources = MutableStateFlow(loadForYouSources())
     val forYouSources: StateFlow<Set<ForYouSource>> = _forYouSources
 
+    private val _nip85Enabled = MutableStateFlow(prefs.getBoolean(KEY_NIP85_ENABLED, false))
+    val nip85Enabled: StateFlow<Boolean> = _nip85Enabled
+
+    private val _nip85RelayUrl = MutableStateFlow(loadNip85RelayUrl())
+    val nip85RelayUrl: StateFlow<String> = _nip85RelayUrl
+
+    private val _nip85ProviderPubkey = MutableStateFlow(prefs.getString(KEY_NIP85_PROVIDER_PUBKEY, null))
+    val nip85ProviderPubkey: StateFlow<String?> = _nip85ProviderPubkey
+
     private var safelistSet =
         HashSet(prefs.getStringSet(KEY_SPAM_SAFELIST, emptySet()) ?: emptySet())
     private val _spamSafelist = MutableStateFlow<Set<String>>(safelistSet.toSet())
@@ -59,6 +68,37 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
         return raw.mapNotNull { name ->
             ForYouSource.entries.firstOrNull { it.name == name }
         }.toSet()
+    }
+
+    private fun loadNip85RelayUrl(): String {
+        val raw = prefs.getString(KEY_NIP85_RELAY_URL, null)?.trim().orEmpty()
+        val canonical = com.wisp.app.relay.RelayConfig.publicationUrl(raw)
+        return if (canonical != null && com.wisp.app.relay.RelayConfig.isValidUrl(canonical)) {
+            canonical
+        } else {
+            DEFAULT_NIP85_RELAY_URL
+        }
+    }
+
+    fun setNip85Enabled(enabled: Boolean) {
+        _nip85Enabled.value = enabled
+        prefs.edit().putBoolean(KEY_NIP85_ENABLED, enabled).apply()
+    }
+
+    fun setNip85RelayUrl(rawUrl: String): Boolean {
+        val canonical = com.wisp.app.relay.RelayConfig.publicationUrl(rawUrl.trim()) ?: return false
+        if (!com.wisp.app.relay.RelayConfig.isValidUrl(canonical)) return false
+        _nip85RelayUrl.value = canonical
+        prefs.edit().putString(KEY_NIP85_RELAY_URL, canonical).apply()
+        return true
+    }
+
+    fun setNip85ProviderPubkey(pubkeyHex: String?) {
+        val clean = pubkeyHex?.trim()?.lowercase()?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+        _nip85ProviderPubkey.value = clean
+        val editor = prefs.edit()
+        if (clean == null) editor.remove(KEY_NIP85_PROVIDER_PUBKEY) else editor.putString(KEY_NIP85_PROVIDER_PUBKEY, clean)
+        editor.apply()
     }
 
     fun setSpamFilterEnabled(enabled: Boolean) {
@@ -117,6 +157,9 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
         _wotFilterNotificationsEnabled.value = loadWotFilterNotificationsEnabled()
         _wotMinVouches.value = loadMinVouches()
         _forYouSources.value = loadForYouSources()
+        _nip85Enabled.value = prefs.getBoolean(KEY_NIP85_ENABLED, false)
+        _nip85RelayUrl.value = loadNip85RelayUrl()
+        _nip85ProviderPubkey.value = prefs.getString(KEY_NIP85_PROVIDER_PUBKEY, null)
         safelistSet = HashSet(prefs.getStringSet(KEY_SPAM_SAFELIST, emptySet()) ?: emptySet())
         _spamSafelist.value = safelistSet.toSet()
     }
@@ -128,6 +171,10 @@ class SafetyPreferences(private val context: Context, pubkeyHex: String? = null)
         private const val KEY_WOT_MIN_VOUCHES = "wot_min_vouches"
         private const val KEY_FOR_YOU_SOURCES = "for_you_sources"
         private const val KEY_SPAM_SAFELIST = "spam_safelist"
+        private const val KEY_NIP85_ENABLED = "nip85_enabled"
+        private const val KEY_NIP85_RELAY_URL = "nip85_relay_url"
+        private const val KEY_NIP85_PROVIDER_PUBKEY = "nip85_provider_pubkey"
+        const val DEFAULT_NIP85_RELAY_URL = "wss://nip85.brainstorm.world"
         const val DEFAULT_MIN_VOUCHES = 3
         val ALLOWED_MIN_VOUCHES = listOf(1, 2, 3, 5)
 

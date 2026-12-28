@@ -64,6 +64,20 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
     private val _streamZapTotal = MutableStateFlow(0L)
     val streamZapTotal: StateFlow<Long> = _streamZapTotal
 
+    private val _topZappers = MutableStateFlow<List<com.wisp.app.repo.TopStreamZapper>>(emptyList())
+    val topZappers: StateFlow<List<com.wisp.app.repo.TopStreamZapper>> = _topZappers
+
+    private val _activeOutgoingRaid = MutableStateFlow<Nip53.LiveRaid?>(null)
+    val activeOutgoingRaid: StateFlow<Nip53.LiveRaid?> = _activeOutgoingRaid
+
+    private val _streamGoal = MutableStateFlow<Nip53.ZapGoal?>(null)
+    val streamGoal: StateFlow<Nip53.ZapGoal?> = _streamGoal
+
+    fun dismissActiveRaid(raidId: String? = null) {
+        liveStreamRepo?.dismissActiveRaid(raidId)
+        _activeOutgoingRaid.value = null
+    }
+
     private val _messageText = MutableStateFlow("")
     val messageText: StateFlow<String> = _messageText
 
@@ -202,6 +216,21 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
+            liveStreamRepo.topZappers.collect { top ->
+                _topZappers.value = top
+            }
+        }
+        viewModelScope.launch {
+            liveStreamRepo.activeOutgoingRaid.collect { raid ->
+                _activeOutgoingRaid.value = raid
+            }
+        }
+        viewModelScope.launch {
+            liveStreamRepo.currentStreamGoal.collect { goal ->
+                _streamGoal.value = goal
+            }
+        }
+        viewModelScope.launch {
             liveStreamRepo.liveStreams.collect { streams ->
                 val stream = streams[aTagValue]
                 if (stream != null) {
@@ -329,13 +358,28 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun sendStreamSubscriptions(relayPool: RelayPool, relays: List<String>, eventId: String?) {
         val chatATag = listOf(aTagValue)
-        val chatFilter = Filter(kinds = listOf(Nip53.KIND_LIVE_CHAT_MESSAGE), aTags = chatATag, limit = 200)
+        val chatFilter = Filter(
+            kinds = listOf(Nip53.KIND_LIVE_CHAT_MESSAGE, Nip53.KIND_LIVE_RAID),
+            aTags = chatATag,
+            limit = 200
+        )
         val reactFilter = Filter(kinds = listOf(7), aTags = chatATag, limit = 500)
         val zapFilter = Filter(kinds = listOf(9735), aTags = chatATag, limit = 200)
+        val goalAuthors = listOfNotNull(
+            hostPubkey.takeIf { it.isNotBlank() },
+            _activity.value?.streamerPubkey?.lowercase()?.takeIf { it.isNotBlank() }
+        ).distinct()
+        val goalFilters = buildList {
+            add(Filter(kinds = listOf(Nip53.KIND_ZAP_GOAL), aTags = chatATag, limit = 5))
+            if (goalAuthors.isNotEmpty()) {
+                add(Filter(kinds = listOf(Nip53.KIND_ZAP_GOAL), authors = goalAuthors, limit = 3))
+            }
+        }
 
         val chatSubId = "live-chat-$dTag"
         val reactSubId = "live-react-$dTag"
         val zapSubId = "live-zap-$dTag"
+        val goalSubId = "live-goal-$dTag"
 
         for (url in relays) {
             relayPool.sendToRelayOrEphemeral(
@@ -362,9 +406,54 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                 autoReconnect = true,
                 bypassCooldown = true
             )
+            relayPool.sendToRelayOrEphemeral(
+                url,
+                ClientMessage.req(goalSubId, goalFilters),
+                skipBadCheck = true,
+                write = false,
+                autoReconnect = true,
+                bypassCooldown = true
+            )
         }
         if (!eventId.isNullOrBlank()) {
             subscribeEventIdZaps(relayPool, relays, eventId)
+        }
+    }
+
+    fun sendRaid(
+        targetHostPubkey: String,
+        targetDTag: String,
+        targetRelayHint: String?,
+        message: String,
+        signer: NostrSigner?
+    ) {
+        signer ?: return
+        val pool = relayPool ?: return
+        val fromRelay = chatRelays.firstOrNull() ?: ""
+        val toRelay = targetRelayHint ?: ""
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val tags = Nip53.buildRaidEventTags(
+                    fromHostPubkey = hostPubkey,
+                    fromDTag = dTag,
+                    fromRelayHint = fromRelay,
+                    toHostPubkey = targetHostPubkey,
+                    toDTag = targetDTag,
+                    toRelayHint = toRelay
+                )
+                val event = signer.signEvent(
+                    kind = Nip53.KIND_LIVE_RAID,
+                    content = message.trim(),
+                    tags = tags
+                )
+                liveStreamRepo?.addRaidEvent(event)
+                val targets = (chatRelays + listOfNotNull(targetRelayHint) + Nip53.LIVE_DISCOVERY_RELAYS).distinct()
+                for (url in targets) {
+                    runCatching { pool.sendPublicationToRelay(url, event, bypassCooldown = true) }
+                }
+            } catch (e: Exception) {
+                _sendError.value = e.message?.takeIf { it.isNotBlank() } ?: "Failed to start raid"
+            }
         }
     }
 
@@ -543,11 +632,13 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
         val reactSubId = "live-react-$dTag"
         val zapSubId = "live-zap-$dTag"
         val zapEventSubId = "live-zap-e-$dTag"
+        val goalSubId = "live-goal-$dTag"
         for (url in chatRelays) {
             relayPool.sendToRelay(url, ClientMessage.close(chatSubId))
             relayPool.sendToRelay(url, ClientMessage.close(reactSubId))
             relayPool.sendToRelay(url, ClientMessage.close(zapSubId))
             relayPool.sendToRelay(url, ClientMessage.close(zapEventSubId))
+            relayPool.sendToRelay(url, ClientMessage.close(goalSubId))
         }
         relayPool.releaseEphemeralRelays(chatRelays)
     }

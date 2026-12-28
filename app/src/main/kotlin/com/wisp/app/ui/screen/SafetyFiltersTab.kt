@@ -21,11 +21,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -44,12 +50,21 @@ fun SafetyFiltersTab(
     discoveryState: StateFlow<DiscoveryState>,
     isNetworkReady: () -> Boolean,
     onRefreshWot: () -> Unit,
-    onWotToggled: () -> Unit = {}
+    onWotToggled: () -> Unit = {},
+    onSyncNip85Providers: (suspend () -> Pair<String, String?>?)? = null,
+    onClearNip85Cache: () -> Unit = {}
 ) {
     val spamEnabled by safetyPrefs.spamFilterEnabled.collectAsState()
     val wotEnabled by safetyPrefs.wotFilterEnabled.collectAsState()
     val wotNotificationsEnabled by safetyPrefs.wotFilterNotificationsEnabled.collectAsState()
     val wotMinVouches by safetyPrefs.wotMinVouches.collectAsState()
+    val nip85Enabled by safetyPrefs.nip85Enabled.collectAsState()
+    val nip85RelayUrl by safetyPrefs.nip85RelayUrl.collectAsState()
+    val nip85ProviderPubkey by safetyPrefs.nip85ProviderPubkey.collectAsState()
+    var nip85DraftRelay by remember(nip85RelayUrl) { mutableStateOf(nip85RelayUrl) }
+    var nip85StatusMsg by remember { mutableStateOf<String?>(null) }
+    var nip85Syncing by remember { mutableStateOf(false) }
+    val nip85Scope = rememberCoroutineScope()
     val network by cachedNetwork.collectAsState()
     val discState by discoveryState.collectAsState()
     val isRefreshingWot = discState is DiscoveryState.FetchingFollowLists ||
@@ -285,6 +300,118 @@ fun SafetyFiltersTab(
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(top = 6.dp)
             )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(16.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "NIP-85 Trusted Assertions (Opt-In)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Switch(
+                checked = nip85Enabled,
+                onCheckedChange = {
+                    safetyPrefs.setNip85Enabled(it)
+                    if (!it) onClearNip85Cache()
+                },
+                colors = wispSwitchColors()
+            )
+        }
+        Text(
+            text = "Off by default. Queries your chosen NIP-85 relay for BIP-340 signed follower counts, rank, and network muter/reporter warnings (routed via Tor when Tor is active). Your local SQLite WoT stays primary.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+
+        if (nip85Enabled) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FilterChip(
+                    selected = nip85RelayUrl.equals(SafetyPreferences.DEFAULT_NIP85_RELAY_URL, ignoreCase = true),
+                    onClick = {
+                        safetyPrefs.setNip85RelayUrl(SafetyPreferences.DEFAULT_NIP85_RELAY_URL)
+                        safetyPrefs.setNip85ProviderPubkey(null)
+                        onClearNip85Cache()
+                        nip85StatusMsg = "Preset set: Brainstorm (${SafetyPreferences.DEFAULT_NIP85_RELAY_URL})"
+                    },
+                    label = { Text("Brainstorm preset") }
+                )
+                if (onSyncNip85Providers != null) {
+                    FilterChip(
+                        selected = false,
+                        enabled = !nip85Syncing,
+                        onClick = {
+                            nip85Syncing = true
+                            nip85StatusMsg = null
+                            nip85Scope.launch {
+                                val res = runCatching { onSyncNip85Providers() }.getOrNull()
+                                nip85Syncing = false
+                                nip85StatusMsg = if (res != null) {
+                                    "Synced kind:10040 provider (${res.first.take(12)}...)"
+                                } else {
+                                    "No kind:10040 provider list found on relays"
+                                }
+                            }
+                        },
+                        label = { Text(if (nip85Syncing) "Syncing..." else "Sync kind:10040") }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = nip85DraftRelay,
+                onValueChange = { nip85DraftRelay = it },
+                label = { Text("NIP-85 Assertion Relay (wss://)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val ok = safetyPrefs.setNip85RelayUrl(nip85DraftRelay)
+                        if (ok) {
+                            onClearNip85Cache()
+                            nip85StatusMsg = "Saved relay: ${safetyPrefs.nip85RelayUrl.value}"
+                        } else {
+                            nip85StatusMsg = "Invalid wss:// relay URL"
+                        }
+                    }
+                ) {
+                    Text("Save relay")
+                }
+                if (nip85ProviderPubkey != null) {
+                    Text(
+                        text = "Provider: ${nip85ProviderPubkey!!.take(10)}...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            nip85StatusMsg?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
         }
         Spacer(Modifier.height(16.dp))
     }

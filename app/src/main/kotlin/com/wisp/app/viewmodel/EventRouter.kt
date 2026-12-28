@@ -359,8 +359,12 @@ class EventRouter(
             if (eventRepo.getProfileData(event.pubkey) == null) {
                 metadataFetcher.addToPendingProfiles(event.pubkey)
             }
-        } else if (subscriptionId == "live-activities" || event.kind == Nip53.KIND_LIVE_ACTIVITY) {
-            if (event.kind == Nip53.KIND_LIVE_ACTIVITY) {
+        } else if (
+            subscriptionId == "live-activities" ||
+            event.kind == Nip53.KIND_LIVE_ACTIVITY ||
+            event.kind == Nip53.KIND_AUDIO_SPACE
+        ) {
+            if (event.kind == Nip53.KIND_LIVE_ACTIVITY || event.kind == Nip53.KIND_AUDIO_SPACE) {
                 liveStreamRepo?.addActivity(event)
                 // Also cache in eventRepo so LiveStreamCard can find it via findAddressableEvent
                 eventRepo.cacheEvent(event)
@@ -387,11 +391,24 @@ class EventRouter(
                 }
             }
             return
-        } else if (subscriptionId.startsWith("live-chat-") || subscriptionId.startsWith("live-react-") || subscriptionId.startsWith("live-zap-")) {
+        } else if (
+            subscriptionId.startsWith("live-chat-") ||
+            subscriptionId.startsWith("live-react-") ||
+            subscriptionId.startsWith("live-zap-") ||
+            subscriptionId.startsWith("live-goal-")
+        ) {
             when (event.kind) {
                 Nip53.KIND_LIVE_CHAT_MESSAGE -> {
                     eventRepo.cacheEvent(event)
                     liveStreamRepo?.addChatMessage(event)
+                }
+                Nip53.KIND_LIVE_RAID -> {
+                    eventRepo.cacheEvent(event)
+                    liveStreamRepo?.addRaidEvent(event)
+                }
+                Nip53.KIND_ZAP_GOAL -> {
+                    eventRepo.cacheEvent(event)
+                    liveStreamRepo?.addZapGoal(event, liveStreamRepo.getCurrentStreamKey())
                 }
                 7 -> {
                     val eTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "e" }?.get(1)

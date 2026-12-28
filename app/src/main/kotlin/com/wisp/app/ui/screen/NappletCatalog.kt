@@ -20,6 +20,16 @@ data class NappletGame(
 object FireWispNappletCatalog {
     val games: List<NappletGame> = listOf(
         NappletGame(
+            id = "nostrblastmas",
+            title = "NOSTRBLASTMAS",
+            description = "Neo-arcade vertical shmup — 4 sectors (Frozen Relay Trench to Fiat Dreadnought Core), Swop Shop, bosses, vSats & supply drops.",
+            iconUrl = "https://blossom.mypathtofire.de/7e2e3ceec3ccc9ff7ea6443b44c71dfd0e7727b4973aadb9843b2ab54faef808",
+            naddr = "naddr1qqfxummnw3exymrpwd6x6ctn94hxzursqyt8wumn8ghj7un9d3shjtnswf5k6ctv9ehx2aqpz3mhxue69uhhyetvv9ujuerpd46hxtnfduq3wamnwvaz7tmjv4kxz7fwve5hyethd9ehqtnyv5pzq8y4pj06ayjqlweaskyjj6e8nltzepzx37nmc3acnad7ce7u6s6aqvzqqqyf8gmyju9l",
+            externalUrl = "https://nostrblastmas.vercel.app/",
+            badgeLabel = "NAPP",
+            protocolLabel = "kind:35130"
+        ),
+        NappletGame(
             id = "operation-citadel",
             title = "Operation Citadel",
             description = "Sovereign 60Hz rail-shooter — Standard & Night Mode across 3 six-zone campaigns (Standard, Return Home, NWO Missions).",
