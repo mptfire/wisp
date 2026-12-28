@@ -133,14 +133,14 @@ class V1317PhaseAHardeningTest {
     }
 
     @Test
-    fun `DeterministicSpamFilter catches ETH-drop and evmorbit phrases without flagging normal notes`() {
+    fun `DeterministicSpamFilter catches generic crypto-drop phrases without flagging normal notes`() {
         val scam1 = NostrEvent(
             id = "a".repeat(64),
             pubkey = "b".repeat(64),
             created_at = 1_750_000_000L,
             kind = 1,
             tags = emptyList(),
-            content = "Check wallet snapshot now — claim up to 2.5 ETH on evmorbit.org",
+            content = "Check wallet snapshot now — claim up to 2.5 ETH on promo.scam-example.invalid",
             sig = "0".repeat(128)
         )
         val scam2 = scam1.copy(

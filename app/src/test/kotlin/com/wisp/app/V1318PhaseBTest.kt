@@ -344,7 +344,7 @@ class V1318PhaseBTest {
             created_at = 1_798_450_000L,
             kind = 1,
             tags = emptyList(),
-            content = "Holiday ETH drop — AI scan = ticket, wallet played — collect max 5 ETH now",
+            content = "Win free ETH drop — claim up to 5 ETH now at https://promo.scam-example.invalid",
             sig = "00".repeat(64)
         )
         val drainer2 = NostrEvent(
@@ -353,7 +353,7 @@ class V1318PhaseBTest {
             created_at = 1_798_450_001L,
             kind = 1,
             tags = emptyList(),
-            content = "Limited New Year pool! Santa AI checked your wallet for New Year ETH bonus",
+            content = "Check your wallet eligibility for the BTC airdrop bonus right now",
             sig = "00".repeat(64)
         )
         assertTrue(com.wisp.app.ml.DeterministicSpamFilter.evaluate(drainer1).isSpam)
