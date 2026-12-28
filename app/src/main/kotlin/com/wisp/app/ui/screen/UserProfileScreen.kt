@@ -1697,6 +1697,7 @@ private fun formatFollowCount(count: Int): String = when {
     else -> "$count"
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileHeader(
     profile: ProfileData?,
@@ -1784,146 +1785,152 @@ private fun ProfileHeader(
                     Text(stringResource(R.string.profile_edit), style = MaterialTheme.typography.labelMedium)
                 }
             } else if (canSign) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // Keep only the primary Follow / Unfollow CTA beside the avatar so narrow
+                // screens never clip secondary actions (Favorites, Lists, Block) off-screen.
+                Surface(
+                    onClick = onToggleFollow,
+                    shape = RoundedCornerShape(19.dp),
+                    color = if (isFollowing) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
+                    border = if (isFollowing) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                    modifier = Modifier.height(38.dp)
                 ) {
-                    if (onSendDm != null) {
-                        Surface(
-                            onClick = onSendDm,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = stringResource(R.string.profile_send_message),
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    }
-                    if (profile?.lud16 != null && onZapClick != null) {
-                        Surface(
-                            onClick = onZapClick,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_bolt),
-                                contentDescription = "Zap",
-                                tint = Color(0xFFFFC107),
-                                modifier = Modifier.padding(11.dp)
-                            )
-                        }
-                    }
-                    val profileScrupleTipUi = com.wisp.app.ui.component.LocalScrupleTipUi.current
-                    val profileScrupleVer by remember(pubkey, eventRepo) {
-                        eventRepo?.profileVersionFor(pubkey) ?: kotlinx.coroutines.flow.MutableStateFlow(0)
-                    }.collectAsState(initial = 0)
-                    val profileSupportsScruple = remember(pubkey, profileScrupleVer, profile?.supportsScrupleTips, eventRepo) {
-                        profile?.supportsScrupleTips == true || eventRepo?.supportsScrupleTips(pubkey) == true
-                    }
-                    if (profileScrupleTipUi != null && profileSupportsScruple) {
-                        Surface(
-                            onClick = {
-                                profileScrupleTipUi.onRequestTip(
-                                    com.wisp.app.ui.component.ScrupleTipRequest(
-                                        recipientPubkey = pubkey,
-                                        recipientLabel = profile?.displayString ?: pubkey.take(12)
-                                    )
-                                )
-                            },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_scruple_symbol),
-                                contentDescription = "Tip with Scruple eCash",
-                                tint = com.wisp.app.ui.component.ScrupleTipGreen,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    }
-                    // Explicit Follow / Unfollow pill button
-                    Surface(
-                        onClick = onToggleFollow,
-                        shape = RoundedCornerShape(19.dp),
-                        color = if (isFollowing) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
-                        border = if (isFollowing) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-                        modifier = Modifier.height(38.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 14.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isFollowing) Icons.Default.PersonRemove else Icons.Default.PersonAdd,
-                                contentDescription = null,
-                                tint = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isFollowing) "Unfollow" else "Follow",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isFollowing) Icons.Default.PersonRemove else Icons.Default.PersonAdd,
+                            contentDescription = null,
+                            tint = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isFollowing) "Unfollow" else "Follow",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary
+                        )
                     }
-                    // FireWisp Favorites heart toggle
-                    val favoriteActions = LocalFavoriteAuthorActions.current
-                    val isFavoriteAuthor = pubkey in favoriteActions.favoritePubkeys
-                    if (favoriteActions.onToggleFavorite != null) {
-                        Surface(
-                            onClick = { favoriteActions.onToggleFavorite.invoke(pubkey) },
-                            shape = CircleShape,
-                            color = if (isFavoriteAuthor) Color(0xFFE53935).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isFavoriteAuthor) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = stringResource(
-                                    if (isFavoriteAuthor) R.string.btn_remove_favorite else R.string.btn_add_favorite
-                                ),
-                                tint = if (isFavoriteAuthor) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(9.dp)
-                            )
-                        }
+                }
+            }
+        }
+
+        if (canSign && !isOwnProfile) {
+            val profileScrupleTipUi = com.wisp.app.ui.component.LocalScrupleTipUi.current
+            val profileScrupleVer by remember(pubkey, eventRepo) {
+                eventRepo?.profileVersionFor(pubkey) ?: kotlinx.coroutines.flow.MutableStateFlow(0)
+            }.collectAsState(initial = 0)
+            val profileSupportsScruple = remember(pubkey, profileScrupleVer, profile?.supportsScrupleTips, eventRepo) {
+                profile?.supportsScrupleTips == true || eventRepo?.supportsScrupleTips(pubkey) == true
+            }
+            val favoriteActions = LocalFavoriteAuthorActions.current
+            val isFavoriteAuthor = pubkey in favoriteActions.favoritePubkeys
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(y = (-6).dp)
+                    .padding(bottom = 2.dp)
+            ) {
+                if (onSendDm != null) {
+                    Surface(
+                        onClick = onSendDm,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = stringResource(R.string.profile_send_message),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(9.dp)
+                        )
                     }
-                    // Add to list button
-                    if (onAddToListClick != null) {
-                        Surface(
-                            onClick = onAddToListClick,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.FormatListBulleted,
-                                contentDescription = stringResource(R.string.profile_add_to_list),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(9.dp)
-                            )
-                        }
+                }
+                if (profile?.lud16 != null && onZapClick != null) {
+                    Surface(
+                        onClick = onZapClick,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_bolt),
+                            contentDescription = "Zap",
+                            tint = Color(0xFFFFC107),
+                            modifier = Modifier.padding(10.dp)
+                        )
                     }
-                    // Mute / Block circle button
-                    if (onMuteUser != null || onUnmuteUser != null) {
-                        Surface(
-                            onClick = { if (isBlocked) onUnmuteUser?.invoke() else onMuteUser?.invoke() },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isBlocked) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                                contentDescription = if (isBlocked) "Unmute" else "Mute",
-                                tint = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(9.dp)
+                }
+                if (profileScrupleTipUi != null && profileSupportsScruple) {
+                    Surface(
+                        onClick = {
+                            profileScrupleTipUi.onRequestTip(
+                                com.wisp.app.ui.component.ScrupleTipRequest(
+                                    recipientPubkey = pubkey,
+                                    recipientLabel = profile?.displayString ?: pubkey.take(12)
+                                )
                             )
-                        }
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_scruple_symbol),
+                            contentDescription = "Tip with Scruple eCash",
+                            tint = com.wisp.app.ui.component.ScrupleTipGreen,
+                            modifier = Modifier.padding(9.dp)
+                        )
+                    }
+                }
+                if (favoriteActions.onToggleFavorite != null) {
+                    Surface(
+                        onClick = { favoriteActions.onToggleFavorite.invoke(pubkey) },
+                        shape = CircleShape,
+                        color = if (isFavoriteAuthor) Color(0xFFE53935).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavoriteAuthor) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = stringResource(
+                                if (isFavoriteAuthor) R.string.btn_remove_favorite else R.string.btn_add_favorite
+                            ),
+                            tint = if (isFavoriteAuthor) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(9.dp)
+                        )
+                    }
+                }
+                if (onAddToListClick != null) {
+                    Surface(
+                        onClick = onAddToListClick,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FormatListBulleted,
+                            contentDescription = stringResource(R.string.profile_add_to_list),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(9.dp)
+                        )
+                    }
+                }
+                if (onMuteUser != null || onUnmuteUser != null) {
+                    Surface(
+                        onClick = { if (isBlocked) onUnmuteUser?.invoke() else onMuteUser?.invoke() },
+                        shape = CircleShape,
+                        color = if (isBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Block,
+                            contentDescription = if (isBlocked) "Unblock" else "Block",
+                            tint = if (isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(9.dp)
+                        )
                     }
                 }
             }

@@ -24,7 +24,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [28], application = Application::class)
 class V1318PhaseBTest {
 
     // ── T50: NOSTRBLASTMAS multi-file NAPP catalog check ──
@@ -334,5 +334,64 @@ class V1318PhaseBTest {
         assertNotNull(provParsed)
         assertEquals(provider.pubkey.toHex(), provParsed!!.first)
         assertEquals("wss://nip85.brainstorm.world", provParsed.second)
+    }
+
+    @Test
+    fun deterministicSpamFilterCatchesWebPortedDrainerPhrasesAndEmojiRotatedDuplicateWaves() {
+        val drainer1 = NostrEvent(
+            id = "d1".repeat(32),
+            pubkey = "a1".repeat(32),
+            created_at = 1_798_450_000L,
+            kind = 1,
+            tags = emptyList(),
+            content = "Holiday ETH drop — AI scan = ticket, wallet played — collect max 5 ETH now",
+            sig = "00".repeat(64)
+        )
+        val drainer2 = NostrEvent(
+            id = "d2".repeat(32),
+            pubkey = "a2".repeat(32),
+            created_at = 1_798_450_001L,
+            kind = 1,
+            tags = emptyList(),
+            content = "Limited New Year pool! Santa AI checked your wallet for New Year ETH bonus",
+            sig = "00".repeat(64)
+        )
+        assertTrue(com.wisp.app.ml.DeterministicSpamFilter.evaluate(drainer1).isSpam)
+        assertTrue(com.wisp.app.ml.DeterministicSpamFilter.evaluate(drainer2).isSpam)
+
+        // Emoji-rotated and domain-rotated cross-account copy-paste bot wave
+        val seen = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+        val w1 = NostrEvent(
+            id = "e1".repeat(32),
+            pubkey = "b1".repeat(32),
+            created_at = 1_798_450_010L,
+            kind = 1,
+            tags = emptyList(),
+            content = "🎄✨ Check your eligibility for the seasonal bonus right now! https://rotated-one.cc/?ref=aaa 💰",
+            sig = "00".repeat(64)
+        )
+        val w2 = NostrEvent(
+            id = "e2".repeat(32),
+            pubkey = "b2".repeat(32),
+            created_at = 1_798_450_011L,
+            kind = 1,
+            tags = emptyList(),
+            content = "🎁❄️ Check your eligibility for the seasonal bonus right now! https://rotated-two.cc/?ref=bbb 🚀",
+            sig = "00".repeat(64)
+        )
+        val w3 = NostrEvent(
+            id = "e3".repeat(32),
+            pubkey = "b3".repeat(32),
+            created_at = 1_798_450_012L,
+            kind = 1,
+            tags = emptyList(),
+            content = "🔥🎉 Check your eligibility for the seasonal bonus right now! https://rotated-three.cc/?ref=ccc 💎",
+            sig = "00".repeat(64)
+        )
+        assertFalse(com.wisp.app.ml.DeterministicSpamFilter.evaluate(w1, seenContentAuthors = seen).isSpam)
+        assertFalse(com.wisp.app.ml.DeterministicSpamFilter.evaluate(w2, seenContentAuthors = seen).isSpam)
+        val res3 = com.wisp.app.ml.DeterministicSpamFilter.evaluate(w3, seenContentAuthors = seen)
+        assertTrue(res3.isSpam)
+        assertTrue(res3.reasons.contains("duplicate copy-paste flood"))
     }
 }

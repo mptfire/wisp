@@ -29,7 +29,7 @@ object DeterministicSpamFilter {
     private val nostrUriRegex = Regex("""nostr:[0-9a-z]+""", RegexOption.IGNORE_CASE)
 
     private val spamPhraseRegex = Regex(
-        """(?:\b(?:airdrop|giveaway|claim\s+your\s+(?:free|reward|tokens?|btc|eth|sats)|claim\s+(?:up\s+to\s+)?\d+(?:\.\d+)?\s*(?:eth|btc|usdt|sol)|free\s+(?:btc|eth|bitcoin|usdt|crypto|money)|eth\s+(?:drop|claim)|eligible\s+for\s+(?:the\s+)?(?:eth|btc|airdrop|drop|reward)|wallet\s+(?:snapshot|eligibility|claim)|guaranteed\s+(?:profit|returns?)|100x\s+gem|pump\s+signal|dm\s+(?:me\s+)?for\s+promo|whatsapp\s*\+?\d|casino\s+bonus|slot\s+gacor|judi\s+online|togel|betting\s+tips|double\s+your\s+(?:btc|eth|bitcoin|sats)|send\s+\d+\s*(?:btc|eth|sats)\s+get|wallet\s+audit|ai\s+audit)\b|evmnest|evmorbit|https?://(?:t\.me|wa\.me|tinyurl\.com|bit\.ly)/)""",
+        """(?:\b(?:airdrop|giveaway|claim\s+your\s+(?:free|reward|tokens?|btc|eth|sats)|claim\s+(?:up\s+to\s+)?\d+(?:\.\d+)?\s*(?:eth|btc|usdt|sol)|free\s+(?:btc|eth|bitcoin|usdt|crypto|money)|win\s+free\s+(?:eth|btc|crypto)|holiday\s+eth\s+drop|new\s+year\s+eth|xmas\s+eth|eth\s+(?:airdrop|giveaway|drop|claim)|limited\s+new\s+year\s+pool|santa\s+ai\s+checked\s+your\s+wallet|ai\s+scan\s*=\s*ticket|wallet\s+played\s*[—–-]\s*collect|max\s+\d+\s*eth|eligible\s+for\s+(?:the\s+)?(?:eth|btc|airdrop|drop|reward)|wallet\s+(?:snapshot|eligibility|claim)|guaranteed\s+(?:profit|returns?)|100x\s+gem|pump\s+signal|dm\s+(?:me\s+)?for\s+promo|whatsapp\s*\+?\d|casino\s+bonus|slot\s+gacor|judi\s+online|togel|betting\s+tips|double\s+your\s+(?:btc|eth|bitcoin|sats)|send\s+\d+\s*(?:btc|eth|sats)\s+get|wallet\s+audit|ai\s+audit)\b|evmnest|evmorbit(?:\.cc)?|https?://(?:t\.me|wa\.me|tinyurl\.com|bit\.ly)/)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -121,8 +121,32 @@ object DeterministicSpamFilter {
         return count
     }
 
+    private fun isEmojiOrPictograph(cp: Int): Boolean =
+        cp == 0x200D || // ZWJ
+            cp == 0x20E3 || // Combining enclosing keycap
+            cp == 0xFE0E || cp == 0xFE0F || // Text/emoji variation selectors
+            cp in 0x2300..0x23FF || // Misc Technical (watch, hourglass, etc.)
+            cp in 0x2600..0x27BF || // Misc Symbols & Dingbats (sparkles, snowflake, etc.)
+            cp in 0x1F000..0x1FAFF // Mahjong, emoticons, pictographs, supplemental symbols
+
+    private fun stripEmojis(text: String): String {
+        val sb = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            i += Character.charCount(cp)
+            if (isEmojiOrPictograph(cp)) {
+                sb.append(' ')
+            } else {
+                sb.appendCodePoint(cp)
+            }
+        }
+        return sb.toString()
+    }
+
     fun normalizeForDuplicateCheck(content: String): String {
-        return urlRegex.replace(invisibleCharRegex.replace(content, ""), " ")
+        val withoutUrls = urlRegex.replace(invisibleCharRegex.replace(content, ""), " ")
+        return stripEmojis(withoutUrls)
             .replace(whitespaceRegex, " ")
             .trim()
             .lowercase()
