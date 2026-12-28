@@ -20,6 +20,13 @@ data class NappletGame(
 object FireWispNappletCatalog {
     val games: List<NappletGame> = listOf(
         NappletGame(
+            id = "super-dogtoshi-kart",
+            title = "Super Dogtoshi Kart",
+            description = "Offline 60 Hz retro kart racer — Lugano Circuit (Day & Moonlit Night), Dogtoshi vs Catoshi, Mini 2x Class & Block Fort 21 Battle Arena.",
+            iconUrl = "https://napplets.firewisp.de/media/super-dogtoshi-kart.png",
+            naddr = "naddr1qqwxv6tjv4mkjums94eh2ur9wgkkgmm8w3hhx6rf944kzun5qythwumn8ghj7un9d3shjtnxd9ex2amfwdczuer9qyt8wumn8ghj7un9d3shjtnswf5k6ctv9ehx2aqzyq2q3wksfxat3gutjas8ttl7gy7r2gdmammze3xwx42jn86fw8ev5qcyqqqgjwg76zf2q"
+        ),
+        NappletGame(
             id = "wormstr",
             title = "Wormstr (Offline)",
             description = "2.5D turn-based bug artillery by negr0 (MIT) — pass-and-play (2-4 teams), AI, 8 Solo Campaigns & map editor 100% offline. Open in browser for online Nostr multiplayer.",
