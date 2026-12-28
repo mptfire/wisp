@@ -704,12 +704,21 @@ fun UserProfileScreen(
             item {
                 @Suppress("UNUSED_EXPRESSION")
                 nip05Version
+                val isFollowingLive = remember(myFollowList, profilePubkey) {
+                    myFollowList.any { it.pubkey.equals(profilePubkey, ignoreCase = true) }
+                }
                 ProfileHeader(
                     profile = profile,
                     isOwnProfile = isOwnProfile,
-                    isFollowing = isFollowing,
+                    isFollowing = isFollowingLive,
                     onEditProfile = onEditProfile,
-                    onToggleFollow = { viewModel.toggleFollow(contactRepo, relayPool, signer) },
+                    onToggleFollow = {
+                        if (onToggleFollow != null) {
+                            onToggleFollow(profilePubkey)
+                        } else {
+                            viewModel.toggleFollow(contactRepo, relayPool, signer)
+                        }
+                    },
                     nip05Repo = nip05Repo,
                     pubkey = profilePubkey,
                     eventRepo = eventRepo,

@@ -233,11 +233,19 @@ class FeedSubscriptionManager(
 
     fun markLoadingComplete() { _loadingScreenComplete.value = true }
 
-    /** Resolve indexer relays: user's search relays (kind 10007) with default fallback. */
-    private fun getIndexerRelays(): List<String> {
-        val userSearchRelays = keyRepo.getSearchRelays()
-        return userSearchRelays.ifEmpty { RelayConfig.DEFAULT_INDEXER_RELAYS }
-    }
+    /**
+     * Resolve general read safety-net relays for 1st-degree follow feeds:
+     * prioritizes user's own read relays (kind 10002) + general public indexers,
+     * excluding metadata-only relays (purplepag.es, indexer.coracle.social) that
+     * never serve kind:1 notes.
+     */
+    private fun getFollowSafetyNetRelays(excludedUrls: Set<String>): List<String> =
+        selectFollowSafetyNetRelays(
+            userReadRelays = relayPool.getReadRelayUrls(),
+            userSearchRelays = keyRepo.getSearchRelays(),
+            defaultIndexers = RelayConfig.DEFAULT_INDEXER_RELAYS,
+            excludedUrls = excludedUrls
+        )
 
     /** Blocked + bad relay URLs combined for outbox routing exclusion. */
     private fun getExcludedRelayUrls(): Set<String> =
@@ -288,8 +296,11 @@ class FeedSubscriptionManager(
                     eventRepo.resetFeedDisplay()
                     eventRepo.rebuildFeedFromCache()
                     resubscribeFeed()
+                } else if (type == FeedType.EXTENDED_FOLLOWS && prev != FeedType.EXTENDED_FOLLOWS) {
+                    Log.d("RLC", "[FeedSub] switching from $prev to EXTENDED_FOLLOWS — resubscribing with extended authors")
+                    resubscribeFeed()
                 } else {
-                    // Switching from RELAY or between FOLLOWS/EXTENDED/FOR_YOU — main feed still running
+                    // Switching from RELAY or between FOLLOWS/FOR_YOU — 1st-degree feed still running
                     Log.d("RLC", "[FeedSub] setFeedType $prev → $type — filter-only switch, no resubscribe needed, feedSize=${eventRepo.feed.value.size}")
                 }
                 if (type == FeedType.FOR_YOU && prev != FeedType.FOR_YOU) {
@@ -396,7 +407,11 @@ class FeedSubscriptionManager(
     /** Explicit refresh (pull-to-refresh, or tapping Home while already at the top). */
     fun refreshFeed() {
         _isRefreshing.value = true
-        subscribeFeed(refresh = true)
+        if (_feedType.value in setOf(FeedType.FOR_YOU, FeedType.FOLLOWS, FeedType.EXTENDED_FOLLOWS)) {
+            resubscribeFeed(runSupplementaryFetches = true, forceFullCatchup = true)
+        } else {
+            subscribeFeed(refresh = true)
+        }
         refreshJob?.cancel()
         refreshJob = scope.launch {
             delay(3000)
@@ -404,7 +419,7 @@ class FeedSubscriptionManager(
         }
     }
 
-    fun resubscribeFeed(runSupplementaryFetches: Boolean = true) {
+    fun resubscribeFeed(runSupplementaryFetches: Boolean = true, forceFullCatchup: Boolean = false) {
         Log.d("RLC", "[FeedSub] resubscribeFeed() feedType=${_feedType.value} connectedCount=${relayPool.connectedCount.value}")
         val oldSubId = feedSubId
         feedGeneration++
@@ -441,33 +456,36 @@ class FeedSubscriptionManager(
             prefs.getLong(timestampKey, 0L).coerceIn(0L, nowSeconds)
         } else 0L
         val hasCachedEvents = eventRepo.getNewestFeedEventTimestamp() != null
+        val catchupOverlapSeconds = if (forceFullCatchup) 6 * 3600L else 2 * 3600L
         val sinceTimestamp = computeFeedSinceTimestamp(
             nowSeconds = nowSeconds,
             defaultWindowSeconds = defaultWindowSeconds,
             savedFeedTs = savedFeedTs,
-            hasCachedEvents = hasCachedEvents
+            hasCachedEvents = hasCachedEvents,
+            overlapSeconds = catchupOverlapSeconds
         )
-        Log.d("RLC", "[FeedSub] resubscribeFeed: since=$sinceTimestamp (savedFeedTs=$savedFeedTs, followCount=$followCount, windowDays=${defaultWindowSeconds/86400})")
-        val indexerRelays = getIndexerRelays()
+        Log.d("RLC", "[FeedSub] resubscribeFeed: since=$sinceTimestamp (savedFeedTs=$savedFeedTs, overlap=${catchupOverlapSeconds}s, followCount=$followCount)")
         val excludedUrls = getExcludedRelayUrls()
+        val safetyNetRelays = getFollowSafetyNetRelays(excludedUrls)
         val targetedRelays: Set<String> = when (_feedType.value) {
             FeedType.FOR_YOU, FeedType.FOLLOWS, FeedType.EXTENDED_FOLLOWS -> {
                 val cache = extendedNetworkRepo.cachedNetwork.value
                 val firstDegree = contactRepo.getFollowList().map { it.pubkey }
-                val allAuthors = if (cache != null) {
-                    (listOfNotNull(pubkeyHex) + firstDegree + cache.qualifiedPubkeys).distinct()
-                } else {
-                    listOfNotNull(pubkeyHex) + firstDegree
-                }
-                if (allAuthors.isEmpty()) {
+                val authorsToQuery = selectFeedSubscriptionAuthors(
+                    feedType = _feedType.value,
+                    myPubkey = pubkeyHex,
+                    firstDegree = firstDegree,
+                    extendedQualified = cache?.qualifiedPubkeys ?: emptySet()
+                )
+                if (authorsToQuery.isEmpty()) {
                     Log.d("RLC", "[FeedSub] resubscribeFeed: no authors, returning")
                     return
                 }
-                Log.d("RLC", "[FeedSub] resubscribeFeed: ${allAuthors.size} authors, ${indexerRelays.size} indexers, ${excludedUrls.size} excluded")
+                Log.d("RLC", "[FeedSub] resubscribeFeed: ${authorsToQuery.size} authors (${firstDegree.size} follows), ${safetyNetRelays.size} safetyNetRelays, ${excludedUrls.size} excluded")
                 val notesFilter = Filter(kinds = FEED_KINDS, since = sinceTimestamp)
                 outboxRouter.subscribeByAuthors(
-                    feedSubId, allAuthors, notesFilter,
-                    indexerRelays = indexerRelays, blockedUrls = excludedUrls
+                    feedSubId, authorsToQuery, notesFilter,
+                    indexerRelays = safetyNetRelays, blockedUrls = excludedUrls
                 )
             }
             FeedType.RELAY, FeedType.TRENDING -> {
@@ -504,7 +522,7 @@ class FeedSubscriptionManager(
                         val notesFilter = Filter(kinds = FEED_KINDS, since = listSince)
                         val targeted = outboxRouter.subscribeByAuthors(
                             feedSubId, authors, notesFilter,
-                            indexerRelays = indexerRelays, blockedUrls = excludedUrls
+                            indexerRelays = safetyNetRelays, blockedUrls = excludedUrls
                         )
                         val feedEoseTarget = maxOf(3, (connected * 0.3).toInt()).coerceIn(1, targeted.size.coerceAtLeast(1))
                         Log.d("RLC", "[FeedSub] LIST awaiting $feedEoseTarget/$connected EOSEs")
@@ -525,7 +543,7 @@ class FeedSubscriptionManager(
                 val notesFilter = Filter(kinds = FEED_KINDS, since = listSince)
                 outboxRouter.subscribeByAuthors(
                     feedSubId, authors, notesFilter,
-                    indexerRelays = indexerRelays, blockedUrls = excludedUrls
+                    indexerRelays = safetyNetRelays, blockedUrls = excludedUrls
                 )
             }
         }
@@ -574,23 +592,24 @@ class FeedSubscriptionManager(
         if (_feedType.value == FeedType.TRENDING) return  // trending relay sends full ranked set
         isLoadingMore = true
 
-        val indexerRelays = getIndexerRelays()
         val excludedUrls = getExcludedRelayUrls()
+        val safetyNetRelays = getFollowSafetyNetRelays(excludedUrls)
         when (_feedType.value) {
             FeedType.FOR_YOU, FeedType.FOLLOWS, FeedType.EXTENDED_FOLLOWS -> {
                 val oldest = eventRepo.getOldestTimestamp() ?: run { isLoadingMore = false; return }
                 val cache = extendedNetworkRepo.cachedNetwork.value
                 val firstDegree = contactRepo.getFollowList().map { it.pubkey }
-                val allAuthors = if (cache != null) {
-                    (listOfNotNull(pubkeyHex) + firstDegree + cache.qualifiedPubkeys).distinct()
-                } else {
-                    listOfNotNull(pubkeyHex) + firstDegree
-                }
-                if (allAuthors.isEmpty()) { isLoadingMore = false; return }
+                val authorsToQuery = selectFeedSubscriptionAuthors(
+                    feedType = _feedType.value,
+                    myPubkey = pubkeyHex,
+                    firstDegree = firstDegree,
+                    extendedQualified = cache?.qualifiedPubkeys ?: emptySet()
+                )
+                if (authorsToQuery.isEmpty()) { isLoadingMore = false; return }
                 val templateFilter = Filter(kinds = FEED_KINDS, until = oldest - 1, limit = 50)
                 outboxRouter.subscribeByAuthors(
-                    "loadmore", allAuthors, templateFilter,
-                    indexerRelays = indexerRelays, blockedUrls = excludedUrls
+                    "loadmore", authorsToQuery, templateFilter,
+                    indexerRelays = safetyNetRelays, blockedUrls = excludedUrls
                 )
             }
             FeedType.RELAY -> {
@@ -630,7 +649,7 @@ class FeedSubscriptionManager(
                         val templateFilter = Filter(kinds = FEED_KINDS, until = oldest - 1)
                         outboxRouter.subscribeByAuthors(
                             "loadmore", authors, templateFilter,
-                            indexerRelays = indexerRelays, blockedUrls = excludedUrls
+                            indexerRelays = safetyNetRelays, blockedUrls = excludedUrls
                         )
                         val feedBefore = eventRepo.feed.value.toList()
                         subManager.awaitEoseWithTimeout("loadmore")
@@ -650,7 +669,7 @@ class FeedSubscriptionManager(
                 val templateFilter = Filter(kinds = FEED_KINDS, until = oldest - 1)
                 outboxRouter.subscribeByAuthors(
                     "loadmore", authors, templateFilter,
-                    indexerRelays = indexerRelays, blockedUrls = excludedUrls
+                    indexerRelays = safetyNetRelays, blockedUrls = excludedUrls
                 )
             }
             FeedType.TRENDING -> return  // guarded above, but required for exhaustiveness
@@ -1683,9 +1702,67 @@ internal fun computeFeedSinceTimestamp(
     nowSeconds: Long,
     defaultWindowSeconds: Long,
     savedFeedTs: Long,
-    hasCachedEvents: Boolean
+    hasCachedEvents: Boolean,
+    overlapSeconds: Long = 300L
 ): Long {
     val defaultSince = nowSeconds - defaultWindowSeconds
     if (!hasCachedEvents || savedFeedTs <= 0L) return defaultSince
-    return maxOf(savedFeedTs - 5 * 60, defaultSince)
+    return maxOf(savedFeedTs - overlapSeconds.coerceAtLeast(0L), defaultSince)
+}
+
+internal const val MAX_EXTENDED_FEED_AUTHORS = 1_000
+
+/**
+ * Selects the exact author set to subscribe for a feed mode.
+ * Keeps 1st-degree follows (FOLLOWS / FOR_YOU) free of thousands of 2nd-degree WoT
+ * pubkeys so relay filter limits never truncate or drop followed authors' notes.
+ */
+internal fun selectFeedSubscriptionAuthors(
+    feedType: FeedType,
+    myPubkey: String?,
+    firstDegree: List<String>,
+    extendedQualified: Set<String>
+): List<String> {
+    val primary = (listOfNotNull(myPubkey) + firstDegree).distinct()
+    return when (feedType) {
+        FeedType.EXTENDED_FOLLOWS -> {
+            val primarySet = primary.toHashSet()
+            val extra = extendedQualified.asSequence()
+                .filter { it !in primarySet }
+                .take(MAX_EXTENDED_FEED_AUTHORS)
+                .toList()
+            primary + extra
+        }
+        else -> primary
+    }
+}
+
+private val METADATA_ONLY_RELAY_HOSTS = setOf(
+    "purplepag.es",
+    "indexer.coracle.social"
+)
+
+/**
+ * Builds the general-purpose read safety-net relay list for follow feeds:
+ * prioritizes user's own read relays (kind 10002), then fallback indexers/search relays,
+ * stripping metadata-only relays (which do not serve kind:1 notes) and blocked/bad URLs.
+ */
+internal fun selectFollowSafetyNetRelays(
+    userReadRelays: List<String>,
+    userSearchRelays: List<String>,
+    defaultIndexers: List<String>,
+    excludedUrls: Set<String>,
+    maxRelays: Int = 6
+): List<String> {
+    fun isMetadataOnly(url: String): Boolean {
+        val host = url.substringAfter("://").substringBefore("/").substringBefore(":").lowercase()
+        return host in METADATA_ONLY_RELAY_HOSTS
+    }
+    return (userReadRelays + defaultIndexers + userSearchRelays)
+        .asSequence()
+        .map { it.trim().trimEnd('/') }
+        .filter { it.isNotEmpty() && it !in excludedUrls && !isMetadataOnly(it) }
+        .distinct()
+        .take(maxRelays)
+        .toList()
 }

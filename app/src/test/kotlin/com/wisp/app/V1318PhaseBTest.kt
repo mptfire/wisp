@@ -31,7 +31,7 @@ class V1318PhaseBTest {
 
     @Test
     fun nostrblastmasIsPresentAndValidKind35130Napp() {
-        assertEquals(15, FireWispNappletCatalog.games.size)
+        assertEquals(16, FireWispNappletCatalog.games.size)
         val game = FireWispNappletCatalog.games.firstOrNull { it.id == "nostrblastmas" }
         assertNotNull("NOSTRBLASTMAS missing from Arcade catalog", game)
         val decoded = Nip19.decodeNostrUri("nostr:${game!!.naddr}") as? NostrUriData.AddressRef

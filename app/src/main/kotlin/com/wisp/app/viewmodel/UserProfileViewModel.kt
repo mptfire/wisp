@@ -1078,20 +1078,68 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         signer: NostrSigner? = null
     ) {
         val s = signer ?: keyRepo.getKeypair()?.let { LocalSigner(it.privkey, it.pubkey) } ?: return
-        val currentList = contactRepo.getFollowList()
-        val newList = if (contactRepo.isFollowing(targetPubkey)) {
-            Nip02.removeFollow(currentList, targetPubkey)
-        } else {
-            Nip02.addFollow(currentList, targetPubkey)
-        }
+        val targetPk = targetPubkey.trim().lowercase()
+        val wantFollow = !contactRepo.isFollowing(targetPk)
+        val baselineBefore = contactRepo.getFollowList().size
 
-        val tags = Nip02.buildFollowTags(newList)
         viewModelScope.launch {
             try {
-                val event = s.signEvent(kind = 3, content = "", tags = tags)
+                val myPubkey = s.pubkeyHex
+                val urls = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls())
+                    .distinct()
+                    .take(10)
+                if (urls.isNotEmpty()) {
+                    val collected = java.util.Collections.synchronizedList(mutableListOf<NostrEvent>())
+                    try {
+                        relayPool.queryRelays(
+                            urls = urls,
+                            subId = "sync-pfl-${myPubkey.take(8)}",
+                            filters = listOf(Filter(kinds = listOf(3), authors = listOf(myPubkey), limit = 3)),
+                            timeoutMs = 2_500L
+                        ) { re ->
+                            val ev = re.event
+                            if (ev.kind == 3 &&
+                                ev.pubkey.equals(myPubkey, ignoreCase = true) &&
+                                ev.verifySignature()
+                            ) {
+                                collected.add(ev)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {}
+                    val best = synchronized(collected) {
+                        com.wisp.app.repo.FollowSyncGuard.pickNewestFollowEvent(collected, myPubkey)
+                    }
+                    if (best != null) contactRepo.updateFromEvent(best)
+                }
+
+                val currentList = contactRepo.getFollowList()
+                if (contactRepo.isFollowing(targetPk) == wantFollow) {
+                    _isFollowing.value = contactRepo.isFollowing(targetPk)
+                    return@launch
+                }
+                val newList = if (wantFollow) {
+                    Nip02.addFollow(currentList, targetPk)
+                } else {
+                    Nip02.removeFollow(currentList, targetPk)
+                }
+                val baseline = maxOf(baselineBefore, currentList.size)
+                if (com.wisp.app.repo.FollowSyncGuard.isUnsafeShrink(baseline, newList.size)) {
+                    _actionError.tryEmit("Blocked unsafe follow-list shrink ($baseline -> ${newList.size}). Refresh and retry.")
+                    return@launch
+                }
+
+                val tags = Nip02.buildFollowTags(newList)
+                val event = s.signEvent(
+                    kind = 3,
+                    content = contactRepo.getLastContent(),
+                    tags = tags,
+                    createdAt = com.wisp.app.repo.FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
+                )
                 relayPool.sendToWriteRelays(ClientMessage.event(event))
                 contactRepo.updateFromEvent(event)
-                _isFollowing.value = contactRepo.isFollowing(targetPubkey)
+                _isFollowing.value = contactRepo.isFollowing(targetPk)
                 refreshWotMetrics(targetPubkey, _followedBy.value.size)
             } catch (e: CancellationException) {
                 throw e

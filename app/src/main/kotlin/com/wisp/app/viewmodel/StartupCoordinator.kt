@@ -432,29 +432,39 @@ class StartupCoordinator(
             }
         }
 
-        // Incrementally update scoreboard when follow list changes, then re-subscribe feed
+        // Incrementally update scoreboard when follow list changes, debounced so rapid
+        // multi-relay kind:3 updates during startup don't churn the relay pool or feed.
         followWatcherJob = scope.launch {
             var previousFollows = contactRepo.getFollowList().map { it.pubkey }.toSet()
             contactRepo.followList.drop(1).collectLatest { entries ->
+                delay(1_500L)
                 val currentFollows = entries.map { it.pubkey }.toSet()
                 val added = currentFollows - previousFollows
                 val removed = previousFollows - currentFollows
+                if (added.isEmpty() && removed.isEmpty()) return@collectLatest
                 previousFollows = currentFollows
 
                 for (pubkey in removed) relayScoreBoard.removeAuthor(pubkey)
-                for (pubkey in added) {
-                    outboxRouter.requestMissingRelayLists(listOf(pubkey))
-                    delay(500)
-                    relayScoreBoard.addAuthor(pubkey, excludeRelays = getExcludedRelayUrls())
+                if (added.isNotEmpty()) {
+                    outboxRouter.requestMissingRelayLists(added.toList())
+                    delay(500L)
+                    val excluded = getExcludedRelayUrls()
+                    for (pubkey in added) {
+                        relayScoreBoard.addAuthor(pubkey, excludeRelays = excluded)
+                    }
                 }
 
-                if ((added.isNotEmpty() || removed.isNotEmpty()) &&
-                    (feedSub.feedType.value == FeedType.FOR_YOU ||
-                     feedSub.feedType.value == FeedType.FOLLOWS ||
-                     feedSub.feedType.value == FeedType.EXTENDED_FOLLOWS)) {
-                    rebuildRelayPool()
-                    feedSub.resubscribeFeed()
+                val isFollowFeed = feedSub.feedType.value == FeedType.FOR_YOU ||
+                    feedSub.feedType.value == FeedType.FOLLOWS ||
+                    feedSub.feedType.value == FeedType.EXTENDED_FOLLOWS
+                if (isFollowFeed) {
                     feedSub.applyAuthorFilterForFeedType(feedSub.feedType.value)
+                    // Only rebuild the pool & reopen feed subs when new authors were added
+                    // or a bulk unfollow occurred; a single unfollow is already hidden locally.
+                    if (added.isNotEmpty() || removed.size >= 5) {
+                        rebuildRelayPool()
+                        feedSub.resubscribeFeed()
+                    }
                 }
             }
         }

@@ -17,6 +17,7 @@ import com.wisp.app.nostr.Nip88
 import com.wisp.app.relay.OutboxRouter
 import com.wisp.app.relay.RelayPool
 import com.wisp.app.repo.ContactRepository
+import com.wisp.app.repo.FollowSyncGuard
 import com.wisp.app.repo.DmRepository
 import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.MuteRepository
@@ -42,6 +43,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 data class PendingBlockTarget(
@@ -111,61 +114,99 @@ class SocialActionManager(
     val firstFollowCheckDone: StateFlow<Boolean> = _firstFollowCheckDone
 
     private var followCheckJob: Job? = null
+    private val followMutationMutex = Mutex()
 
     fun toggleFollow(pubkey: String) {
         val s = getSigner() ?: return
-        val isCurrentlyFollowing = contactRepo.isFollowing(pubkey)
-        val currentList = contactRepo.getFollowList()
+        val targetPk = pubkey.trim().lowercase()
+        val wasFollowingAtTap = contactRepo.isFollowing(targetPk)
+        val localListAtTap = contactRepo.getFollowList()
 
-        if (!isCurrentlyFollowing && currentList.isEmpty()) {
+        if (!wasFollowingAtTap && localListAtTap.isEmpty()) {
             // Show the dialog immediately so the follow is blocked, then check relays in background.
-            _pendingFirstFollow.value = pubkey
+            _pendingFirstFollow.value = targetPk
             _firstFollowCheckDone.value = false
 
             followCheckJob?.cancel()
             followCheckJob = scope.launch {
-                try {
-                    val relayList = fetchMyFollowListFromRelays()
-                    if (_pendingFirstFollow.value == null) return@launch // user already dismissed
-                    if (!relayList.isNullOrEmpty()) {
-                        // Relay returned an existing follow list — add and publish silently.
+                followMutationMutex.withLock {
+                    try {
+                        val remoteEvent = fetchLatestFollowEventFromRelays(timeoutMs = 5_000L)
+                        if (_pendingFirstFollow.value == null) return@withLock // user already dismissed
+                        val baseList = contactRepo.getFollowList()
+                        if (baseList.isNotEmpty()) {
+                            // Relays returned an existing follow list — add and publish safely.
+                            _pendingFirstFollow.value = null
+                            _firstFollowCheckDone.value = false
+                            if (!contactRepo.isFollowing(targetPk)) {
+                                val newList = Nip02.addFollow(baseList, targetPk)
+                                val tags = Nip02.buildFollowTags(newList)
+                                val event = s.signEvent(
+                                    kind = 3,
+                                    content = remoteEvent?.content ?: contactRepo.getLastContent(),
+                                    tags = tags,
+                                    createdAt = FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
+                                )
+                                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                                contactRepo.updateFromEvent(event)
+                            }
+                        } else {
+                            // Confirmed no existing list — let user decide.
+                            _firstFollowCheckDone.value = true
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
                         _pendingFirstFollow.value = null
                         _firstFollowCheckDone.value = false
-                        val newList = Nip02.addFollow(relayList, pubkey)
-                        val tags = Nip02.buildFollowTags(newList)
-                        val event = s.signEvent(kind = 3, content = "", tags = tags)
-                        relayPool.sendToWriteRelays(ClientMessage.event(event))
-                        contactRepo.updateFromEvent(event)
-                    } else {
-                        // Confirmed no existing list — let user decide.
-                        _firstFollowCheckDone.value = true
+                        emitActionError("Follow", e)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    _pendingFirstFollow.value = null
-                    _firstFollowCheckDone.value = false
-                    emitActionError("Follow", e)
                 }
             }
             return
         }
 
-        val newList = if (isCurrentlyFollowing) {
-            Nip02.removeFollow(currentList, pubkey)
-        } else {
-            Nip02.addFollow(currentList, pubkey)
-        }
-        val tags = Nip02.buildFollowTags(newList)
+        val wantFollow = !wasFollowingAtTap
         scope.launch {
-            try {
-                val event = s.signEvent(kind = 3, content = "", tags = tags)
-                relayPool.sendToWriteRelays(ClientMessage.event(event))
-                contactRepo.updateFromEvent(event)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                emitActionError("Follow update", e)
+            followMutationMutex.withLock {
+                try {
+                    val baselineBefore = contactRepo.getFollowList().size
+                    // Always sync the newest kind:3 across read+write relays before mutating
+                    // so cross-client follows made on web/other devices are never overwritten.
+                    fetchLatestFollowEventFromRelays(timeoutMs = 2_500L)
+                    val latestList = contactRepo.getFollowList()
+                    val currentlyFollowing = contactRepo.isFollowing(targetPk)
+                    if (currentlyFollowing == wantFollow) {
+                        // Remote state already reflects the requested follow/unfollow.
+                        return@withLock
+                    }
+                    val newList = if (wantFollow) {
+                        Nip02.addFollow(latestList, targetPk)
+                    } else {
+                        Nip02.removeFollow(latestList, targetPk)
+                    }
+                    val baseline = maxOf(baselineBefore, latestList.size)
+                    if (FollowSyncGuard.isUnsafeShrink(baseline, newList.size)) {
+                        emitActionError(
+                            "Follow update",
+                            IllegalStateException("Blocked unsafe follow-list shrink ($baseline -> ${newList.size}). Refresh and retry.")
+                        )
+                        return@withLock
+                    }
+                    val tags = Nip02.buildFollowTags(newList)
+                    val event = s.signEvent(
+                        kind = 3,
+                        content = contactRepo.getLastContent(),
+                        tags = tags,
+                        createdAt = FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
+                    )
+                    relayPool.sendToWriteRelays(ClientMessage.event(event))
+                    contactRepo.updateFromEvent(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emitActionError("Follow update", e)
+                }
             }
         }
     }
@@ -177,18 +218,25 @@ class SocialActionManager(
         followCheckJob?.cancel()
         followCheckJob = null
         val s = getSigner() ?: return
-        val currentList = contactRepo.getFollowList()
-        val newList = Nip02.addFollow(currentList, pubkey)
-        val tags = Nip02.buildFollowTags(newList)
         scope.launch {
-            try {
-                val event = s.signEvent(kind = 3, content = "", tags = tags)
-                relayPool.sendToWriteRelays(ClientMessage.event(event))
-                contactRepo.updateFromEvent(event)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                emitActionError("Follow", e)
+            followMutationMutex.withLock {
+                try {
+                    val currentList = contactRepo.getFollowList()
+                    val newList = Nip02.addFollow(currentList, pubkey)
+                    val tags = Nip02.buildFollowTags(newList)
+                    val event = s.signEvent(
+                        kind = 3,
+                        content = contactRepo.getLastContent(),
+                        tags = tags,
+                        createdAt = FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
+                    )
+                    relayPool.sendToWriteRelays(ClientMessage.event(event))
+                    contactRepo.updateFromEvent(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emitActionError("Follow", e)
+                }
             }
         }
     }
@@ -200,35 +248,88 @@ class SocialActionManager(
         followCheckJob = null
     }
 
-    private suspend fun fetchMyFollowListFromRelays(): List<Nip02.FollowEntry>? {
+    /**
+     * Queries both read and write relays for the user's latest kind:3 event, waits for
+     * multi-relay EOSE (or timeout), picks the highest created_at verified event (never
+     * first-responder), and updates [contactRepo] if newer.
+     */
+    private suspend fun fetchLatestFollowEventFromRelays(timeoutMs: Long = 2_500L): NostrEvent? {
         val myPubkey = getUserPubkey() ?: return null
-        val subId = "check-fl-${myPubkey.take(8)}"
-        relayPool.sendToReadRelays(ClientMessage.req(subId, Filter(kinds = listOf(3), authors = listOf(myPubkey), limit = 1)))
-        val result = withTimeoutOrNull(5_000) {
-            contactRepo.followList.first { it.isNotEmpty() }
+        val urls = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls())
+            .distinct()
+            .take(10)
+        if (urls.isEmpty()) return null
+        val collected = java.util.Collections.synchronizedList(mutableListOf<NostrEvent>())
+        val subId = "sync-fl-${myPubkey.take(8)}"
+        try {
+            relayPool.queryRelays(
+                urls = urls,
+                subId = subId,
+                filters = listOf(Filter(kinds = listOf(3), authors = listOf(myPubkey), limit = 3)),
+                timeoutMs = timeoutMs
+            ) { re ->
+                val ev = re.event
+                if (ev.kind == 3 &&
+                    ev.pubkey.equals(myPubkey, ignoreCase = true) &&
+                    ev.verifySignature()
+                ) {
+                    collected.add(ev)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
         }
-        relayPool.closeOnAllRelays(subId)
-        return result
+        val best = synchronized(collected) {
+            FollowSyncGuard.pickNewestFollowEvent(collected, myPubkey)
+        }
+        if (best != null) {
+            contactRepo.updateFromEvent(best)
+        }
+        return best
     }
 
     fun followAll(pubkeys: Set<String>) {
         val s = getSigner() ?: return
-        var currentList = contactRepo.getFollowList()
-        for (pk in pubkeys) {
-            if (!contactRepo.isFollowing(pk)) {
-                currentList = Nip02.addFollow(currentList, pk)
-            }
-        }
-        val tags = Nip02.buildFollowTags(currentList)
+        if (pubkeys.isEmpty()) return
         scope.launch {
-            try {
-                val event = s.signEvent(kind = 3, content = "", tags = tags)
-                relayPool.sendToWriteRelays(ClientMessage.event(event))
-                contactRepo.updateFromEvent(event)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                emitActionError("Follow all", e)
+            followMutationMutex.withLock {
+                try {
+                    val baselineBefore = contactRepo.getFollowList().size
+                    fetchLatestFollowEventFromRelays(timeoutMs = 2_500L)
+                    var currentList = contactRepo.getFollowList()
+                    var changed = false
+                    for (pk in pubkeys) {
+                        val clean = pk.trim().lowercase()
+                        if (clean.isNotEmpty() && !contactRepo.isFollowing(clean)) {
+                            currentList = Nip02.addFollow(currentList, clean)
+                            changed = true
+                        }
+                    }
+                    if (!changed) return@withLock
+                    val baseline = maxOf(baselineBefore, contactRepo.getFollowList().size)
+                    if (FollowSyncGuard.isUnsafeShrink(baseline, currentList.size)) {
+                        emitActionError(
+                            "Follow all",
+                            IllegalStateException("Blocked unsafe follow-list shrink ($baseline -> ${currentList.size}).")
+                        )
+                        return@withLock
+                    }
+                    val tags = Nip02.buildFollowTags(currentList)
+                    val event = s.signEvent(
+                        kind = 3,
+                        content = contactRepo.getLastContent(),
+                        tags = tags,
+                        createdAt = FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
+                    )
+                    relayPool.sendToWriteRelays(ClientMessage.event(event))
+                    contactRepo.updateFromEvent(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emitActionError("Follow all", e)
+                }
             }
         }
     }
