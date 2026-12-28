@@ -103,8 +103,8 @@ class RichContentBareDomainTest {
 
     @Test
     fun `trailing punctuation is preserved as text`() {
-        val segments = parseContent("see jumble.social/notes, please")
-        assertEquals("https://jumble.social/notes", (segments[1] as ContentSegment.InlineLinkSegment).url)
+        val segments = parseContent("see example.social/notes, please")
+        assertEquals("https://example.social/notes", (segments[1] as ContentSegment.InlineLinkSegment).url)
         assertTrue(segments.drop(2).any { it is ContentSegment.TextSegment && it.text.startsWith(",") })
     }
 }

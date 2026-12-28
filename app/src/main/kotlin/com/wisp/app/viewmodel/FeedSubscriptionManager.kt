@@ -535,7 +535,7 @@ class FeedSubscriptionManager(
         // send EOSE. Basing the threshold on total targeted relays (e.g. 38/59) makes
         // it unreachable, causing the 15s timeout to fire every time with a sparse feed.
         // Wait for 3 EOSEs or 30% of connected relays, whichever is higher — this is
-        // achievable when a few key relays (damus.io, primal.net) are connected.
+        // achievable when a few major public relays are connected.
         val connected = relayPool.connectedCount.value
         Log.d("RLC", "[FeedSub] resubscribeFeed() sent to ${targetedRelays.size} relays (connected=$connected), awaiting EOSE...")
         feedEoseJob = scope.launch {

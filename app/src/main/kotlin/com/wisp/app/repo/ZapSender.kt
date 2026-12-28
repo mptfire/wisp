@@ -233,7 +233,7 @@ class ZapSender(
         // 4. Verify the invoice is the one this zap asked for: valid checksum,
         // non-empty payment hash, msat-exact amount, and valid timestamp/expiry.
         // requireDescriptionHash = false allows hosted lightning-address providers
-        // (e.g. primal.net) that either omit tag-23 or bind tag-23 to provider
+        // that either omit tag-23 or bind tag-23 to provider
         // metadata rather than the raw NIP-57 zap request JSON.
         if (!Nip57.isInvoiceAcceptable(
                 bolt11 = bolt11,

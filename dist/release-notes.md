@@ -4,17 +4,18 @@
   - Added an opt-in **Scruple eCash** tab alongside **Lightning (NWC)** inside Wallet, powered by the pinned SIP-0002 post-quantum wallet SDK (`arm64-v8a`, SQIsign Round-3 L1, hardware-Keystore-encrypted per-account storage, mainnet `https://scruple.grownostr.org`).
   - Supports L1 XSL deposits (with QR + live quote watcher), L1 XSL withdrawals, bearer `scashA…` token send/receive, custom federation joins, `grains` ↔ `XSL` unit toggle, `FLAG_SECURE` 24-word recovery phrase viewer, NIP-44 encrypted `kind: 30078` relay backup/restore, `kind: 10022` tip settings publishing, and offline-claimable `kind: 9322` Scruple Tips.
   - Strictly Tor-fail-closed: mint network calls pause automatically with a clear notice whenever Tor is enabled so no clearnet IP can leak.
-- **Nostr Forums (`NIP-7D kind: 11` + `NIP-22 kind: 1111` + `NIP-42 AUTH` + `NIP-70`)**:
-  - Added a **Forums** view under the Chat top-bar selector (`Direct Messages` / `Chat Rooms` / `Forums`) backed by a dedicated, Tor-aware on-demand WebSocket session (zero background overhead, never suppressed by general paywall filters).
+- **Nostr Forums (`NIP-7D kind: 11` + `NIP-22 kind: 1111` + `NIP-42 AUTH` + `NIP-70`) & Flat Chat Tabs**:
+  - Replaced the Chat header dropdown with flat borderless top tabs (**`DMs` | `Forums` | `Chat Rooms`**) backed by a dedicated, Tor-aware on-demand WebSocket session for Forums (zero background overhead, never suppressed by general paywall filters).
   - Preloaded **Fire Wisp Talk** (`wss://talk.firewisp.de`) and **Scruple Talk** (`wss://talk.scruple.money`) plus custom per-account `wss://` forum bookmarks, multi-signal admission status (`Admin` / `Whitelisted` / `NIP-42 Verified` / `Admission Required` with admission gate link), board filters, topic creation, inline replies, `🔥` reactions, own-post NIP-09 deletion, and `nsec1` paste protection.
 - **Arcade Beta — Wormstr (Offline) & NOSTRBLASTMAS (`kind: 35130`, 15 Playable Games)**:
   - Added **Wormstr (Offline)** (2.5D turn-based bug artillery with pass-and-play, AI, 8 Solo Campaigns & map editor) and **NOSTRBLASTMAS** (104 SHA-256 verified assets, neo-arcade vertical shmup) to Fire Wisp Arcade Beta, bringing the offline sandboxed library to 15 games.
 - **Live Streams Parity: Verified Raids, Zap Goals, Top Zappers & Audio Spaces**:
   - Added **NIP-53 Live Stream Raids (`kind: 1312`)** with strict fail-closed host/streamer signature verification (blocking viewer-spoofed raid hijacks), clickable chat raid banners, a 5-second cancellable countdown toast, and a **Start Raid** launcher for hosts.
   - Added **NIP-75 Zap Goal (`kind: 9041`)** progress bars, a collapsible **Top Zappers** leaderboard, live viewer counts (`current_participants` / `total_participants` / chatters), 1-tap **Share stream** (`naddr`), playable ended **VOD (`recording`)** replays + **UPCOMING** badges on profile Streams, and an always-visible **`All | Video | Spaces`** directory filter for Interactive Audio Spaces (`kind: 30312`).
-- **Opt-In NIP-85 Trusted Assertions (`kind: 10040` + `kind: 30382`)**:
+- **Opt-In NIP-85 Trusted Assertions (`kind: 10040` + `kind: 30382`), Profile Actions & Anti-Spam**:
   - Added opt-in **NIP-85 Trusted Assertions** under Settings → Safety & Filters (off by default, Tor-routed, BIP-340 signature verified, 24h local cache, account-isolated) with a 1-tap **Brainstorm** preset (`wss://nip85.brainstorm.world`), custom relay support, and `kind: 10040` provider sync.
   - When enabled, surfaces signed follower counts in place of `∞`, NIP-85 rank badges, and network muter/reporter caution pills on profiles while keeping local SQLite Web of Trust as the primary sovereign default.
+  - Fixed profile header action overflow on narrow screens by keeping **Follow / Unfollow** beside the avatar and placing secondary actions (`DM`, `Zap`, `Scruple`, `Favorites`, `Lists`, `Block`) in a wrapping row underneath with an unmistakable Block button; upgraded local Web of Trust + PoW anti-spam filtering and flat borderless underline tabs across Wallet, Live Streams, Forums, and Chat.
 
 ---
 
@@ -32,7 +33,7 @@
   - Added 1-tap **FireWisp Favorites** heart toggles (`kind: 30000` `firewisp-favorites`) on notes and profiles, clickable **Following / Followers** counts on profiles, a **Compact / Expanded** density toggle on the Notifications top bar, and an **Emoji & Custom Emoji picker** button on New Post, Gallery, and inline Replies.
   - Replaced the top-left mascot ring with the user's own avatar to open the side drawer, and placed the **Wallet** tab directly on the bottom navigation bar (`Home`, `Wallet`, `Live Streams`, `Messages`, `Notifications`).
 - **Protocol, Spam & Security Hardening**:
-  - Added notification kinds `16` (generic reposts) and `1311` (live-chat mentions/replies), Live Streams NSFW filtering (hidden by default), ETH-drop / `evmorbit` deterministic spam rules, dead `wss://nos.lol` removal, Fire Wisp protocol branding (`client` tags + `User-Agent`), and strict NIP-5D manifest/SSRF/CSP/Tor hardening.
+  - Added notification kinds `16` (generic reposts) and `1311` (live-chat mentions/replies), Live Streams NSFW filtering (hidden by default), local Web of Trust + PoW anti-spam filtering, dead `wss://nos.lol` removal, Fire Wisp protocol branding (`client` tags + `User-Agent`), and strict NIP-5D manifest/SSRF/CSP/Tor hardening.
 
 ---
 

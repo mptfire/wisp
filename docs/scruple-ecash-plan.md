@@ -3,7 +3,7 @@
 - **Date:** 2026-12-28
 - **Status:** Scoped & security-reviewed; awaiting owner go-ahead
 - **Reference Sources Inspected:**
-  - `scruple-money/scroop` (`20b5358f`) — Kotlin Android reference implementation (shared codebase lineage)
+  - SIP-0002 Kotlin Android reference implementation (shared codebase lineage)
   - `scruple-money/scruple-mint` (`adb9cc01`, CI pin `60de6ea87e4c3ae42e68d9e229a97ffa522f3bd1`) — Rust SIP-0002 wallet FFI & Kotlin Android SDK (`money.scruple:scruple-cash-android:0.2.0`)
   - `scruple-money/sips` (`sip-0002.md`) — SIP-0002 post-quantum federated eCash & Scruple Tips (`kind: 10022`, `kind: 9322`)
 

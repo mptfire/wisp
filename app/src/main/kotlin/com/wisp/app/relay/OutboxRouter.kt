@@ -15,7 +15,7 @@ class OutboxRouter(
     companion object {
         /**
          * Maximum number of authors per filter in a single REQ.
-         * Big relays (damus.io, nos.social) reject requests where total filter items exceed
+         * Large public relays reject requests where total filter items exceed
          * their limit. Keeping author lists ≤200 per REQ avoids "total filter items too large".
          */
         private const val MAX_AUTHORS_PER_FILTER = 200

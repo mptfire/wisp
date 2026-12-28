@@ -367,7 +367,7 @@ class V1318PhaseBTest {
             created_at = 1_798_450_010L,
             kind = 1,
             tags = emptyList(),
-            content = "🎄✨ Check your eligibility for the seasonal bonus right now! https://rotated-one.cc/?ref=aaa 💰",
+            content = "🎄✨ Check your eligibility for the seasonal bonus right now! https://rotated-one.invalid/?ref=aaa 💰",
             sig = "00".repeat(64)
         )
         val w2 = NostrEvent(
@@ -376,7 +376,7 @@ class V1318PhaseBTest {
             created_at = 1_798_450_011L,
             kind = 1,
             tags = emptyList(),
-            content = "🎁❄️ Check your eligibility for the seasonal bonus right now! https://rotated-two.cc/?ref=bbb 🚀",
+            content = "🎁❄️ Check your eligibility for the seasonal bonus right now! https://rotated-two.invalid/?ref=bbb 🚀",
             sig = "00".repeat(64)
         )
         val w3 = NostrEvent(
@@ -385,7 +385,7 @@ class V1318PhaseBTest {
             created_at = 1_798_450_012L,
             kind = 1,
             tags = emptyList(),
-            content = "🔥🎉 Check your eligibility for the seasonal bonus right now! https://rotated-three.cc/?ref=ccc 💎",
+            content = "🔥🎉 Check your eligibility for the seasonal bonus right now! https://rotated-three.invalid/?ref=ccc 💎",
             sig = "00".repeat(64)
         )
         assertFalse(com.wisp.app.ml.DeterministicSpamFilter.evaluate(w1, seenContentAuthors = seen).isSpam)

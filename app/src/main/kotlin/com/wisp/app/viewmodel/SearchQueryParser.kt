@@ -27,7 +27,7 @@ object SearchQueryParser {
     /**
      * Returns the target a query refers to, or null for plain text search.
      * Accepts bare entities, `nostr:` URIs, web links that embed an entity
-     * (njump.me, primal.net/e/..., etc), NIP-05 addresses, or pure `#hashtag`s.
+     * (njump.me, web Nostr gateway links, etc), NIP-05 addresses, or pure `#hashtag`s.
      */
     fun parse(query: String): DirectTarget? {
         val trimmed = query.trim()
