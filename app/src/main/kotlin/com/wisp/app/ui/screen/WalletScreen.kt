@@ -199,6 +199,7 @@ fun WalletScreen(
     onBack: () -> Unit,
     scrupleRepo: com.wisp.app.repo.scruple.ScrupleRepository? = null,
     scrupleTipManager: com.wisp.app.viewmodel.ScrupleTipManager? = null,
+    scrupleTipReceiver: com.wisp.app.viewmodel.ScrupleTipReceiver? = null,
     userPubkey: String? = null,
     signer: com.wisp.app.nostr.NostrSigner? = null
 ) {
@@ -344,6 +345,7 @@ fun WalletScreen(
             ScrupleWalletTabContent(
                 scrupleRepo = scrupleRepo,
                 scrupleTipManager = scrupleTipManager,
+                scrupleTipReceiver = scrupleTipReceiver,
                 eventRepo = viewModel.eventRepo,
                 relayPool = viewModel.relayPool,
                 userPubkey = userPubkey,

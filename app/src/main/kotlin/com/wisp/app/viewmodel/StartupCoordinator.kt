@@ -660,6 +660,7 @@ class StartupCoordinator(
         // Replaceable events (one per kind per author):
         val replaceableKinds = listOf(
             0, 3, 10002, 10050, 10007, 10006,
+            com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG,
             Nip51.KIND_FAVORITE_RELAYS, Nip51.KIND_MUTE_LIST, Nip51.KIND_PIN_LIST,
             Nip51.KIND_BOOKMARK_LIST, Blossom.KIND_SERVER_LIST,
             Nip51.KIND_SIMPLE_GROUPS, Nip51.KIND_INTERESTS, Nip30.KIND_USER_EMOJI_LIST
@@ -885,6 +886,23 @@ class StartupCoordinator(
         // Notifications come from OUR inbox relays only — no pool-wide read
         // broadcast, no scored-relay safety net.
         outboxRouter.subscribeToUserInboxStrict("notif", myPubkey, notifFilters)
+
+        // Dedicated Scruple Tips (kind:9322) subscription on relays advertised in our kind:10022
+        // config (falling back to read relays) so tips sent to non-NIP-65 tip relays still arrive.
+        val tipConfigRelays = eventRepo.getScrupleTipConfig(myPubkey)?.relays.orEmpty()
+        if (tipConfigRelays.isNotEmpty()) {
+            val tipsReqMsg = ClientMessage.req(
+                "tips",
+                Filter(
+                    kinds = listOf(com.wisp.app.nostr.NipScrupleTips.KIND),
+                    pTags = listOf(myPubkey),
+                    limit = 100
+                )
+            )
+            for (url in tipConfigRelays) {
+                relayPool.sendToRelayOrEphemeral(url, tipsReqMsg)
+            }
+        }
 
         // Fetch private zap receipts from DM relays
         if (relayPool.hasDmRelays()) {

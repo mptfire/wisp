@@ -4,9 +4,15 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,8 +42,10 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
@@ -60,6 +68,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +83,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.wisp.app.R
@@ -87,10 +97,16 @@ import com.wisp.app.repo.scruple.ScrupleTxKind
 import com.wisp.app.repo.scruple.formatFederationHost
 import com.wisp.app.repo.scruple.formatGrains
 import com.wisp.app.ui.component.ProfilePicture
+import com.wisp.app.ui.component.QrCodeDecoder
+import com.wisp.app.ui.component.QrScanner
 import com.wisp.app.ui.component.SecureWhileVisible
 import com.wisp.app.ui.component.generateQrBitmap
 import com.wisp.app.viewmodel.ScrupleTipManager
+import com.wisp.app.viewmodel.ScrupleTipReceiver
 import com.wisp.app.viewmodel.ScrupleWalletController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val ScrupleAccent = Color(0xFF059669)
 private val ScrupleWarnAmber = Color(0xFFB45309)
@@ -100,6 +116,7 @@ private val ScrupleErrRed = Color(0xFFDC2626)
 fun ScrupleWalletTabContent(
     scrupleRepo: ScrupleRepository,
     scrupleTipManager: ScrupleTipManager,
+    scrupleTipReceiver: ScrupleTipReceiver? = null,
     eventRepo: EventRepository,
     relayPool: RelayPool,
     userPubkey: String?,
@@ -107,8 +124,14 @@ fun ScrupleWalletTabContent(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val controller = remember(scrupleRepo, relayPool, eventRepo, userPubkey) {
-        ScrupleWalletController(context.applicationContext, scrupleRepo, relayPool, eventRepo) { userPubkey }
+    val controller = remember(scrupleRepo, relayPool, eventRepo, scrupleTipReceiver, userPubkey) {
+        ScrupleWalletController(
+            context.applicationContext,
+            scrupleRepo,
+            relayPool,
+            eventRepo,
+            scrupleTipReceiver
+        ) { userPubkey }
     }
     DisposableEffect(controller) {
         onDispose { controller.dispose() }
@@ -147,10 +170,19 @@ fun ScrupleWalletTabContent(
         Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
     }
 
+    val totalGrains = snapshot?.totalUnspent?.value ?: 0L
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(ui.activeQuote?.quoteId, ui.lastBearerToken) {
+        if (ui.activeQuote != null || ui.lastBearerToken != null) {
+            scrollState.animateScrollTo(0)
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -288,7 +320,6 @@ fun ScrupleWalletTabContent(
                 }
             }
         } else {
-            val totalGrains = snapshot?.totalUnspent?.value ?: 0L
             // Balance hero card
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -482,6 +513,54 @@ fun ScrupleWalletTabContent(
                                 Text("Copy Token")
                             }
                             TextButton(onClick = { controller.clearBearerToken() }) { Text("Done") }
+                        }
+                    }
+                }
+            }
+
+            if (ui.unclaimedTipCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ScrupleAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ScrupleAccent.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_scruple_symbol),
+                            contentDescription = null,
+                            tint = ScrupleAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${ui.unclaimedTipCount} unclaimed Scruple tip${if (ui.unclaimedTipCount == 1) "" else "s"}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (torActive) {
+                                    "${formatGrains(ui.unclaimedTipGrains)} waiting — pause Tor to claim"
+                                } else {
+                                    "${formatGrains(ui.unclaimedTipGrains)} ready to claim into your wallet"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!torActive) {
+                            Button(
+                                onClick = { controller.claimUnclaimedTips() },
+                                enabled = !ui.busy && isConnected,
+                                colors = ButtonDefaults.buttonColors(containerColor = ScrupleAccent, contentColor = Color.White)
+                            ) {
+                                Text("Claim")
+                            }
                         }
                     }
                 }
@@ -767,76 +846,258 @@ fun ScrupleWalletTabContent(
 
     if (showDepositDialog) {
         var amountStr by remember { mutableStateOf("10000") }
+        var isRequesting by remember { mutableStateOf(false) }
+        var depositError by remember { mutableStateOf<String?>(null) }
+        val amt = amountStr.toLongOrNull() ?: 0L
         AlertDialog(
-            onDismissRequest = { showDepositDialog = false },
+            onDismissRequest = { if (!isRequesting) showDepositDialog = false },
             title = { Text("Deposit XSL → eCash") },
             text = {
-                OutlinedTextField(
-                    value = amountStr,
-                    onValueChange = { amountStr = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Amount (grains)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = amountStr,
+                        onValueChange = {
+                            amountStr = it.filter { ch -> ch.isDigit() }
+                            depositError = null
+                        },
+                        enabled = !isRequesting,
+                        label = { Text("Amount (grains)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isRequesting) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = ScrupleAccent
+                            )
+                            Text(
+                                text = "Requesting L1 deposit address…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    depositError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = ScrupleErrRed)
+                    }
+                }
             },
             confirmButton = {
-                Button(onClick = {
-                    val amt = amountStr.toLongOrNull() ?: 0L
-                    showDepositDialog = false
-                    controller.requestDeposit(amt)
-                }) { Text("Get Address") }
+                Button(
+                    onClick = {
+                        isRequesting = true
+                        depositError = null
+                        controller.requestDeposit(
+                            amountGrains = amt,
+                            onSuccess = {
+                                isRequesting = false
+                                showDepositDialog = false
+                            },
+                            onError = { err ->
+                                isRequesting = false
+                                depositError = err
+                            }
+                        )
+                    },
+                    enabled = amt > 0L && !isRequesting
+                ) { Text(if (isRequesting) "Requesting…" else "Get Address") }
             },
-            dismissButton = { TextButton(onClick = { showDepositDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { showDepositDialog = false },
+                    enabled = !isRequesting
+                ) { Text("Cancel") }
+            }
         )
     }
 
     if (showWithdrawDialog) {
         var address by remember { mutableStateOf("") }
         var amountStr by remember { mutableStateOf("") }
+        var isWithdrawing by remember { mutableStateOf(false) }
+        var withdrawError by remember { mutableStateOf<String?>(null) }
+        var showAddressScanner by remember { mutableStateOf(false) }
+        val amt = amountStr.toLongOrNull() ?: 0L
+        val exceedsBalance = amt > totalGrains
         AlertDialog(
-            onDismissRequest = { showWithdrawDialog = false },
+            onDismissRequest = { if (!isWithdrawing) showWithdrawDialog = false },
             title = { Text("Withdraw eCash → L1 XSL") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Available: ${formatGrains(totalGrains)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedTextField(
                         value = address,
-                        onValueChange = { address = it },
+                        onValueChange = {
+                            address = it
+                            withdrawError = null
+                        },
+                        enabled = !isWithdrawing,
                         label = { Text("Scruple L1 Address (xsl1…)") },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showAddressScanner = true },
+                                enabled = !isWithdrawing
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCodeScanner,
+                                    contentDescription = "Scan L1 address QR",
+                                    tint = ScrupleAccent
+                                )
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = amountStr,
-                        onValueChange = { amountStr = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = {
+                            amountStr = it.filter { ch -> ch.isDigit() }
+                            withdrawError = null
+                        },
+                        enabled = !isWithdrawing,
                         label = { Text("Amount (grains)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (exceedsBalance) {
+                        Text(
+                            text = "Amount exceeds available balance (${formatGrains(totalGrains)}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ScrupleErrRed
+                        )
+                    }
+                    if (isWithdrawing) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = ScrupleAccent
+                            )
+                            Text(
+                                text = "Submitting L1 withdrawal…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    withdrawError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = ScrupleErrRed)
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val amt = amountStr.toLongOrNull() ?: 0L
-                    controller.withdrawToL1(address, amt) { showWithdrawDialog = false }
-                }) { Text("Withdraw") }
+                Button(
+                    onClick = {
+                        isWithdrawing = true
+                        withdrawError = null
+                        controller.withdrawToL1(
+                            address = address,
+                            amountGrains = amt,
+                            onSuccess = {
+                                isWithdrawing = false
+                                showWithdrawDialog = false
+                            },
+                            onError = { err ->
+                                isWithdrawing = false
+                                withdrawError = err
+                            }
+                        )
+                    },
+                    enabled = address.isNotBlank() && amt > 0L && !exceedsBalance && !isWithdrawing
+                ) { Text(if (isWithdrawing) "Withdrawing…" else "Withdraw") }
             },
-            dismissButton = { TextButton(onClick = { showWithdrawDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { showWithdrawDialog = false },
+                    enabled = !isWithdrawing
+                ) { Text("Cancel") }
+            }
         )
+
+        if (showAddressScanner) {
+            Dialog(onDismissRequest = { showAddressScanner = false }) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Scan Scruple L1 Address QR",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        QrScanner(
+                            onResult = { raw ->
+                                showAddressScanner = false
+                                val cleaned = raw.trim()
+                                    .removePrefix("scruple:")
+                                    .removePrefix("SCRUPLE:")
+                                    .removePrefix("xsl:")
+                                    .removePrefix("XSL:")
+                                    .substringBefore("?")
+                                    .trim()
+                                address = cleaned
+                                withdrawError = if (scrupleRepo.isValidL1Address(cleaned)) null
+                                else "Scanned QR is not a valid Scruple L1 address (xsl1…)."
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(320.dp),
+                            promptText = "Point camera at an xsl1… L1 address QR code"
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { showAddressScanner = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showSendDialog) {
         var amountStr by remember { mutableStateOf("") }
         var memo by remember { mutableStateOf("") }
+        var isSending by remember { mutableStateOf(false) }
+        var sendError by remember { mutableStateOf<String?>(null) }
+        val amt = amountStr.toLongOrNull() ?: 0L
+        val exceedsBalance = amt > totalGrains
         AlertDialog(
-            onDismissRequest = { showSendDialog = false },
+            onDismissRequest = { if (!isSending) showSendDialog = false },
             title = { Text("Send Bearer Token (scashA…)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Available: ${formatGrains(totalGrains)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedTextField(
                         value = amountStr,
-                        onValueChange = { amountStr = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = {
+                            amountStr = it.filter { ch -> ch.isDigit() }
+                            sendError = null
+                        },
+                        enabled = !isSending,
                         label = { Text("Amount (grains)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
@@ -845,81 +1106,318 @@ fun ScrupleWalletTabContent(
                     OutlinedTextField(
                         value = memo,
                         onValueChange = { memo = it },
+                        enabled = !isSending,
                         label = { Text("Memo (optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (exceedsBalance) {
+                        Text(
+                            text = "Amount exceeds available balance (${formatGrains(totalGrains)}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ScrupleErrRed
+                        )
+                    }
+                    if (isSending) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = ScrupleAccent
+                            )
+                            Text(
+                                text = "Creating bearer token…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    sendError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = ScrupleErrRed)
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val amt = amountStr.toLongOrNull() ?: 0L
-                    showSendDialog = false
-                    controller.sendBearerToken(amt, memo)
-                }) { Text("Create Token") }
+                Button(
+                    onClick = {
+                        isSending = true
+                        sendError = null
+                        controller.sendBearerToken(
+                            amountGrains = amt,
+                            memo = memo,
+                            onSuccess = {
+                                isSending = false
+                                showSendDialog = false
+                            },
+                            onError = { err ->
+                                isSending = false
+                                sendError = err
+                            }
+                        )
+                    },
+                    enabled = amt > 0L && !exceedsBalance && !isSending
+                ) { Text(if (isSending) "Creating…" else "Create Token") }
             },
-            dismissButton = { TextButton(onClick = { showSendDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { showSendDialog = false },
+                    enabled = !isSending
+                ) { Text("Cancel") }
+            }
         )
     }
 
     if (showReceiveDialog) {
         var tokenText by remember { mutableStateOf("") }
+        var isClaiming by remember { mutableStateOf(false) }
+        var claimError by remember { mutableStateOf<String?>(null) }
+        var showQrScanner by remember { mutableStateOf(false) }
+        val receiveScope = rememberCoroutineScope()
+
+        fun applyScannedPayload(rawValue: String) {
+            val extracted = scrupleRepo.extractToken(rawValue)
+                ?: rawValue.trim().takeIf { it.startsWith("scashA") }
+            if (extracted != null) {
+                tokenText = extracted
+                claimError = null
+            } else {
+                claimError = "No scashA… Scruple token found in QR code."
+            }
+        }
+
+        val qrImageLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.GetContent()
+        ) { uri: Uri? ->
+            uri ?: return@rememberLauncherForActivityResult
+            claimError = null
+            receiveScope.launch {
+                val decoded = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            ImageDecoder.decodeBitmap(
+                                ImageDecoder.createSource(context.contentResolver, uri)
+                            ) { decoder, _, _ ->
+                                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            }
+                        } else {
+                            @Suppress("DEPRECATION")
+                            MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                        }
+                        try {
+                            QrCodeDecoder.decodeBitmap(bitmap)
+                        } finally {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                        }
+                    }.getOrNull()
+                }
+                if (decoded != null) {
+                    applyScannedPayload(decoded)
+                } else {
+                    claimError = "Could not read a QR code from that image."
+                }
+            }
+        }
+
         val preview = remember(tokenText) {
             val extracted = scrupleRepo.extractToken(tokenText) ?: tokenText.trim()
             if (extracted.startsWith("scashA")) scrupleRepo.inspectToken(extracted) else null
         }
         AlertDialog(
-            onDismissRequest = { showReceiveDialog = false },
+            onDismissRequest = { if (!isClaiming) showReceiveDialog = false },
             title = { Text("Receive Bearer Token") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = tokenText,
-                        onValueChange = { tokenText = it },
-                        label = { Text("Paste scashA… token") },
+                        onValueChange = {
+                            tokenText = it
+                            claimError = null
+                        },
+                        enabled = !isClaiming,
+                        label = { Text("Paste or scan scashA… token") },
                         minLines = 3,
                         maxLines = 5,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { showQrScanner = true },
+                            enabled = !isClaiming,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Scan QR", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { qrImageLauncher.launch("image/*") },
+                            enabled = !isClaiming,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("From Image", maxLines = 1)
+                        }
+                    }
                     if (preview != null) {
+                        val host = formatFederationHost(preview.gatewayUrl)
                         Text(
-                            text = "Valid token: ${formatGrains(preview.totalAmount.value)} (${preview.notes.size} note${if (preview.notes.size == 1) "" else "s"})",
+                            text = buildString {
+                                append("Valid token: ${formatGrains(preview.totalAmount.value)} (${preview.notes.size} note${if (preview.notes.size == 1) "" else "s"})")
+                                if (!host.isNullOrBlank()) append(" · $host")
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = ScrupleAccent
+                        )
+                        if (preview.memo.isNotBlank()) {
+                            Text(
+                                text = "Memo: ${preview.memo}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (isClaiming) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = ScrupleAccent
+                            )
+                            Text(
+                                text = "Claiming from mint…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    claimError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ScrupleErrRed
                         )
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = { controller.receiveBearerToken(tokenText) { showReceiveDialog = false } },
-                    enabled = tokenText.isNotBlank()
-                ) { Text("Claim") }
+                    onClick = {
+                        isClaiming = true
+                        claimError = null
+                        controller.receiveBearerToken(
+                            rawText = tokenText,
+                            onSuccess = {
+                                isClaiming = false
+                                showReceiveDialog = false
+                            },
+                            onError = { err ->
+                                isClaiming = false
+                                claimError = err
+                            }
+                        )
+                    },
+                    enabled = tokenText.isNotBlank() && !isClaiming
+                ) {
+                    Text(if (isClaiming) "Claiming…" else "Claim")
+                }
             },
-            dismissButton = { TextButton(onClick = { showReceiveDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { showReceiveDialog = false },
+                    enabled = !isClaiming
+                ) { Text("Cancel") }
+            }
         )
+
+        if (showQrScanner) {
+            Dialog(onDismissRequest = { showQrScanner = false }) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Scan Scruple Token QR",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        QrScanner(
+                            onResult = { value ->
+                                showQrScanner = false
+                                applyScannedPayload(value)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(320.dp),
+                            promptText = "Point camera at a Scruple eCash QR code"
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { showQrScanner = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showTipDialog) {
         var recipientInput by remember { mutableStateOf("") }
         var amountStr by remember { mutableStateOf("100") }
         var message by remember { mutableStateOf("") }
+        var isSendingTip by remember { mutableStateOf(false) }
         var tipError by remember { mutableStateOf<String?>(null) }
+        val amt = amountStr.toLongOrNull() ?: 0L
+        val exceedsBalance = amt > totalGrains
         AlertDialog(
-            onDismissRequest = { showTipDialog = false },
+            onDismissRequest = { if (!isSendingTip) showTipDialog = false },
             title = { Text("Send Scruple Tip (kind:9322)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Available: ${formatGrains(totalGrains)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedTextField(
                         value = recipientInput,
                         onValueChange = { recipientInput = it; tipError = null },
+                        enabled = !isSendingTip,
                         label = { Text("Recipient npub or hex pubkey") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = amountStr,
-                        onValueChange = { amountStr = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = { amountStr = it.filter { ch -> ch.isDigit() }; tipError = null },
+                        enabled = !isSendingTip,
                         label = { Text("Amount (grains)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
@@ -928,68 +1426,154 @@ fun ScrupleWalletTabContent(
                     OutlinedTextField(
                         value = message,
                         onValueChange = { message = it },
+                        enabled = !isSendingTip,
                         label = { Text("Message (optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (exceedsBalance) {
+                        Text(
+                            text = "Amount exceeds available balance (${formatGrains(totalGrains)}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ScrupleErrRed
+                        )
+                    }
+                    if (isSendingTip) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = ScrupleAccent
+                            )
+                            Text(
+                                text = "Sending Scruple tip…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     tipError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = ScrupleErrRed) }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val trimmed = recipientInput.trim()
-                    val pubkeyHex = when {
-                        trimmed.startsWith("npub1", ignoreCase = true) ->
-                            (com.wisp.app.nostr.Nip19.decodeNostrUri("nostr:$trimmed") as? com.wisp.app.nostr.NostrUriData.ProfileRef)?.pubkey
-                        Regex("^[0-9a-fA-F]{64}$").matches(trimmed) -> trimmed.lowercase()
-                        else -> null
-                    }
-                    val amt = amountStr.toLongOrNull() ?: 0L
-                    if (pubkeyHex == null) {
-                        tipError = "Enter a valid npub1… or 64-char hex pubkey."
-                    } else if (amt <= 0L) {
-                        tipError = "Enter a positive grain amount."
-                    } else {
-                        scrupleTipManager.sendTip(
-                            recipientPubkey = pubkeyHex,
-                            amountGrains = amt,
-                            message = message.trim()
-                        ) { ok, err ->
-                            if (ok) {
-                                showTipDialog = false
-                                Toast.makeText(context, "Sent ${formatGrains(amt)} tip!", Toast.LENGTH_SHORT).show()
-                            } else {
-                                tipError = err ?: "Tip failed"
+                Button(
+                    onClick = {
+                        val trimmed = recipientInput.trim()
+                        val pubkeyHex = when {
+                            trimmed.startsWith("npub1", ignoreCase = true) ->
+                                (com.wisp.app.nostr.Nip19.decodeNostrUri("nostr:$trimmed") as? com.wisp.app.nostr.NostrUriData.ProfileRef)?.pubkey
+                            Regex("^[0-9a-fA-F]{64}$").matches(trimmed) -> trimmed.lowercase()
+                            else -> null
+                        }
+                        if (pubkeyHex == null) {
+                            tipError = "Enter a valid npub1… or 64-char hex pubkey."
+                        } else if (amt <= 0L) {
+                            tipError = "Enter a positive grain amount."
+                        } else if (exceedsBalance) {
+                            tipError = "Amount exceeds available balance (${formatGrains(totalGrains)})."
+                        } else {
+                            isSendingTip = true
+                            tipError = null
+                            scrupleTipManager.sendTip(
+                                recipientPubkey = pubkeyHex,
+                                amountGrains = amt,
+                                message = message.trim()
+                            ) { ok, err ->
+                                isSendingTip = false
+                                if (ok) {
+                                    showTipDialog = false
+                                    Toast.makeText(context, "Sent ${formatGrains(amt)} tip!", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    tipError = err ?: "Tip failed"
+                                }
                             }
                         }
-                    }
-                }) { Text("Send Tip") }
+                    },
+                    enabled = recipientInput.isNotBlank() && amt > 0L && !exceedsBalance && !isSendingTip
+                ) { Text(if (isSendingTip) "Sending…" else "Send Tip") }
             },
-            dismissButton = { TextButton(onClick = { showTipDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { showTipDialog = false },
+                    enabled = !isSendingTip
+                ) { Text("Cancel") }
+            }
         )
     }
 
     if (showAddFedDialog) {
         var fedUrl by remember { mutableStateOf("") }
+        var isJoining by remember { mutableStateOf(false) }
+        var joinError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
-            onDismissRequest = { showAddFedDialog = false },
+            onDismissRequest = { if (!isJoining) showAddFedDialog = false },
             title = { Text("Join Scruple Federation") },
             text = {
-                OutlinedTextField(
-                    value = fedUrl,
-                    onValueChange = { fedUrl = it },
-                    label = { Text("Federation HTTPS URL") },
-                    placeholder = { Text("https://scruple.grownostr.org") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = fedUrl,
+                        onValueChange = {
+                            fedUrl = it
+                            joinError = null
+                        },
+                        enabled = !isJoining,
+                        label = { Text("Federation HTTPS URL") },
+                        placeholder = { Text("https://scruple.grownostr.org") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isJoining) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = ScrupleAccent
+                            )
+                            Text(
+                                text = "Joining federation…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    joinError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = ScrupleErrRed)
+                    }
+                }
             },
             confirmButton = {
-                Button(onClick = {
-                    controller.joinFederation(fedUrl, signer) { showAddFedDialog = false }
-                }, enabled = fedUrl.isNotBlank()) { Text("Join") }
+                Button(
+                    onClick = {
+                        isJoining = true
+                        joinError = null
+                        controller.joinFederation(
+                            url = fedUrl,
+                            signer = signer,
+                            onSuccess = {
+                                isJoining = false
+                                showAddFedDialog = false
+                            },
+                            onError = { err ->
+                                isJoining = false
+                                joinError = err
+                            }
+                        )
+                    },
+                    enabled = fedUrl.isNotBlank() && !isJoining
+                ) { Text(if (isJoining) "Joining…" else "Join") }
             },
-            dismissButton = { TextButton(onClick = { showAddFedDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { showAddFedDialog = false },
+                    enabled = !isJoining
+                ) { Text("Cancel") }
+            }
         )
     }
 

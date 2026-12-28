@@ -133,28 +133,39 @@ class ScrupleTipReceiver(
                 message = "",
                 salt = salt?.trim()?.lowercase()?.takeIf { it.length == 64 }
             )
-            val amount = claimTipInternal(tip, myPubkey)
-            if (amount != null) RedeemResult.Redeemed(amount)
-            else RedeemResult.AlreadyRedeemed
+            claimTipInternal(tip, myPubkey)
+        } catch (e: ScrupleTorBlockedException) {
+            RedeemResult.Failed(e.message ?: ScrupleTorBlockedException().message!!)
         } catch (e: Exception) {
-            RedeemResult.Failed(e.message ?: "Could not redeem tip")
+            val msg = e.message ?: "Could not redeem tip"
+            val lower = msg.lowercase()
+            if ("already" in lower && ("spent" in lower || "claimed" in lower || "redeemed" in lower)) {
+                mutex.withLock { markEventClaimedLocked(myPubkey, eventId) }
+                RedeemResult.AlreadyRedeemed
+            } else {
+                RedeemResult.Failed(msg)
+            }
         } finally {
             _claimingEventIds.update { it - eventId }
             inFlight.remove(eventId)
         }
     }
 
-    private suspend fun claimTipInternal(tip: NipScrupleTips.ScrupleTip, myPubkey: String): Long? {
-        val mySqisignPk = scrupleRepo.sqisignPubkeyHex ?: return null
+    private suspend fun claimTipInternal(tip: NipScrupleTips.ScrupleTip, myPubkey: String): RedeemResult {
+        val mySqisignPk = scrupleRepo.sqisignPubkeyHex ?: return RedeemResult.NoWallet
         val joinedFeds = scrupleRepo.joinedFedIds.map { it.lowercase() }.toSet()
-        val info = scrupleRepo.inspectToken(tip.token) ?: return null
+        val info = scrupleRepo.inspectToken(tip.token)
+            ?: return RedeemResult.Failed("Invalid Scruple token")
+        if (tip.fedId.lowercase() !in joinedFeds) {
+            return RedeemResult.Failed("Join this tip's Scruple federation in Wallet first")
+        }
         val valid = NipScrupleTips.validateForRecipient(
             tip = tip,
             info = info,
             recipientScruplePk = mySqisignPk,
             acceptedFedIds = joinedFeds,
             contextVerifier = money.scruple.ecash.ScrupleToken::verifyContext
-        ) ?: return null
+        ) ?: return RedeemResult.Failed("Tip does not match this wallet's Scruple key")
         val claimKeys = NipScrupleTips.claimKeys(tip.fedId, valid)
         val alreadyClaimed = mutex.withLock {
             val prev = readClaimed(myPubkey)
@@ -162,7 +173,7 @@ class ScrupleTipReceiver(
         }
         if (alreadyClaimed) {
             mutex.withLock { markEventClaimedLocked(myPubkey, tip.eventId) }
-            return null
+            return RedeemResult.AlreadyRedeemed
         }
 
         val receipt = scrupleRepo.receive(
@@ -187,7 +198,7 @@ class ScrupleTipReceiver(
                 targetEventId = tip.targetEventId
             )
         )
-        return receivedGrains
+        return RedeemResult.Redeemed(receivedGrains)
     }
 
     private fun prefs(pubkeyHex: String) =

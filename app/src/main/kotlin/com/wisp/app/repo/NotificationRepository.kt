@@ -19,6 +19,9 @@ import com.wisp.app.nostr.NotificationGroup
 import com.wisp.app.nostr.NotificationSummary
 import com.wisp.app.nostr.NotificationType
 import com.wisp.app.nostr.ZapEntry
+import money.scruple.ecash.ScrupleToken
+import money.scruple.ecash.TokenInfo
+import money.scruple.ecash.TokenLockInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -68,6 +71,29 @@ class NotificationRepository(
 
     private val flatItems = mutableListOf<FlatNotificationItem>()
     private val flatItemIds = mutableSetOf<String>()
+    private val countedScrupleNoteKeys = mutableSetOf<String>()
+
+    /** Offline decoder for `kind:9322` `scashA...` tokens; injectable for JVM unit tests. */
+    internal var scrupleTokenInspector: (String) -> TokenInfo? = { token ->
+        try {
+            ScrupleToken.inspectOrNull(token)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Offline verifier for `kind:9322` `salt` attribution; injectable for JVM unit tests. */
+    internal var scrupleContextVerifier: (String, String, String) -> Boolean = { token, ctxHash, salt ->
+        try {
+            ScrupleToken.verifyContext(token, ctxHash, salt)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    internal var scrupleBlake3: (ByteArray) -> String = { data ->
+        ScrupleToken.blake3Hex(data)
+    }
     private val _flatNotifications = MutableStateFlow<List<FlatNotificationItem>>(emptyList())
     val flatNotifications: StateFlow<List<FlatNotificationItem>> = _flatNotifications
 
@@ -338,6 +364,18 @@ class NotificationRepository(
         // the main thread — long enough to trip the input-dispatch ANR.
         if (event.kind == 1 || event.kind == Nip22.KIND_COMMENT) warmSpamScore(event)
 
+        // Cryptographically decode & verify kind:9322 Scruple Tip tokens off-lock so native
+        // FFI never stalls main-thread lock holders and spoofed tags cannot fake notifications.
+        val prevalidatedScrupleTip = if (event.kind == NipScrupleTips.KIND) {
+            prevalidateScrupleTipEvent(
+                event = event,
+                myPubkey = myPubkey,
+                tokenInspector = scrupleTokenInspector,
+                contextVerifier = scrupleContextVerifier,
+                blake3Fn = scrupleBlake3
+            ) ?: return
+        } else null
+
         synchronized(lock) {
             // Atomic check-then-put inside lock to prevent race when the same
             // event arrives from multiple relays concurrently (e.g. user-engage
@@ -357,7 +395,7 @@ class NotificationRepository(
                 7 -> mergeReaction(event)
                 1, Nip22.KIND_COMMENT, Nip53.KIND_LIVE_CHAT_MESSAGE -> mergeKind1(event)
                 9735 -> mergeZap(event)
-                NipScrupleTips.KIND -> mergeScrupleTip(event, myPubkey)
+                NipScrupleTips.KIND -> mergeScrupleTip(event, myPubkey, prevalidatedScrupleTip!!)
                 Nip88.KIND_POLL_RESPONSE -> mergeVote(event)
                 else -> false
             }
@@ -425,6 +463,7 @@ class NotificationRepository(
             zapEventIdsByGroup.clear()
             flatItems.clear()
             flatItemIds.clear()
+            countedScrupleNoteKeys.clear()
             _notifications.value = emptyList()
             _flatNotifications.value = emptyList()
             _summary24h.value = NotificationSummary()
@@ -868,12 +907,42 @@ class NotificationRepository(
         return true
     }
 
-    private fun mergeScrupleTip(event: NostrEvent, myPubkey: String): Boolean {
-        val tip = NipScrupleTips.parse(event) ?: return false
-        if (!tip.recipientPubkey.equals(myPubkey, ignoreCase = true)) return false
+    private fun mergeScrupleTip(
+        event: NostrEvent,
+        myPubkey: String,
+        prevalidated: Pair<NipScrupleTips.ScrupleTip, TokenInfo>
+    ): Boolean {
+        val (tip, info) = prevalidated
         if (tip.senderPubkey.equals(myPubkey, ignoreCase = true)) return false
+
+        // When the user's own kind:10022 (or legacy kind:0) config is cached, verify the token's
+        // P2PK receiver pubkey belongs to their advertised Scruple keys so mismatched tips cannot spoof.
+        val recipientConfig = eventRepo?.getScrupleTipConfig(myPubkey)
+        val recipientProfile = eventRepo?.getProfileData(myPubkey)
+        val expectedPks = buildSet {
+            recipientConfig?.allPubkeys?.let(::addAll)
+            recipientProfile?.allScruplePks?.let(::addAll)
+        }
+        if (expectedPks.isNotEmpty()) {
+            val allMatch = info.notes.all { note ->
+                val lock = note.lock as? TokenLockInfo.P2pk ?: return@all false
+                lock.receiverPubkeyHex.lowercase() in expectedPks
+            }
+            if (!allMatch) return false
+        }
+
+        // Ignore untrusted `amount` tags and exclude refundable `locktime > 0` notes.
+        val claimable = NipScrupleTips.claimableGrains(info)
+        if (claimable <= 0L) return false
+
+        // Deduplicate by note commitment/leaf key so replaying the same scashA token across
+        // multiple kind:9322 events cannot spam duplicate tip notifications.
+        val noteKeys = info.notes.map { NipScrupleTips.noteKey(tip.fedId, it) }
+        if (noteKeys.isNotEmpty() && noteKeys.all { it in countedScrupleNoteKeys }) return false
+
         val flatTipId = "scruple:${event.id}"
         if (!flatItemIds.add(flatTipId)) return false
+        countedScrupleNoteKeys.addAll(noteKeys)
         flatItems.add(
             FlatNotificationItem(
                 id = flatTipId,
@@ -881,7 +950,12 @@ class NotificationRepository(
                 actorPubkey = tip.senderPubkey,
                 referencedEventId = tip.targetEventId ?: "",
                 timestamp = event.created_at,
-                scrupleGrains = tip.amountGrains ?: 0L,
+                scrupleGrains = claimable,
+                scrupleTipEventId = event.id,
+                scrupleToken = tip.token,
+                scrupleFedId = tip.fedId,
+                scrupleFedUrl = tip.fedUrl,
+                scrupleSalt = tip.salt,
                 zapMessage = tip.message
             )
         )
@@ -1184,4 +1258,28 @@ class NotificationRepository(
         private const val RECENT_WINDOW_SECONDS = 600L // 10 minutes
         private const val SUMMARY_WINDOW_SECONDS = 86400L // 24 hours
     }
+}
+
+/**
+ * Pure, off-lock pre-validation for an incoming `kind:9322` Scruple Tip notification:
+ * strictly decodes `scashA...` offline, verifies federation match, non-refundable P2PK locks,
+ * and verifies `salt` attribution when present.
+ */
+internal fun prevalidateScrupleTipEvent(
+    event: NostrEvent,
+    myPubkey: String,
+    tokenInspector: (String) -> TokenInfo?,
+    contextVerifier: (String, String, String) -> Boolean,
+    blake3Fn: (ByteArray) -> String = ScrupleToken::blake3Hex
+): Pair<NipScrupleTips.ScrupleTip, TokenInfo>? {
+    val tip = NipScrupleTips.parse(event) ?: return null
+    if (!tip.recipientPubkey.equals(myPubkey, ignoreCase = true)) return null
+    val info = tokenInspector(tip.token) ?: return null
+    if (!info.federationId.equals(tip.fedId, ignoreCase = true) || info.notes.isEmpty()) return null
+    if (info.notes.any { it.lock !is TokenLockInfo.P2pk }) return null
+    if (NipScrupleTips.claimableGrains(info) <= 0L) return null
+    if (tip.salt != null && !NipScrupleTips.verifyTipAttribution(tip, contextVerifier, blake3Fn)) {
+        return null
+    }
+    return tip to info
 }

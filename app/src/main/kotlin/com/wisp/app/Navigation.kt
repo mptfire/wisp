@@ -1284,6 +1284,15 @@ fun WispNavHost(
             android.widget.Toast.makeText(context, err, android.widget.Toast.LENGTH_LONG).show()
         }
     }
+    LaunchedEffect(feedViewModel.scrupleTipReceiver) {
+        feedViewModel.scrupleTipReceiver.claimed.collect { claimed ->
+            android.widget.Toast.makeText(
+                context,
+                "Received a ${com.wisp.app.repo.scruple.formatGrains(claimed.amountGrains)} Scruple tip",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
     val scrupleTipUi = remember(feedViewModel.scrupleTipManager, feedViewModel.scrupleRepo) {
         com.wisp.app.ui.component.ScrupleTipUi(
             manager = feedViewModel.scrupleTipManager,
@@ -1623,6 +1632,7 @@ fun WispNavHost(
                 onBack = { navController.popBackStack() },
                 scrupleRepo = feedViewModel.scrupleRepo,
                 scrupleTipManager = feedViewModel.scrupleTipManager,
+                scrupleTipReceiver = feedViewModel.scrupleTipReceiver,
                 userPubkey = feedViewModel.getUserPubkey(),
                 signer = activeSigner
             )
@@ -3863,6 +3873,8 @@ fun WispNavHost(
 
             val notifResolvedEmojis by feedViewModel.customEmojiRepo.resolvedEmojis.collectAsState()
             val notifUnicodeEmojis by feedViewModel.customEmojiRepo.sortedUnicodeEmojis.collectAsState()
+            val scrupleClaimedIds by feedViewModel.scrupleTipReceiver.claimedEventIds.collectAsState()
+            val scrupleClaimingIds by feedViewModel.scrupleTipReceiver.claimingEventIds.collectAsState()
 
             NotificationsScreen(
                 viewModel = notificationsViewModel,
@@ -4066,6 +4078,49 @@ fun WispNavHost(
                 isEmojiSetAdded = { pk, dTag ->
                     val ref = com.wisp.app.nostr.Nip30.buildSetReference(pk, dTag)
                     feedViewModel.customEmojiRepo.userEmojiList.value?.setReferences?.contains(ref) ?: false
+                },
+                scrupleClaimedEventIds = scrupleClaimedIds,
+                scrupleClaimingEventIds = scrupleClaimingIds,
+                onRedeemScrupleTip = { item ->
+                    val tipEventId = item.scrupleTipEventId ?: return@NotificationsScreen
+                    val token = item.scrupleToken ?: return@NotificationsScreen
+                    notifReplyScope.launch {
+                        when (val result = feedViewModel.scrupleTipReceiver.redeemTip(
+                            eventId = tipEventId,
+                            token = token,
+                            senderPubkey = item.actorPubkey,
+                            fedId = item.scrupleFedId,
+                            fedUrl = item.scrupleFedUrl,
+                            targetEventId = item.referencedEventId.ifBlank { null },
+                            salt = item.scrupleSalt
+                        )) {
+                            is com.wisp.app.viewmodel.ScrupleTipReceiver.RedeemResult.Redeemed -> {
+                                // Toast handled by feedViewModel.scrupleTipReceiver.claimed collector.
+                            }
+                            com.wisp.app.viewmodel.ScrupleTipReceiver.RedeemResult.AlreadyRedeemed -> {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Already redeemed to your wallet",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            com.wisp.app.viewmodel.ScrupleTipReceiver.RedeemResult.NoWallet -> {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Set up or restore your Scruple wallet to redeem",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                navController.navigate(Routes.WALLET) { launchSingleTop = true }
+                            }
+                            is com.wisp.app.viewmodel.ScrupleTipReceiver.RedeemResult.Failed -> {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Redeem failed: ${result.message}",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
                 }
             )
 

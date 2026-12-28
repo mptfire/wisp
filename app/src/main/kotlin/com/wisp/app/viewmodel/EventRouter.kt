@@ -142,6 +142,19 @@ class EventRouter(
             if (event.kind == 1059) processGiftWrap(event, relayUrl)
             return
         }
+        if (subscriptionId == "tips") {
+            if (muteRepo.isBlocked(event.pubkey)) return
+            val myPubkey = getUserPubkey()
+            if (myPubkey != null && event.kind == com.wisp.app.nostr.NipScrupleTips.KIND) {
+                eventRepo.addEvent(event)
+                scrupleTipReceiver?.handleTipEvent(event)
+                notifRepo.addEvent(event, myPubkey, source = "tips")
+                if (eventRepo.getProfileData(event.pubkey) == null) {
+                    metadataFetcher.addToPendingProfiles(event.pubkey)
+                }
+            }
+            return
+        }
         if (subscriptionId == "notif") {
             if (muteRepo.isBlocked(event.pubkey)) return
             val myPubkey = getUserPubkey()

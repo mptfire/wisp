@@ -227,6 +227,9 @@ fun NotificationsScreen(
     isEmojiSetAdded: ((String, String) -> Boolean)? = null,
     blossomRepo: com.wisp.app.repo.BlossomRepository? = null,
     signer: com.wisp.app.nostr.NostrSigner? = null,
+    scrupleClaimedEventIds: Set<String> = emptySet(),
+    scrupleClaimingEventIds: Set<String> = emptySet(),
+    onRedeemScrupleTip: ((FlatNotificationItem) -> Unit)? = null,
 ) {
     val displayRows by viewModel.displayRows.collectAsState()
     val groupedByNote by viewModel.groupedByNote.collectAsState()
@@ -752,7 +755,10 @@ fun NotificationsScreen(
                                 onMentionClear = { viewModel.clearMentionState() },
                                 resolveDisplayName = resolveDisplayName,
                                 onGroupNotificationClick = onGroupNotificationClick,
-                                resolveGroupMessage = resolveGroupMessage
+                                resolveGroupMessage = resolveGroupMessage,
+                                isScrupleTipClaimed = item.scrupleTipEventId != null && item.scrupleTipEventId in scrupleClaimedEventIds,
+                                isScrupleTipClaiming = item.scrupleTipEventId != null && item.scrupleTipEventId in scrupleClaimingEventIds,
+                                onRedeemScrupleTip = onRedeemScrupleTip?.let { handler -> { handler(item) } }
                             )
                         }
                         is NotificationDisplayRow.GroupedNoteActivity -> {
@@ -1118,7 +1124,10 @@ private fun ZenNotificationRow(
     onMentionClear: (() -> Unit)? = null,
     resolveDisplayName: ((String) -> String?)? = null,
     onGroupNotificationClick: ((groupChatId: String, messageId: String) -> Unit)? = null,
-    resolveGroupMessage: ((groupChatId: String, messageId: String) -> Triple<String?, String?, Map<String, String>>)? = null
+    resolveGroupMessage: ((groupChatId: String, messageId: String) -> Triple<String?, String?, Map<String, String>>)? = null,
+    isScrupleTipClaimed: Boolean = false,
+    isScrupleTipClaiming: Boolean = false,
+    onRedeemScrupleTip: (() -> Unit)? = null
 ) {
     val profile = com.wisp.app.ui.component.rememberProfile(eventRepo, item.actorPubkey)
         ?: remember(item.actorPubkey) { resolveProfile(item.actorPubkey) }
@@ -1196,6 +1205,14 @@ private fun ZenNotificationRow(
                         item = item,
                         eventRepo = eventRepo,
                         resolveGroupMessage = resolveGroupMessage
+                    )
+                }
+                if (item.type == NotificationType.SCRUPLE_TIP && !isScrupleTipClaimed) {
+                    ScrupleTipRedeemRow(
+                        amountGrains = item.scrupleGrains,
+                        isClaiming = isScrupleTipClaiming,
+                        canRedeem = item.scrupleToken != null && onRedeemScrupleTip != null,
+                        onRedeem = { onRedeemScrupleTip?.invoke() }
                     )
                 }
                 // Show voted option labels for NIP-88 polls
@@ -2590,6 +2607,66 @@ private fun MentionCandidateRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScrupleTipRedeemRow(
+    amountGrains: Long,
+    isClaiming: Boolean,
+    canRedeem: Boolean,
+    onRedeem: () -> Unit
+) {
+    if (!isClaiming && !canRedeem) return
+    Spacer(Modifier.height(6.dp))
+    if (isClaiming) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = com.wisp.app.ui.component.ScrupleTipGreen
+            )
+            Text(
+                text = "Redeeming…",
+                style = MaterialTheme.typography.labelMedium,
+                color = com.wisp.app.ui.component.ScrupleTipGreen
+            )
+        }
+    } else {
+        val label = if (amountGrains > 0L) {
+            "Redeem ${com.wisp.app.repo.scruple.formatGrains(amountGrains)} to wallet"
+        } else {
+            "Redeem to wallet"
+        }
+        Surface(
+            onClick = onRedeem,
+            shape = RoundedCornerShape(8.dp),
+            color = com.wisp.app.ui.component.ScrupleTipGreen.copy(alpha = 0.16f)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Icon(
+                    painter = androidx.compose.ui.res.painterResource(com.wisp.app.R.drawable.ic_scruple_symbol),
+                    contentDescription = null,
+                    tint = com.wisp.app.ui.component.ScrupleTipGreen,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = com.wisp.app.ui.component.ScrupleTipGreen,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

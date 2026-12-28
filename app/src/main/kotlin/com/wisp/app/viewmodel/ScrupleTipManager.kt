@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import money.scruple.ecash.Grains
 import java.security.SecureRandom
 
@@ -94,7 +95,10 @@ class ScrupleTipManager(
         }
 
         val key = eventId ?: aTag ?: recipientPubkey
-        if (key in _tipInProgress.value) return
+        if (key in _tipInProgress.value) {
+            onComplete(false, "Tip already in progress.")
+            return
+        }
         _tipInProgress.update { it + key }
 
         scope.launch(Dispatchers.IO) {
@@ -104,7 +108,7 @@ class ScrupleTipManager(
                 if (swapFee != null && amountGrains <= swapFee) {
                     val msg = "Tip amount must exceed federation swap fee ($swapFee grains)."
                     _tipError.tryEmit(msg)
-                    onComplete(false, msg)
+                    withContext(Dispatchers.Main.immediate) { onComplete(false, msg) }
                     return@launch
                 }
                 val eventSigner: NostrSigner = if (isAnonymous) {
@@ -156,14 +160,14 @@ class ScrupleTipManager(
                 }
                 eventRepo.addEvent(event)
                 _tipSent.tryEmit(TipSuccess(key, recipientPubkey, amountGrains))
-                onComplete(true, null)
+                withContext(Dispatchers.Main.immediate) { onComplete(true, null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("ScrupleTips", "Tip failed", e)
                 val err = e.message ?: "Scruple tip failed"
                 _tipError.tryEmit(err)
-                onComplete(false, err)
+                withContext(Dispatchers.Main.immediate) { onComplete(false, err) }
             } finally {
                 _tipInProgress.update { it - key }
             }

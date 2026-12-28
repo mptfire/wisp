@@ -44,7 +44,10 @@ data class ScrupleTipSyncSummary(
     val rawTxCount: Int = 0,
     val addedCount: Int = 0,
     val sentMatched: Int = 0,
-    val receivedMatched: Int = 0
+    val receivedMatched: Int = 0,
+    val claimedCount: Int = 0,
+    val unclaimedCount: Int = 0,
+    val unclaimedGrains: Long = 0L
 )
 
 data class ScrupleWalletUiState(
@@ -60,7 +63,9 @@ data class ScrupleWalletUiState(
     val restoreState: ScrupleRestoreState = ScrupleRestoreState.Idle,
     val relayBackupBusy: Boolean = false,
     val relayBackupPhrase: String? = null,
-    val tipConfigPublished: Boolean = false
+    val tipConfigPublished: Boolean = false,
+    val unclaimedTipCount: Int = 0,
+    val unclaimedTipGrains: Long = 0L
 )
 
 class ScrupleWalletController(
@@ -68,6 +73,7 @@ class ScrupleWalletController(
     val repo: ScrupleRepository,
     private val relayPool: RelayPool,
     private val eventRepo: EventRepository? = null,
+    private val scrupleTipReceiver: ScrupleTipReceiver? = null,
     private val getUserPubkey: () -> String?
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -84,6 +90,7 @@ class ScrupleWalletController(
 
     private var watchQuoteJob: Job? = null
     private var syncedTipHistoryForPubkey: String? = null
+    @Volatile private var pendingUnclaimedEvents: List<com.wisp.app.nostr.NostrEvent> = emptyList()
 
     fun refreshUiPrefs() {
         _uiState.update {
@@ -215,10 +222,53 @@ class ScrupleWalletController(
         }
         val sentMatched = txs.count { it.kind == ScrupleTxKind.TIP_SENT }
         val receivedMatched = txs.count { it.kind == ScrupleTxKind.TIP_RECEIVED }
+
+        // Sweep any valid incoming tips locked to this wallet that arrived while logged out,
+        // before opening the wallet, or while Tor was previously enabled.
+        val validRxEvents = rxCollected.values.filter { ev ->
+            val tip = NipScrupleTips.parse(ev) ?: return@filter false
+            if (!tip.recipientPubkey.equals(me, ignoreCase = true)) return@filter false
+            val info = repo.inspectToken(tip.token) ?: return@filter false
+            NipScrupleTips.validateForRecipient(
+                tip = tip,
+                info = info,
+                recipientScruplePk = mySqisignPk,
+                acceptedFedIds = joinedFedSet
+            ) != null
+        }
+        var claimedCount = 0
+        val receiver = scrupleTipReceiver
+        if (receiver != null && repo.isConnected.value && !repo.isTorBlocked()) {
+            for (ev in validRxEvents) {
+                if (!receiver.isClaimed(ev.id)) {
+                    val wasClaimedBefore = receiver.isClaimed(ev.id)
+                    receiver.handleTipEvent(ev)
+                    if (!wasClaimedBefore && receiver.isClaimed(ev.id)) {
+                        claimedCount++
+                    }
+                }
+            }
+        }
+        val stillUnclaimed = if (receiver != null) {
+            validRxEvents.filter { !receiver.isClaimed(it.id) }
+        } else emptyList()
+        pendingUnclaimedEvents = stillUnclaimed
+        val unclaimedGrains = stillUnclaimed.sumOf { ev ->
+            val tip = NipScrupleTips.parse(ev) ?: return@sumOf 0L
+            val info = repo.inspectToken(tip.token) ?: return@sumOf 0L
+            NipScrupleTips.claimableGrains(info)
+        }
+        _uiState.update {
+            it.copy(
+                unclaimedTipCount = stillUnclaimed.size,
+                unclaimedTipGrains = unclaimedGrains
+            )
+        }
         Log.i(
             "ScrupleSync",
             "relays=${relays.size} rxRaw=${rxCollected.size} txRaw=${txCollected.size} " +
-                "matchedSent=$sentMatched matchedRx=$receivedMatched added=$added"
+                "matchedSent=$sentMatched matchedRx=$receivedMatched added=$added " +
+                "claimed=$claimedCount unclaimed=${stillUnclaimed.size}"
         )
         return ScrupleTipSyncSummary(
             relaysQueried = relays.size,
@@ -226,8 +276,35 @@ class ScrupleWalletController(
             rawTxCount = txCollected.size,
             addedCount = added,
             sentMatched = sentMatched,
-            receivedMatched = receivedMatched
+            receivedMatched = receivedMatched,
+            claimedCount = claimedCount,
+            unclaimedCount = stillUnclaimed.size,
+            unclaimedGrains = unclaimedGrains
         )
+    }
+
+    fun claimUnclaimedTips() {
+        val receiver = scrupleTipReceiver ?: return
+        if (repo.isTorBlocked()) {
+            _uiState.update { it.copy(error = ScrupleTorBlockedException().message) }
+            return
+        }
+        scope.launch {
+            _uiState.update {
+                it.copy(busy = true, busyMessage = "Claiming offline Scruple tips…", error = null, statusMessage = null)
+            }
+            try {
+                val summary = syncTipHistoryFromRelays()
+                val msg = when {
+                    summary.claimedCount > 0 -> "Claimed ${summary.claimedCount} offline Scruple tip(s)."
+                    summary.unclaimedCount == 0 -> "All Scruple tips are already claimed."
+                    else -> "${summary.unclaimedCount} tip(s) still pending — retry when mint is reachable."
+                }
+                _uiState.update { it.copy(busy = false, busyMessage = null, statusMessage = msg) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(busy = false, busyMessage = null, error = e.message ?: "Claim failed") }
+            }
+        }
     }
 
     fun toggleUnit() {
@@ -306,25 +383,40 @@ class ScrupleWalletController(
         }
     }
 
-    fun requestDeposit(amountGrains: Long) {
+    fun requestDeposit(
+        amountGrains: Long,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         if (amountGrains <= 0L) {
-            _uiState.update { it.copy(error = "Enter a positive grain amount.") }
+            val msg = "Enter a positive grain amount."
+            _uiState.update { it.copy(error = msg) }
+            onError(msg)
             return
         }
         watchQuoteJob?.cancel()
         scope.launch {
             _uiState.update {
-                it.copy(busy = true, error = null, statusMessage = null, activeQuote = null, quoteStatus = null)
+                it.copy(
+                    busy = true,
+                    busyMessage = "Requesting L1 deposit address…",
+                    error = null,
+                    statusMessage = null,
+                    activeQuote = null,
+                    quoteStatus = null
+                )
             }
             try {
                 val quote = repo.requestMintQuote(Grains.of(amountGrains))
                 _uiState.update {
                     it.copy(
                         busy = false,
+                        busyMessage = null,
                         activeQuote = quote,
                         quoteStatus = "Waiting for L1 XSL deposit…"
                     )
                 }
+                onSuccess()
                 watchQuoteJob = scope.launch {
                     try {
                         repo.watchMintQuote(quote.quoteId, quote.federationId).collect { progress ->
@@ -370,7 +462,9 @@ class ScrupleWalletController(
                     }
                 }
             } catch (e: Exception) {
-                _uiState.update { it.copy(busy = false, error = e.message ?: "Could not request deposit quote") }
+                val msg = e.message ?: "Could not request deposit quote"
+                _uiState.update { it.copy(busy = false, busyMessage = null, error = msg) }
+                onError(msg)
             }
         }
     }
@@ -380,48 +474,89 @@ class ScrupleWalletController(
         _uiState.update { it.copy(activeQuote = null, quoteStatus = null) }
     }
 
-    fun withdrawToL1(address: String, amountGrains: Long, onSuccess: () -> Unit = {}) {
+    fun withdrawToL1(
+        address: String,
+        amountGrains: Long,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         val trimmed = address.trim()
         if (!repo.isValidL1Address(trimmed)) {
-            _uiState.update { it.copy(error = "Enter a valid Scruple L1 mainnet address (xsl1…).") }
+            val msg = "Enter a valid Scruple L1 mainnet address (xsl1…)."
+            _uiState.update { it.copy(error = msg) }
+            onError(msg)
             return
         }
         if (amountGrains <= 0L) {
-            _uiState.update { it.copy(error = "Enter a positive grain amount.") }
+            val msg = "Enter a positive grain amount."
+            _uiState.update { it.copy(error = msg) }
+            onError(msg)
             return
         }
         scope.launch {
-            _uiState.update { it.copy(busy = true, error = null, statusMessage = null) }
+            _uiState.update {
+                it.copy(
+                    busy = true,
+                    busyMessage = "Submitting L1 withdrawal…",
+                    error = null,
+                    statusMessage = null
+                )
+            }
             try {
                 repo.melt(trimmed, Grains.of(amountGrains))
                 _uiState.update {
-                    it.copy(busy = false, statusMessage = "Withdrawal submitted (${formatGrains(amountGrains)}).")
+                    it.copy(
+                        busy = false,
+                        busyMessage = null,
+                        statusMessage = "Withdrawal submitted (${formatGrains(amountGrains)})."
+                    )
                 }
                 onSuccess()
             } catch (e: Exception) {
-                _uiState.update { it.copy(busy = false, error = e.message ?: "Withdrawal failed") }
+                val msg = e.message ?: "Withdrawal failed"
+                _uiState.update { it.copy(busy = false, busyMessage = null, error = msg) }
+                onError(msg)
             }
         }
     }
 
-    fun sendBearerToken(amountGrains: Long, memo: String = "") {
+    fun sendBearerToken(
+        amountGrains: Long,
+        memo: String = "",
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         if (amountGrains <= 0L) {
-            _uiState.update { it.copy(error = "Enter a positive grain amount.") }
+            val msg = "Enter a positive grain amount."
+            _uiState.update { it.copy(error = msg) }
+            onError(msg)
             return
         }
         scope.launch {
-            _uiState.update { it.copy(busy = true, error = null, statusMessage = null, lastBearerToken = null) }
+            _uiState.update {
+                it.copy(
+                    busy = true,
+                    busyMessage = "Creating bearer eCash token…",
+                    error = null,
+                    statusMessage = null,
+                    lastBearerToken = null
+                )
+            }
             try {
                 val receipt = repo.send(Grains.of(amountGrains), memo.trim())
                 _uiState.update {
                     it.copy(
                         busy = false,
+                        busyMessage = null,
                         lastBearerToken = receipt.token,
                         statusMessage = "Created bearer token for ${formatGrains(amountGrains)}."
                     )
                 }
+                onSuccess()
             } catch (e: Exception) {
-                _uiState.update { it.copy(busy = false, error = e.message ?: "Send failed") }
+                val msg = e.message ?: "Send failed"
+                _uiState.update { it.copy(busy = false, busyMessage = null, error = msg) }
+                onError(msg)
             }
         }
     }
@@ -430,41 +565,75 @@ class ScrupleWalletController(
         _uiState.update { it.copy(lastBearerToken = null) }
     }
 
-    fun receiveBearerToken(rawText: String, onSuccess: () -> Unit = {}) {
+    fun receiveBearerToken(
+        rawText: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         val token = repo.extractToken(rawText) ?: rawText.trim()
         if (!token.startsWith("scashA")) {
-            _uiState.update { it.copy(error = "Paste a valid scashA… Scruple eCash token.") }
+            val msg = "Paste or scan a valid scashA… Scruple eCash token."
+            _uiState.update { it.copy(error = msg) }
+            onError(msg)
             return
         }
         scope.launch {
-            _uiState.update { it.copy(busy = true, error = null, statusMessage = null) }
+            _uiState.update {
+                it.copy(
+                    busy = true,
+                    busyMessage = "Claiming bearer token from mint…",
+                    error = null,
+                    statusMessage = null
+                )
+            }
             try {
                 val receipt = repo.receive(token)
                 _uiState.update {
                     it.copy(
                         busy = false,
+                        busyMessage = null,
                         statusMessage = "Claimed ${formatGrains(receipt.note.amount.value)}!"
                     )
                 }
                 onSuccess()
             } catch (e: Exception) {
-                _uiState.update { it.copy(busy = false, error = e.message ?: "Could not claim token") }
+                val msg = e.message ?: "Could not claim token"
+                _uiState.update { it.copy(busy = false, busyMessage = null, error = msg) }
+                onError(msg)
             }
         }
     }
 
-    fun joinFederation(url: String, signer: NostrSigner?, onSuccess: () -> Unit = {}) {
+    fun joinFederation(
+        url: String,
+        signer: NostrSigner?,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         scope.launch {
-            _uiState.update { it.copy(busy = true, error = null, statusMessage = null) }
+            _uiState.update {
+                it.copy(
+                    busy = true,
+                    busyMessage = "Joining Scruple federation…",
+                    error = null,
+                    statusMessage = null
+                )
+            }
             try {
                 val info = repo.joinFederation(url)
                 _uiState.update {
-                    it.copy(busy = false, statusMessage = "Joined federation ${info.federationId.take(12)}…")
+                    it.copy(
+                        busy = false,
+                        busyMessage = null,
+                        statusMessage = "Joined federation ${info.federationId.take(12)}…"
+                    )
                 }
                 if (signer != null) publishTipConfig(signer, silent = true)
                 onSuccess()
             } catch (e: Exception) {
-                _uiState.update { it.copy(busy = false, error = e.message ?: "Failed to join federation") }
+                val msg = e.message ?: "Failed to join federation"
+                _uiState.update { it.copy(busy = false, busyMessage = null, error = msg) }
+                onError(msg)
             }
         }
     }
