@@ -11,6 +11,7 @@ import com.wisp.app.nostr.Nip53
 import com.wisp.app.nostr.Nip57
 import com.wisp.app.nostr.Nip69
 import com.wisp.app.nostr.Nip88
+import com.wisp.app.nostr.NipScrupleTips
 import com.wisp.app.nostr.NostrEvent
 import com.wisp.app.nostr.NostrUriData
 import com.wisp.app.nostr.FlatNotificationItem
@@ -356,6 +357,7 @@ class NotificationRepository(
                 7 -> mergeReaction(event)
                 1, Nip22.KIND_COMMENT, Nip53.KIND_LIVE_CHAT_MESSAGE -> mergeKind1(event)
                 9735 -> mergeZap(event)
+                NipScrupleTips.KIND -> mergeScrupleTip(event, myPubkey)
                 Nip88.KIND_POLL_RESPONSE -> mergeVote(event)
                 else -> false
             }
@@ -391,7 +393,7 @@ class NotificationRepository(
                 }
                 if (event.created_at >= soundEligibleAfter && appIsActive) {
                     when (event.kind) {
-                        9735 -> _zapReceived.tryEmit(Unit)
+                        9735, NipScrupleTips.KIND -> _zapReceived.tryEmit(Unit)
                         1, Nip22.KIND_COMMENT -> {
                             // Replies get the ICQ flower effect; quotes/mentions get generic blip
                             val isQuote = event.tags.any { it.size >= 2 && it[0] == "q" }
@@ -863,6 +865,26 @@ class NotificationRepository(
                 blockHeight = Nip57.getZapBlockHeight(event)
             ))
         }
+        return true
+    }
+
+    private fun mergeScrupleTip(event: NostrEvent, myPubkey: String): Boolean {
+        val tip = NipScrupleTips.parse(event) ?: return false
+        if (!tip.recipientPubkey.equals(myPubkey, ignoreCase = true)) return false
+        if (tip.senderPubkey.equals(myPubkey, ignoreCase = true)) return false
+        val flatTipId = "scruple:${event.id}"
+        if (!flatItemIds.add(flatTipId)) return false
+        flatItems.add(
+            FlatNotificationItem(
+                id = flatTipId,
+                type = NotificationType.SCRUPLE_TIP,
+                actorPubkey = tip.senderPubkey,
+                referencedEventId = tip.targetEventId ?: "",
+                timestamp = event.created_at,
+                scrupleGrains = tip.amountGrains ?: 0L,
+                zapMessage = tip.message
+            )
+        )
         return true
     }
 

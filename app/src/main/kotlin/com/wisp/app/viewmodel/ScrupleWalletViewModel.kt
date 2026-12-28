@@ -279,13 +279,15 @@ class ScrupleWalletController(
         scope.launch(Dispatchers.IO) {
             if (!silent) _uiState.update { it.copy(busy = true, error = null, statusMessage = null) }
             try {
-                val relays = relayPool.getReadRelayUrls().take(4)
+                val relays = relayPool.getReadRelayUrls()
+                    .filterNot { RelayConfig.isMetadataOnlyRelay(it) }
+                    .take(4)
                 val sig = NipScrupleTips.configSignature(sqisignPk, mints, relays = relays)
                 val tags = NipScrupleTips.buildConfigTags(sqisignPk, mints, relays = relays)
                 val event = activeSigner.signEvent(NipScrupleTips.KIND_CONFIG, "", tags)
                 val msg = ClientMessage.event(event)
                 relayPool.sendToWriteRelays(msg)
-                for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
+                for (url in (RelayConfig.SCRUPLE_CONFIG_DISCOVERY_RELAYS + RelayConfig.DEFAULT_INDEXER_RELAYS).distinct()) {
                     relayPool.sendToRelayOrEphemeral(url, msg)
                 }
                 repo.setLastPublishedProfileSignature(sig)

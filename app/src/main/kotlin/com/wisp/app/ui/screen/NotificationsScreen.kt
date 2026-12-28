@@ -1344,7 +1344,9 @@ private fun ZenNotificationRow(
                     onMentionClear = onMentionClear,
                     resolveDisplayName = resolveDisplayName
                 )
-            } else if (item.type == NotificationType.DM_ZAP || item.type == NotificationType.PROFILE_ZAP) {
+            } else if (item.type == NotificationType.DM_ZAP || item.type == NotificationType.PROFILE_ZAP ||
+                (item.type == NotificationType.SCRUPLE_TIP && item.referencedEventId.isBlank())
+            ) {
                 ZapMessageExpansion(item = item)
             } else if (postCardParams != null && item.type != NotificationType.DM_REACTION) {
                 // Wrap in a Column — `AnimatedVisibility` lays its content
@@ -1432,8 +1434,13 @@ private fun ZapMessageExpansion(item: FlatNotificationItem) {
             .padding(start = 56.dp, end = 16.dp, bottom = 12.dp)
     ) {
         val msg = item.zapMessage.trim()
+        val emptyMsg = if (item.type == NotificationType.SCRUPLE_TIP) {
+            "This Scruple tip doesn\u2019t contain a message."
+        } else {
+            "This zap doesn\u2019t contain a message."
+        }
         Text(
-            text = if (msg.isNotEmpty()) "\u201C$msg\u201D" else "This zap doesn\u2019t contain a message.",
+            text = if (msg.isNotEmpty()) "\u201C$msg\u201D" else emptyMsg,
             style = MaterialTheme.typography.bodyMedium,
             color = if (msg.isNotEmpty()) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1571,6 +1578,7 @@ private fun CompactNotificationPreview(
         !groupContent.isNullOrBlank() -> groupContent
         item.type == NotificationType.DM || item.type == NotificationType.DM_REACTION -> item.dmContent
         item.type == NotificationType.DM_ZAP || item.type == NotificationType.PROFILE_ZAP -> item.zapMessage
+        item.type == NotificationType.SCRUPLE_TIP && (item.referencedEventId.isBlank() || item.zapMessage.isNotBlank()) -> item.zapMessage
         else -> null
     }
 
@@ -2591,6 +2599,25 @@ private fun MentionCandidateRow(
 @Composable
 private fun NotificationTypeIcon(item: FlatNotificationItem, showSats: Boolean = false) {
     val iconSize = 28.dp
+    if (item.type == NotificationType.SCRUPLE_TIP) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                painter = androidx.compose.ui.res.painterResource(com.wisp.app.R.drawable.ic_scruple_symbol),
+                contentDescription = "Scruple eCash tip",
+                modifier = Modifier.size(iconSize - 5.dp),
+                tint = com.wisp.app.ui.component.ScrupleTipGreen
+            )
+            if (showSats && item.scrupleGrains > 0L) {
+                Text(
+                    text = com.wisp.app.repo.scruple.formatGrainsCompact(item.scrupleGrains),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = com.wisp.app.ui.component.ScrupleTipGreen,
+                    maxLines = 1
+                )
+            }
+        }
+        return
+    }
     if (item.type == NotificationType.ZAP || item.type == NotificationType.DM_ZAP || item.type == NotificationType.PROFILE_ZAP) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
@@ -2719,12 +2746,14 @@ private fun NotificationTypeIcon(item: FlatNotificationItem, showSats: Boolean =
         }
         NotificationType.DM_ZAP -> {} // handled by early-return above
         NotificationType.PROFILE_ZAP -> {} // handled by early-return above
+        NotificationType.SCRUPLE_TIP -> {} // handled by early-return above
     }
 }
 
 private fun actionText(item: FlatNotificationItem): String = when (item.type) {
     NotificationType.REACTION -> "reacted"
     NotificationType.ZAP -> "zapped"
+    NotificationType.SCRUPLE_TIP -> if (item.referencedEventId.isNotBlank()) "tipped with Scruple" else "tipped your profile with Scruple"
     NotificationType.REPOST -> "reposted"
     NotificationType.REPLY -> "replied"
     NotificationType.QUOTE -> "quoted"

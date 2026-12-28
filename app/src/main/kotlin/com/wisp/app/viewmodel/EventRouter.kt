@@ -317,6 +317,10 @@ class EventRouter(
                         metadataFetcher.addToPendingProfiles(zapperPubkey)
                     }
                 }
+                com.wisp.app.nostr.NipScrupleTips.KIND -> {
+                    eventRepo.addEvent(event)
+                    scrupleTipReceiver?.handleTipEvent(event)
+                }
                 1, Nip22.KIND_COMMENT -> {
                     eventRepo.cacheEvent(event)
                     if (!isStrayKind1OnComment(event)) {
@@ -333,7 +337,7 @@ class EventRouter(
             // (engagement subs fetch reposts for all viewed posts, not just ours).
             val myPubkey = getUserPubkey()
             val isNotifEligible = myPubkey != null && event.pubkey != myPubkey &&
-                event.kind in intArrayOf(1, Nip22.KIND_COMMENT, 6, 16, 7, 9735, Nip88.KIND_POLL_RESPONSE) &&
+                event.kind in intArrayOf(1, Nip22.KIND_COMMENT, 6, 16, 7, 9735, com.wisp.app.nostr.NipScrupleTips.KIND, Nip88.KIND_POLL_RESPONSE) &&
                 !muteRepo.isBlocked(event.pubkey)
             val isRepostOfOther = (event.kind == 6 || event.kind == 16) && run {
                 val repostedId = event.tags.lastOrNull { it.size >= 2 && it[0] == "e" }?.get(1)

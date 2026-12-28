@@ -189,7 +189,7 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
         fun filterForType(type: NotificationType): NotificationFilter = when (type) {
             NotificationType.REPLY -> NotificationFilter.REPLIES
             NotificationType.REACTION, NotificationType.DM_REACTION -> NotificationFilter.REACTIONS
-            NotificationType.ZAP, NotificationType.DM_ZAP, NotificationType.PROFILE_ZAP -> NotificationFilter.ZAPS
+            NotificationType.ZAP, NotificationType.SCRUPLE_TIP, NotificationType.DM_ZAP, NotificationType.PROFILE_ZAP -> NotificationFilter.ZAPS
             NotificationType.REPOST -> NotificationFilter.REPOSTS
             NotificationType.MENTION, NotificationType.QUOTE -> NotificationFilter.MENTIONS
             NotificationType.VOTE -> NotificationFilter.VOTES
@@ -243,6 +243,7 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
                         zapCount++
                         zapSats += item.zapSats
                     }
+                    NotificationType.SCRUPLE_TIP -> zapCount++
                     NotificationType.REPOST -> repostCount++
                     NotificationType.MENTION -> mentionCount++
                     NotificationType.QUOTE -> quoteCount++

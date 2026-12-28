@@ -71,6 +71,25 @@ data class RelayConfig(
             "wss://antiprimal.net"
         )
 
+        /** Relays verified to index/serve SIP-0002 kind:10022 Scruple Tip configurations. */
+        val SCRUPLE_CONFIG_DISCOVERY_RELAYS = listOf(
+            CANONICAL_FIREWISP_RELAY,
+            "wss://relay.primal.net",
+            "wss://relay.ditto.pub",
+            "wss://purplepag.es"
+        )
+
+        private val METADATA_ONLY_RELAY_HOSTS = setOf(
+            "purplepag.es",
+            "indexer.coracle.social"
+        )
+
+        /** True for metadata-only relays (kind 0/3/10002) that reject general notes/tips. */
+        fun isMetadataOnlyRelay(url: String): Boolean {
+            val host = url.substringAfter("://").substringBefore("/").substringBefore(":").lowercase()
+            return host in METADATA_ONLY_RELAY_HOSTS
+        }
+
         /** WoT-ranked NIP-50 search relay (accepts observer:<pubkey> or include:spam). */
         const val WOT_SEARCH_RELAY = "wss://search.brainstorm.world"
 

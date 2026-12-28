@@ -58,6 +58,7 @@ class MetadataFetcher(
     companion object {
         private const val MAX_PROFILE_ATTEMPTS = 2
         private const val QUOTE_RETRY_MS = 30_000L // retry failed quotes after 30s
+        internal const val SCRUPLE_CONFIG_RETRY_TTL_MS = 2 * 60_000L
     }
 
     // Batched quote fetching (unified queue for inline + on-demand)
@@ -79,8 +80,10 @@ class MetadataFetcher(
     private val fetchedZapPollVotes = mutableSetOf<String>()
     private var zapPollVoteBatchCounter = 0
 
-    // Session-deduped kind:10022 Scruple Tip config batching for cached profiles
-    private val fetchedScrupleConfigPubkeys = mutableSetOf<String>()
+    // TTL-deduped kind:10022 Scruple Tip config batching for cached profiles.
+    // Misses expire after SCRUPLE_CONFIG_RETRY_TTL_MS so transient startup/relay
+    // misses or newly published kind:10022 configs are picked up without clearing cache.
+    private val scrupleConfigAttemptedAtMs = mutableMapOf<String, Long>()
     private val pendingScrupleConfigPubkeys = mutableSetOf<String>()
     private var scrupleConfigBatchJob: Job? = null
     private var scrupleConfigBatchCounter = 0
@@ -114,7 +117,7 @@ class MetadataFetcher(
         scrupleConfigBatchJob?.cancel()
         synchronized(pendingScrupleConfigPubkeys) {
             pendingScrupleConfigPubkeys.clear()
-            fetchedScrupleConfigPubkeys.clear()
+            scrupleConfigAttemptedAtMs.clear()
         }
         metaBatchCounter = 0
         replyCountBatchCounter = 0
@@ -124,20 +127,24 @@ class MetadataFetcher(
     }
 
     /**
-     * Batched session-deduped `kind:10022` Scruple Tip discovery for visible feed/profile authors
-     * whose `kind:0` profile is already cached locally.
+     * Batched TTL-deduped `kind:10022` Scruple Tip discovery for visible feed/thread/profile
+     * authors whose `kind:0` profile is already cached locally.
      */
-    fun requestScrupleConfigs(pubkeys: Collection<String>) {
+    fun requestScrupleConfigs(
+        pubkeys: Collection<String>,
+        force: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         if (pubkeys.isEmpty()) return
         synchronized(pendingScrupleConfigPubkeys) {
-            if (fetchedScrupleConfigPubkeys.size > 5_000) fetchedScrupleConfigPubkeys.clear()
+            if (scrupleConfigAttemptedAtMs.size > 5_000) scrupleConfigAttemptedAtMs.clear()
             var added = false
             for (raw in pubkeys) {
                 val pk = raw.trim().lowercase()
                 if (!validHexId.matches(pk)) continue
-                if (pk in fetchedScrupleConfigPubkeys) continue
-                if (profileRepo.getScrupleTipConfig(pk) != null) {
-                    fetchedScrupleConfigPubkeys.add(pk)
+                if (!force && profileRepo.getScrupleTipConfig(pk) != null) continue
+                val lastAttempt = scrupleConfigAttemptedAtMs[pk]
+                if (!force && lastAttempt != null && (nowMs - lastAttempt) < SCRUPLE_CONFIG_RETRY_TTL_MS) {
                     continue
                 }
                 if (pendingScrupleConfigPubkeys.add(pk)) added = true
@@ -146,7 +153,7 @@ class MetadataFetcher(
             if (pendingScrupleConfigPubkeys.size >= 80) {
                 scrupleConfigBatchJob?.cancel()
                 scrupleConfigBatchJob = scope.launch(processingContext) {
-                    synchronized(pendingScrupleConfigPubkeys) { flushScrupleConfigBatch() }
+                    synchronized(pendingScrupleConfigPubkeys) { flushScrupleConfigBatch(nowMs) }
                 }
             } else if (scrupleConfigBatchJob == null || scrupleConfigBatchJob?.isActive != true) {
                 scrupleConfigBatchJob = scope.launch(processingContext) {
@@ -157,11 +164,15 @@ class MetadataFetcher(
         }
     }
 
-    private fun flushScrupleConfigBatch() {
+    private fun flushScrupleConfigBatch(nowMs: Long = System.currentTimeMillis()) {
         if (pendingScrupleConfigPubkeys.isEmpty()) return
         val all = pendingScrupleConfigPubkeys.toList()
         pendingScrupleConfigPubkeys.clear()
-        fetchedScrupleConfigPubkeys.addAll(all)
+        for (pk in all) scrupleConfigAttemptedAtMs[pk] = nowMs
+        val discoveryRelays = (
+            com.wisp.app.relay.RelayConfig.SCRUPLE_CONFIG_DISCOVERY_RELAYS +
+                com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS
+            ).distinct()
         for (batch in all.chunked(80)) {
             val subId = "scruple-cfg-${scrupleConfigBatchCounter++}"
             val filter = Filter(
@@ -171,7 +182,7 @@ class MetadataFetcher(
             )
             val msg = ClientMessage.req(subId, filter)
             relayPool.sendToTopRelays(msg, maxRelays = 6)
-            for (url in com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS) {
+            for (url in discoveryRelays) {
                 relayPool.sendToRelayOrEphemeral(url, msg)
             }
             scope.launch(processingContext) {

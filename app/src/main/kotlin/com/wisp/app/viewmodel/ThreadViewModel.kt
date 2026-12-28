@@ -239,6 +239,10 @@ class ThreadViewModel : ViewModel() {
             threadEvents[event.id] = event
             if (event.id == rootId) _rootEvent.value = event
         }
+        val initialAuthors = threadEvents.values.map { it.pubkey }.distinct()
+        if (initialAuthors.isNotEmpty()) {
+            metadataFetcher.requestScrupleConfigs(initialAuthors)
+        }
         rebuildTree()
         if (cachedEvents.size > 1) {
             _isLoading.value = false
@@ -296,6 +300,8 @@ class ThreadViewModel : ViewModel() {
                     // Queue profile fetch for new authors
                     if (eventRepo.getProfileData(event.pubkey) == null) {
                         metadataFetcher.addToPendingProfiles(event.pubkey)
+                    } else {
+                        metadataFetcher.requestScrupleConfigs(listOf(event.pubkey))
                     }
                     // Track for incremental metadata subscriptions (never leak NIP-17 private rumor IDs)
                     if (!eventRepo.isPrivate(event.id)) {
@@ -313,7 +319,7 @@ class ThreadViewModel : ViewModel() {
             relayPool.relayEvents.collect { (event, _, subscriptionId) ->
                 if (!subscriptionId.startsWith("thread-reactions")) return@collect
                 when (event.kind) {
-                    5, 7, 6, 1018 -> eventRepo.addEvent(event)
+                    5, 7, 6, 1018, com.wisp.app.nostr.NipScrupleTips.KIND -> eventRepo.addEvent(event)
                     9735 -> {
                         eventRepo.addEvent(event)
                         val zapperPubkey = eventRepo.resolveZapSender(event).first

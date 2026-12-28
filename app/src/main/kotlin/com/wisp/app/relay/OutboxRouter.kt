@@ -258,12 +258,15 @@ class OutboxRouter(
      * Subscribe to a specific user's content via their write relays.
      * Falls back to general relays when no write relays are known.
      */
-    fun subscribeToUserWriteRelays(subId: String, pubkey: String, filter: Filter): Set<String> {
+    fun subscribeToUserWriteRelays(subId: String, pubkey: String, filter: Filter): Set<String> =
+        subscribeToUserWriteRelays(subId, pubkey, listOf(filter))
+
+    fun subscribeToUserWriteRelays(subId: String, pubkey: String, filters: List<Filter>): Set<String> {
         val targetedRelays = mutableSetOf<String>()
         val writeRelays = relayListRepo.getWriteRelays(pubkey)
 
         if (writeRelays != null) {
-            val msg = ClientMessage.req(subId, filter)
+            val msg = ClientMessage.req(subId, filters)
             for (url in writeRelays) {
                 if (relayPool.sendToRelayOrEphemeral(url, msg)) {
                     targetedRelays.add(url)
@@ -273,7 +276,7 @@ class OutboxRouter(
 
         // Fallback: if still no targeted relays found, send to all general relays
         if (targetedRelays.isEmpty()) {
-            val msg = ClientMessage.req(subId, filter)
+            val msg = ClientMessage.req(subId, filters)
             relayPool.sendToAll(msg)
             targetedRelays.addAll(relayPool.getRelayUrls())
         }
@@ -282,7 +285,7 @@ class OutboxRouter(
         if (pubkey == relayPool.localRelayUserPubkey) {
             val localUrl = relayPool.getLocalRelayUrl()
             if (localUrl != null) {
-                relayPool.sendToLocalRelay(ClientMessage.req(subId, filter))
+                relayPool.sendToLocalRelay(ClientMessage.req(subId, filters))
                 targetedRelays.add(localUrl)
             }
         }

@@ -355,12 +355,13 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         // Request relay list for this user
         outboxRouter?.requestMissingRelayLists(listOf(pubkey))
 
-        // Request fresh profile (+ kind:10022 Scruple Tip config), posts, follow list, and relay list
-        val profileFilter = Filter(
-            kinds = listOf(0, com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG),
-            authors = listOf(pubkey),
-            limit = 3
+        // Request fresh profile and kind:10022 Scruple Tip config as separate filters so multiple
+        // kind:0 revisions can never crowd out kind:10022 under a shared limit.
+        val profileFilters = listOf(
+            Filter(kinds = listOf(0), authors = listOf(pubkey), limit = 1),
+            Filter(kinds = listOf(com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG), authors = listOf(pubkey), limit = 1)
         )
+        val profileReqMsg = ClientMessage.req("userprofile", profileFilters)
         val postsFilter = Filter(kinds = listOf(1, Nip22.KIND_COMMENT, 5, 6, 1068, 6969, 30023, 20, 21, 22), authors = listOf(pubkey), limit = 50)
         // Gallery posts can be old and curated — fetch separately with no since filter, higher limit
         val galleryFilter = Filter(kinds = listOf(20, 21, 22), authors = listOf(pubkey), limit = 100)
@@ -373,7 +374,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         val streamMsg = ClientMessage.req("userstreams", listOf(streamAuthorsFilter, streamTaggedFilter))
 
         if (outboxRouter != null) {
-            outboxRouter.subscribeToUserWriteRelays("userprofile", pubkey, profileFilter)
+            outboxRouter.subscribeToUserWriteRelays("userprofile", pubkey, profileFilters)
             outboxRouter.subscribeToUserWriteRelays("userposts", pubkey, postsFilter)
             outboxRouter.subscribeToUserWriteRelays("usergallery", pubkey, galleryFilter)
             outboxRouter.subscribeToUserWriteRelays("userfollows", pubkey, followFilter)
@@ -383,7 +384,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             outboxRouter.subscribeToUserWriteRelays("userstreams", pubkey, streamAuthorsFilter)
             outboxRouter.subscribeToUserWriteRelays("userstreams", pubkey, streamTaggedFilter)
         } else {
-            relayPool.sendToAll(ClientMessage.req("userprofile", profileFilter))
+            relayPool.sendToAll(profileReqMsg)
             relayPool.sendToAll(ClientMessage.req("userposts", postsFilter))
             relayPool.sendToAll(ClientMessage.req("usergallery", galleryFilter))
             relayPool.sendToAll(ClientMessage.req("userfollows", followFilter))
@@ -400,14 +401,16 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         for (url in topRelayUrls) {
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userposts", postsFilter))
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("usergallery", galleryFilter))
-            relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userprofile", profileFilter))
+            relayPool.sendToRelayOrEphemeral(url, profileReqMsg)
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userfollows", followFilter))
         }
-        // Query indexer relays for groups list (kind 10009) and profile/kind:10022 metadata
+        // Query indexer + Scruple discovery relays for groups list (kind 10009) and profile/kind:10022 metadata
         _groupsLoading.value = true
         for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("usergroups", groupsFilter))
-            relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userprofile", profileFilter))
+        }
+        for (url in (RelayConfig.SCRUPLE_CONFIG_DISCOVERY_RELAYS + RelayConfig.DEFAULT_INDEXER_RELAYS).distinct()) {
+            relayPool.sendToRelayOrEphemeral(url, profileReqMsg)
         }
 
         // After posts EOSE, subscribe for engagement data
@@ -667,7 +670,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                 relayPool.closeOnAllRelays("userprofile")
                                 relayPool.closeOnAllRelays("userfollows")
                                 router.subscribeToUserWriteRelays("userposts", pubkey, postsFilter)
-                                router.subscribeToUserWriteRelays("userprofile", pubkey, profileFilter)
+                                router.subscribeToUserWriteRelays("userprofile", pubkey, profileFilters)
                                 router.subscribeToUserWriteRelays("userfollows", pubkey, followFilter)
                             }
                         }
