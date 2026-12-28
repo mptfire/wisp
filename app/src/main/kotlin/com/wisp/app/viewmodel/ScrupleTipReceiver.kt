@@ -99,7 +99,8 @@ class ScrupleTipReceiver(
         senderPubkey: String,
         fedId: String? = null,
         fedUrl: String? = null,
-        targetEventId: String? = null
+        targetEventId: String? = null,
+        salt: String? = null
     ): RedeemResult {
         val myPubkey = getUserPubkey() ?: return RedeemResult.Failed("Not signed in")
         if (scrupleRepo.isTorBlocked()) {
@@ -117,9 +118,6 @@ class ScrupleTipReceiver(
         if (!inFlight.add(eventId)) return RedeemResult.Failed("Claim already in progress")
         _claimingEventIds.update { it + eventId }
         return try {
-            if (!fedId.isNullOrBlank() && !fedUrl.isNullOrBlank()) {
-                runCatching { scrupleRepo.ensureFederationJoined(fedId, fedUrl) }
-            }
             val tip = NipScrupleTips.ScrupleTip(
                 eventId = eventId,
                 senderPubkey = senderPubkey.lowercase(),
@@ -127,12 +125,13 @@ class ScrupleTipReceiver(
                 token = token,
                 recipientPubkey = myPubkey.lowercase(),
                 fedId = fedId?.lowercase() ?: scrupleRepo.inspectToken(token)?.federationId?.lowercase().orEmpty(),
-                fedUrl = fedUrl,
+                fedUrl = fedUrl?.takeIf { NipScrupleTips.isValidPublicMintUrl(it) },
                 amountGrains = null,
                 targetEventId = targetEventId,
                 targetATag = null,
                 targetKind = null,
-                message = ""
+                message = "",
+                salt = salt?.trim()?.lowercase()?.takeIf { it.length == 64 }
             )
             val amount = claimTipInternal(tip, myPubkey)
             if (amount != null) RedeemResult.Redeemed(amount)
@@ -153,7 +152,8 @@ class ScrupleTipReceiver(
             tip = tip,
             info = info,
             recipientScruplePk = mySqisignPk,
-            acceptedFedIds = joinedFeds
+            acceptedFedIds = joinedFeds,
+            contextVerifier = money.scruple.ecash.ScrupleToken::verifyContext
         ) ?: return null
         val claimKeys = NipScrupleTips.claimKeys(tip.fedId, valid)
         val alreadyClaimed = mutex.withLock {
@@ -206,6 +206,8 @@ class ScrupleTipReceiver(
     private fun markEventClaimedLocked(pubkeyHex: String, eventId: String) {
         val updated = readClaimedEvents(pubkeyHex).toMutableSet().apply { add(eventId) }
         prefs(pubkeyHex).edit().putStringSet(KEY_CLAIMED_EVENTS, updated).apply()
-        _claimedEventIds.value = updated
+        if (pubkeyHex.equals(getUserPubkey(), ignoreCase = true)) {
+            _claimedEventIds.value = updated
+        }
     }
 }

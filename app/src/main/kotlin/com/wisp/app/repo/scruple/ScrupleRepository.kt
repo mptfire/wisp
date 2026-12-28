@@ -193,7 +193,7 @@ class ScrupleRepository(
     val balance: Grains? get() = (wallet?.state?.value ?: _snapshot.value)?.totalUnspent
 
     fun reload(pubkeyHex: String?) {
-        if (_isConnected.value) disconnect()
+        disconnect()
         prefsName = pubkeyHex?.let { PREFS_BASE + it } ?: PREFS_BASE
         history.reload(pubkeyHex)
         updateWalletExists()
@@ -239,7 +239,7 @@ class ScrupleRepository(
         val wName = walletName()
         reconcileOrphanedRestoreBackup(wName)
         try {
-            when (val result = ScrupleAndroidWallet.openOrCreate(context, NETWORK, wName)) {
+            when (val result = ScrupleAndroidWallet.openOrCreate(context, NETWORK, wName, autoRecover = false)) {
                 is OpenOrCreateResult.Created -> {
                     Log.i(TAG, "Created new Scruple eCash wallet")
                     attach(result.wallet)
@@ -312,6 +312,7 @@ class ScrupleRepository(
                 var firstError: Exception? = null
 
                 for (url in fedUrls) {
+                    requireClearnetAllowed()
                     val host = formatFederationHost(url) ?: url
                     onProgress("Restoring your balance from $host…")
                     try {
@@ -372,6 +373,7 @@ class ScrupleRepository(
 
         try {
             for (url in fedUrls) {
+                requireClearnetAllowed()
                 val host = formatFederationHost(url) ?: url
                 onProgress("Restoring your balance from $host…")
                 val current = restoredWallet
@@ -451,8 +453,11 @@ class ScrupleRepository(
         val w = requireWallet()
         val alreadyJoined = w.state.value.federations.any { it.federationId.equals(fedId, ignoreCase = true) }
         if (!alreadyJoined) {
-            w.joinFederation(safeUrl)
+            val info = w.joinFederation(safeUrl)
             _snapshot.value = w.state.value
+            if (!info.federationId.equals(fedId, ignoreCase = true)) {
+                throw IllegalStateException("Federation ID mismatch for $safeUrl")
+            }
         }
     }
 
@@ -497,7 +502,18 @@ class ScrupleRepository(
         timestampSec: Long = System.currentTimeMillis() / 1000,
     ): ReceiveReceipt = withWalletLock {
         requireClearnetAllowed()
-        val receipt = requireWallet().receive(token)
+        val w = requireWallet()
+        val info = ScrupleToken.inspectOrNull(token)
+            ?: throw IllegalArgumentException("Invalid Scruple eCash token.")
+        val fedLower = info.federationId.lowercase()
+        val alreadyJoined = w.state.value.federations.any { it.federationId.equals(fedLower, ignoreCase = true) }
+        if (!alreadyJoined) {
+            val safeGateway = normalizeFederationUrl(info.gatewayUrl)
+                ?: throw IllegalArgumentException("Token references an invalid or private federation URL.")
+            val host = formatFederationHost(safeGateway) ?: safeGateway
+            throw IllegalStateException("Join federation $host in Federations before claiming this token.")
+        }
+        val receipt = w.receive(token)
         history.record(
             kind = if (isTip) ScrupleTxKind.TIP_RECEIVED else ScrupleTxKind.RECEIVED,
             amountGrains = receipt.note.amount.value,
@@ -684,10 +700,15 @@ class ScrupleRepository(
         pendingMonitor.stop()
         snapshotJob?.cancel()
         snapshotJob = null
+        val oldWallet = wallet
         wallet = null
+        if (oldWallet != null) {
+            runCatching { oldWallet.close() }
+        }
         mintedRecorded.clear()
         blockedMintQuoteTracker.clearAll()
         _isConnected.value = false
+        _lastError.value = null
         _isCheckingPending.value = false
         _snapshot.value = null
     }

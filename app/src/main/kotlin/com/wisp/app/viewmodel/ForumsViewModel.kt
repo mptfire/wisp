@@ -195,7 +195,10 @@ class ForumsViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(errorMessage = "Enter a topic title and message.") }
             return
         }
-        if (NsecPasteGuard.containsNsec(cleanTitle) || NsecPasteGuard.containsNsec(cleanBody)) {
+        if (NsecPasteGuard.containsNsec(cleanTitle) ||
+            NsecPasteGuard.containsNsec(cleanBody) ||
+            NsecPasteGuard.containsNsec(boardSlug)
+        ) {
             _uiState.update { it.copy(errorMessage = "Blocked: never post an nsec private key.") }
             return
         }
@@ -487,8 +490,15 @@ class ForumsViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(loadingReplies = true, errorMessage = null) }
         loadRepliesJob = viewModelScope.launch {
             val res = repo.queryReplies(relayUrl, topic.event.id, signer)
+            val topicIdLower = topic.event.id.lowercase()
             val sorted = res.events
-                .filter { it.kind == Nip7dForum.KIND_FORUM_REPLY }
+                .filter { ev ->
+                    ev.kind == Nip7dForum.KIND_FORUM_REPLY &&
+                        ev.tags.any { t ->
+                            t.size >= 2 && (t[0] == "E" || t[0] == "e") &&
+                                t[1].equals(topicIdLower, ignoreCase = true)
+                        }
+                }
                 .distinctBy { it.id }
                 .sortedBy { it.created_at }
 

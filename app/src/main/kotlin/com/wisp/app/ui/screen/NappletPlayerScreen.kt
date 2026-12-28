@@ -89,6 +89,13 @@ internal const val NAPPLET_CSP_HEADER =
         "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; " +
         "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none';"
 
+/** Sensitive identity, messaging, relay, wallet, and auth kinds blocked from untrusted Napplets. */
+internal val NAPPLET_BLOCKED_SIGN_KINDS = setOf(
+    0, 3, 4, 5, 13, 14, 1059,
+    10000, 10001, 10002, 10003, 10007, 10009, 10022, 10030, 10040, 10050, 10063,
+    13194, 22242, 23194, 23195, 24242, 27235
+)
+
 internal class NappletJsBridge(
     private val onMessage: (String) -> Unit
 ) {
@@ -191,8 +198,13 @@ fun NappletPlayerScreen(
                     val suffix = if (req.tags.size > 8) "\n… +${req.tags.size - 8} more tag(s)" else ""
                     "Tags (${req.tags.size}):\n$preview$suffix"
                 }
+                val contentPreview = if (req.content.length > 180) {
+                    req.content.take(180) + "… (truncated, ${req.content.length} chars)"
+                } else {
+                    req.content
+                }
                 Text(
-                    "Kind ${req.kind}\n${req.content.take(180)}\n\n$formattedTags\n\nYour private key never leaves Fire Wisp / your signer."
+                    "Kind ${req.kind}\n$contentPreview\n\n$formattedTags\n\nYour private key never leaves Fire Wisp / your signer."
                 )
             },
             confirmButton = {
@@ -212,7 +224,9 @@ fun NappletPlayerScreen(
                                 active.signEvent(kind = req.kind, content = req.content, tags = req.tags)
                             }.onSuccess { signed ->
                                 if (req.publishToOutbox) {
-                                    runCatching { relayPool.sendToAll(signed.toJson()) }
+                                    runCatching {
+                                        relayPool.sendToAll(com.wisp.app.nostr.ClientMessage.event(signed))
+                                    }
                                 }
                                 val ok = JSONObject().apply {
                                     put("type", "$replyPrefix.result")
@@ -369,6 +383,16 @@ fun NappletPlayerScreen(
                             promptPolicy = NappletPromptPolicy.FULLSCREEN,
                             onSignEventRequested = { reqId, eventObj, publishToOutbox ->
                                 val kind = eventObj.optInt("kind", 1)
+                                val replyPrefix = if (publishToOutbox) "outbox.publish" else "keys.signEvent"
+                                if (kind in NAPPLET_BLOCKED_SIGN_KINDS) {
+                                    val denied = JSONObject().apply {
+                                        put("type", "$replyPrefix.error")
+                                        if (reqId != null) put("id", reqId)
+                                        put("error", "Signing kind $kind is blocked in Napplet sandbox")
+                                    }
+                                    sendToPage(denied.toString())
+                                    return@NappletProtocolDispatcher
+                                }
                                 val content = eventObj.optString("content", "")
                                 val tagsArr = eventObj.optJSONArray("tags")
                                 val tags = buildList {
@@ -380,13 +404,22 @@ fun NappletPlayerScreen(
                                     }
                                 }
                                 mainHandler.post {
-                                    pendingSignPrompt = PendingSignPrompt(
-                                        reqId = reqId,
-                                        kind = kind,
-                                        content = content,
-                                        tags = tags,
-                                        publishToOutbox = publishToOutbox
-                                    )
+                                    if (pendingSignPrompt != null) {
+                                        val busy = JSONObject().apply {
+                                            put("type", "$replyPrefix.error")
+                                            if (reqId != null) put("id", reqId)
+                                            put("error", "Signing prompt already active")
+                                        }
+                                        sendToPage(busy.toString())
+                                    } else {
+                                        pendingSignPrompt = PendingSignPrompt(
+                                            reqId = reqId,
+                                            kind = kind,
+                                            content = content,
+                                            tags = tags,
+                                            publishToOutbox = publishToOutbox
+                                        )
+                                    }
                                 }
                             }
                         )

@@ -538,7 +538,6 @@ class ScrupleWalletController(
                 val encrypted = activeSigner.nip44Encrypt(phrase, activeSigner.pubkeyHex)
                 val tags = listOf(
                     listOf("d", NipScrupleTips.BACKUP_D_TAG),
-                    listOf("client", "Fire Wisp"),
                     listOf("encryption", "nip44")
                 )
                 val event = activeSigner.signEvent(Nip78.KIND, encrypted, tags)
@@ -584,6 +583,7 @@ class ScrupleWalletController(
                     val ev = relayEv.event
                     if (ev.kind == Nip78.KIND &&
                         ev.pubkey.equals(activeSigner.pubkeyHex, ignoreCase = true) &&
+                        ev.tags.any { it.size >= 2 && it[0] == "d" && it[1] == NipScrupleTips.BACKUP_D_TAG } &&
                         ev.verifySignature() &&
                         ev.content.isNotBlank()
                     ) {
@@ -598,10 +598,19 @@ class ScrupleWalletController(
                     return@launch
                 }
                 val decrypted = activeSigner.nip44Decrypt(newest.content, activeSigner.pubkeyHex).trim()
+                val normalizedPhrase = com.wisp.app.repo.scruple.normalizeMnemonicPhrase(decrypted)
+                if (com.wisp.app.repo.scruple.normalizeMnemonicWords(normalizedPhrase).size != 24 ||
+                    !money.scruple.ecash.ScrupleMnemonic.validate(normalizedPhrase)
+                ) {
+                    _uiState.update {
+                        it.copy(relayBackupBusy = false, error = "Relay backup payload is not a valid 24-word recovery phrase.")
+                    }
+                    return@launch
+                }
                 _uiState.update {
                     it.copy(
                         relayBackupBusy = false,
-                        relayBackupPhrase = decrypted,
+                        relayBackupPhrase = normalizedPhrase,
                         statusMessage = "Found encrypted relay backup — ready to restore."
                     )
                 }

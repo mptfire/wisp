@@ -130,10 +130,11 @@ class MetadataFetcher(
     fun requestScrupleConfigs(pubkeys: Collection<String>) {
         if (pubkeys.isEmpty()) return
         synchronized(pendingScrupleConfigPubkeys) {
+            if (fetchedScrupleConfigPubkeys.size > 5_000) fetchedScrupleConfigPubkeys.clear()
             var added = false
             for (raw in pubkeys) {
                 val pk = raw.trim().lowercase()
-                if (pk.length != 64) continue
+                if (!validHexId.matches(pk)) continue
                 if (pk in fetchedScrupleConfigPubkeys) continue
                 if (profileRepo.getScrupleTipConfig(pk) != null) {
                     fetchedScrupleConfigPubkeys.add(pk)
@@ -144,7 +145,9 @@ class MetadataFetcher(
             if (!added) return
             if (pendingScrupleConfigPubkeys.size >= 80) {
                 scrupleConfigBatchJob?.cancel()
-                flushScrupleConfigBatch()
+                scrupleConfigBatchJob = scope.launch(processingContext) {
+                    synchronized(pendingScrupleConfigPubkeys) { flushScrupleConfigBatch() }
+                }
             } else if (scrupleConfigBatchJob == null || scrupleConfigBatchJob?.isActive != true) {
                 scrupleConfigBatchJob = scope.launch(processingContext) {
                     delay(250)
@@ -156,23 +159,25 @@ class MetadataFetcher(
 
     private fun flushScrupleConfigBatch() {
         if (pendingScrupleConfigPubkeys.isEmpty()) return
-        val batch = pendingScrupleConfigPubkeys.toList()
+        val all = pendingScrupleConfigPubkeys.toList()
         pendingScrupleConfigPubkeys.clear()
-        fetchedScrupleConfigPubkeys.addAll(batch)
-        val subId = "scruple-cfg-${scrupleConfigBatchCounter++}"
-        val filter = Filter(
-            kinds = listOf(com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG),
-            authors = batch,
-            limit = batch.size
-        )
-        val msg = ClientMessage.req(subId, filter)
-        relayPool.sendToTopRelays(msg, maxRelays = 6)
-        for (url in com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS) {
-            relayPool.sendToRelayOrEphemeral(url, msg)
-        }
-        scope.launch(processingContext) {
-            subManager.awaitEoseWithTimeout(subId, timeoutMs = 6_000L)
-            subManager.closeSubscription(subId)
+        fetchedScrupleConfigPubkeys.addAll(all)
+        for (batch in all.chunked(80)) {
+            val subId = "scruple-cfg-${scrupleConfigBatchCounter++}"
+            val filter = Filter(
+                kinds = listOf(com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG),
+                authors = batch,
+                limit = batch.size
+            )
+            val msg = ClientMessage.req(subId, filter)
+            relayPool.sendToTopRelays(msg, maxRelays = 6)
+            for (url in com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS) {
+                relayPool.sendToRelayOrEphemeral(url, msg)
+            }
+            scope.launch(processingContext) {
+                subManager.awaitEoseWithTimeout(subId, timeoutMs = 6_000L)
+                subManager.closeSubscription(subId)
+            }
         }
     }
 

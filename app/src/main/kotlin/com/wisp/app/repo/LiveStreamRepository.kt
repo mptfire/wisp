@@ -197,8 +197,8 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
             inserted = true
         }
 
-        // Incoming raid card in destination stream chat
-        if (seenChatIds.add("raid-in-${raid.id}")) {
+        // Incoming raid card in destination stream chat — require known source stream to stop dummy-source spam
+        if (sourceActivity != null && seenChatIds.add("raid-in-${raid.id}")) {
             val inMsg = LiveChatMessage(
                 id = "raid-in-${raid.id}",
                 senderPubkey = raid.senderPubkey,
@@ -238,9 +238,24 @@ class LiveStreamRepository(private val eventRepo: EventRepository? = null) {
         _activeOutgoingRaid.value = null
     }
 
-    fun addZapGoal(event: NostrEvent, fallbackATag: String? = null) {
+    fun addZapGoal(
+        event: NostrEvent,
+        fallbackATag: String? = null,
+        nowSec: Long = System.currentTimeMillis() / 1000L
+    ) {
         val goal = Nip53.parseZapGoal(event) ?: return
+        if (goal.createdAt > nowSec + 300L) return
+        if (goal.closedAt != null && goal.closedAt <= nowSec) return
         val key = goal.aTag ?: fallbackATag?.let { Nip53.normalizeATag(it) ?: it } ?: return
+        val parts = Nip53.parseATagParts(key) ?: return
+        val targetHost = parts.second
+        val activity = streams[key]?.activity
+        val authorizedAuthor = goal.authorPubkey.equals(targetHost, ignoreCase = true) ||
+            (!activity?.streamerPubkey.isNullOrBlank() &&
+                goal.authorPubkey.equals(activity?.streamerPubkey, ignoreCase = true))
+        if (!authorizedAuthor) return
+        val pinnedGoalId = activity?.goalId
+        if (!pinnedGoalId.isNullOrBlank() && !goal.id.equals(pinnedGoalId, ignoreCase = true)) return
         val existing = streamGoals[key]
         if (existing == null || goal.createdAt >= existing.createdAt) {
             streamGoals[key] = goal

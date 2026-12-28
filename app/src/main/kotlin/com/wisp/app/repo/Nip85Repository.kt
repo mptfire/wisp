@@ -125,6 +125,7 @@ class Nip85Repository {
         relayPool: RelayPool,
         safetyPrefs: SafetyPreferences
     ): Pair<String, String?>? {
+        if (!safetyPrefs.nip85Enabled.value) return null
         val normalizedMe = myPubkeyHex.trim().lowercase()
         if (!HEX_64_REGEX.matches(normalizedMe)) return null
         return withContext(Dispatchers.IO) {
@@ -179,6 +180,7 @@ class Nip85Repository {
             nowMs: Long = System.currentTimeMillis()
         ): Nip85Assertion? {
             if (event.kind != KIND_USER_ASSERTION) return null
+            if (event.created_at > (nowMs / 1000L) + 300L) return null
             if (requireValidSignature && !event.verifySignature()) return null
             val target = event.tags.firstOrNull { it.size >= 2 && it[0] == "d" }?.get(1)
                 ?.trim()?.lowercase()?.takeIf { HEX_64_REGEX.matches(it) }

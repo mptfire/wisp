@@ -917,7 +917,9 @@ private fun NewForumTopicDialog(
                 }
                 OutlinedTextField(
                     value = board,
-                    onValueChange = { board = it },
+                    onValueChange = { next ->
+                        if (!NsecPasteGuard.blockIfNsec(board, next)) board = next
+                    },
                     label = { Text(stringResource(R.string.forums_board_label)) },
                     singleLine = true,
                     enabled = !publishing,

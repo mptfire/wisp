@@ -229,7 +229,8 @@ fun DmListScreen(
             }
         },
         floatingActionButton = {
-            val showForumsFab = selectedTab == 2 && signer != null && forumsState.selectedTopic == null
+            val showForumsFab = selectedTab == 2 && signer != null &&
+                forumsState.selectedTopic == null && !forumsState.loadingTopics
             if (selectedTab != 2 || showForumsFab) {
                 Box {
                     FloatingActionButton(

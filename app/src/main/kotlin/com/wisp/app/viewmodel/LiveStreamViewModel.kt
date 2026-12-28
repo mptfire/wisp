@@ -369,9 +369,13 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
             hostPubkey.takeIf { it.isNotBlank() },
             _activity.value?.streamerPubkey?.lowercase()?.takeIf { it.isNotBlank() }
         ).distinct()
+        val pinnedGoalId = _activity.value?.goalId
         val goalFilters = buildList {
-            add(Filter(kinds = listOf(Nip53.KIND_ZAP_GOAL), aTags = chatATag, limit = 5))
+            if (!pinnedGoalId.isNullOrBlank()) {
+                add(Filter(ids = listOf(pinnedGoalId), kinds = listOf(Nip53.KIND_ZAP_GOAL), limit = 1))
+            }
             if (goalAuthors.isNotEmpty()) {
+                add(Filter(kinds = listOf(Nip53.KIND_ZAP_GOAL), authors = goalAuthors, aTags = chatATag, limit = 5))
                 add(Filter(kinds = listOf(Nip53.KIND_ZAP_GOAL), authors = goalAuthors, limit = 3))
             }
         }
@@ -429,6 +433,18 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         signer ?: return
         val pool = relayPool ?: return
+        val signerPk = signer.pubkeyHex.lowercase()
+        val allowedHost = signerPk == hostPubkey.lowercase() ||
+            signerPk == _activity.value?.streamerPubkey?.lowercase()
+        if (!allowedHost) {
+            _sendError.value = "Only the stream host can start a raid."
+            return
+        }
+        val cleanMessage = message.trim()
+        if (com.wisp.app.ui.component.NsecPasteGuard.containsNsec(cleanMessage)) {
+            _sendError.value = "Blocked: never post an nsec private key."
+            return
+        }
         val fromRelay = chatRelays.firstOrNull() ?: ""
         val toRelay = targetRelayHint ?: ""
         viewModelScope.launch(Dispatchers.Default) {
@@ -443,7 +459,7 @@ class LiveStreamViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 val event = signer.signEvent(
                     kind = Nip53.KIND_LIVE_RAID,
-                    content = message.trim(),
+                    content = cleanMessage,
                     tags = tags
                 )
                 liveStreamRepo?.addRaidEvent(event)

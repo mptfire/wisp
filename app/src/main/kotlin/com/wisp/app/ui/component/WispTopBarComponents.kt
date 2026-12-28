@@ -270,7 +270,11 @@ fun InlineSearchAccordionBar(
                 Spacer(Modifier.width(8.dp))
                 BasicTextField(
                     value = query,
-                    onValueChange = onQueryChange,
+                    onValueChange = { next ->
+                        if (!NsecPasteGuard.blockIfNsec(query, next)) {
+                            onQueryChange(next)
+                        }
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {

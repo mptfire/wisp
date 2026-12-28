@@ -152,6 +152,10 @@ class EventRouter(
                     7 -> eventRepo.addEvent(event)
                     Nip88.KIND_POLL_RESPONSE -> eventRepo.addEvent(event)
                     Nip53.KIND_LIVE_CHAT_MESSAGE -> eventRepo.cacheEvent(event)
+                    com.wisp.app.nostr.NipScrupleTips.KIND -> {
+                        eventRepo.addEvent(event)
+                        scrupleTipReceiver?.handleTipEvent(event)
+                    }
                     9735 -> {
                         eventRepo.addEvent(event)
                         eventRepo.addEventRelay(event.id, relayUrl)
@@ -409,7 +413,10 @@ class EventRouter(
                 }
                 Nip53.KIND_ZAP_GOAL -> {
                     eventRepo.cacheEvent(event)
-                    liveStreamRepo?.addZapGoal(event, liveStreamRepo.getCurrentStreamKey())
+                    val fallback = if (subscriptionId.startsWith("live-goal-")) {
+                        liveStreamRepo?.getCurrentStreamKey()
+                    } else null
+                    liveStreamRepo?.addZapGoal(event, fallback)
                 }
                 7 -> {
                     val eTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "e" }?.get(1)

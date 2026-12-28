@@ -148,7 +148,9 @@ class ScrupleTipManager(
                 val msg = ClientMessage.event(event)
                 for (url in tipRelays) relayPool.sendToRelayOrEphemeral(url, msg)
                 outboxRouter.publishToInbox(msg, recipientPubkey)
-                relayPool.sendToWriteRelays(msg)
+                if (!isAnonymous) {
+                    relayPool.sendToWriteRelays(msg)
+                }
                 for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
                     relayPool.sendToRelayOrEphemeral(url, msg)
                 }
@@ -168,7 +170,7 @@ class ScrupleTipManager(
         }
     }
 
-    private suspend fun pickFederation(mints: List<ScrupleMintEntry>, amountGrains: Long): ScrupleMintEntry {
+    private fun pickFederation(mints: List<ScrupleMintEntry>, amountGrains: Long): ScrupleMintEntry {
         val joined = scrupleRepo.joinedFedIds.map { it.lowercase() }.toSet()
         val joinedCandidates = mints.filter { it.fedId.lowercase() in joined }
         if (joinedCandidates.isNotEmpty()) {
@@ -178,17 +180,6 @@ class ScrupleTipManager(
             }
             return funded ?: joinedCandidates.first()
         }
-        var lastError: Exception? = null
-        for (target in mints) {
-            try {
-                scrupleRepo.ensureFederationJoined(target.fedId, target.url)
-                return target
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-            }
-        }
-        throw lastError ?: IllegalStateException("Could not join recipient's Scruple federation.")
+        throw IllegalStateException("Join one of the recipient's Scruple federations in your Wallet before tipping.")
     }
 }

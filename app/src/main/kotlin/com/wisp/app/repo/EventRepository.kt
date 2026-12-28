@@ -753,13 +753,19 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     }
 
     private fun processScrupleTipEvent(event: NostrEvent) {
+        if (!event.verifySignature()) return
         if (!countedScrupleTipIds.add(event.id)) return
         val tip = com.wisp.app.nostr.NipScrupleTips.parse(event) ?: return
-        val amount = tip.amountGrains ?: return
-        if (amount <= 0L) return
         val targetId = tip.targetEventId ?: return
+        val targetEvent = eventCache[targetId]
+        if (targetEvent != null && !tip.recipientPubkey.equals(targetEvent.pubkey, ignoreCase = true)) {
+            return
+        }
+        val rawAmount = tip.amountGrains ?: return
+        if (rawAmount <= 0L || rawAmount > 1_000_000_000_000_000L) return
         val current = scrupleTipGrains.get(targetId) ?: 0L
-        scrupleTipGrains.put(targetId, current + amount)
+        val next = if (Long.MAX_VALUE - current < rawAmount) Long.MAX_VALUE else current + rawAmount
+        scrupleTipGrains.put(targetId, next)
         if (currentUserPubkey != null && tip.senderPubkey.equals(currentUserPubkey, ignoreCase = true)) {
             userScrupleTippedIds.add(targetId)
         }

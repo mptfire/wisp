@@ -34,9 +34,9 @@ internal fun parseScrupleMints(obj: JsonObject): List<ScrupleMintEntry> {
         if (fedId.length != 64 || !fedId.matches(SCRUPLE_HEX_RE)) return@mapNotNull null
         val url = o["url"]?.jsonPrimitive?.content?.trim()?.trimEnd('/')?.takeUnlessBlank()
             ?: return@mapNotNull null
-        if (!url.startsWith("https://")) return@mapNotNull null
+        if (!NipScrupleTips.isValidPublicMintUrl(url)) return@mapNotNull null
         ScrupleMintEntry(fedId, url)
-    }
+    }.take(10)
 }
 
 @Immutable

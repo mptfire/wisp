@@ -60,7 +60,9 @@ class ForumRepository(
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionLock = Mutex()
+    @Volatile
     private var activeSession: ForumRelaySession? = null
+    private val disconnectGen = AtomicInteger(0)
 
     @Volatile
     private var currentPubkey: String? = pubkeyHex
@@ -166,6 +168,7 @@ class ForumRepository(
         pubkeyHex: String?,
         httpClient: OkHttpClient? = null
     ): Boolean? = withContext(Dispatchers.IO) {
+        if (!Nip7dForum.isDefaultForum(relayUrl)) return@withContext null
         val pk = pubkeyHex?.trim()?.lowercase()?.takeIf { HEX_64.matches(it) } ?: return@withContext null
         val base = Nip7dForum.httpBaseUrlForRelay(relayUrl) ?: return@withContext null
         val statusUrl = SafeHttp.validateHttpsUrl("$base/api/status/$pk") ?: return@withContext null
@@ -245,6 +248,7 @@ class ForumRepository(
     }
 
     fun disconnect() {
+        disconnectGen.incrementAndGet()
         val prev = activeSession
         activeSession = null
         prev?.close()
@@ -254,6 +258,7 @@ class ForumRepository(
         relayUrl: String,
         signer: NostrSigner?
     ): ForumRelaySession? = sessionLock.withLock {
+        val genBefore = disconnectGen.get()
         val existing = activeSession
         val signerPk = signer?.pubkeyHex
         if (existing != null &&
@@ -275,7 +280,7 @@ class ForumRepository(
             clientProvider = { HttpClientFactory.getRelayClient() }
         )
         val opened = session.connect(timeoutMs = 8_000L)
-        if (!opened) {
+        if (!opened || disconnectGen.get() != genBefore) {
             session.close()
             return@withLock null
         }
@@ -343,14 +348,17 @@ class ForumRepository(
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     when (val msg = RelayMessage.parse(text)) {
                         is RelayMessage.Auth -> {
-                            latestChallenge = msg.challenge
-                            if (authenticatedChallenge != msg.challenge) {
-                                triggerAuth(msg.challenge)
+                            val ch = msg.challenge.trim()
+                            if (ch.isNotEmpty() && ch.length <= 256) {
+                                latestChallenge = ch
+                                if (authenticatedChallenge != ch) {
+                                    triggerAuth(ch)
+                                }
                             }
                         }
                         is RelayMessage.EventMsg -> {
                             val sub = pendingSubs[msg.subscriptionId] ?: return
-                            if (msg.event.verifySignature()) {
+                            if (sub.events.size < 500 && msg.event.verifySignature()) {
                                 sub.events[msg.event.id] = msg.event
                             }
                         }
@@ -416,8 +424,11 @@ class ForumRepository(
             return connected
         }
 
+        private val authAttempts = AtomicInteger(0)
+
         private fun triggerAuth(challenge: String) {
             val activeSigner = signer ?: return
+            if (authAttempts.get() >= 3) return
             val deferred = CompletableDeferred<Boolean>()
             pendingAuthDone = deferred
             scope.launch {
@@ -428,7 +439,10 @@ class ForumRepository(
 
         private suspend fun performAuth(challenge: String, activeSigner: NostrSigner): Boolean {
             return authMutex.withLock {
+                if (closed) return@withLock false
                 if (authenticatedChallenge == challenge) return@withLock true
+                if (challenge.isBlank() || challenge.length > 256) return@withLock false
+                if (authAttempts.incrementAndGet() > 3) return@withLock false
                 val ws = webSocket ?: return@withLock false
                 val signed = try {
                     activeSigner.signEvent(
@@ -439,6 +453,7 @@ class ForumRepository(
                 } catch (_: Exception) {
                     return@withLock false
                 }
+                if (closed || webSocket !== ws || signer !== activeSigner) return@withLock false
                 val okDeferred = CompletableDeferred<PublishResult>()
                 pendingOks[signed.id] = okDeferred
                 val sent = ws.send(ClientMessage.auth(signed))

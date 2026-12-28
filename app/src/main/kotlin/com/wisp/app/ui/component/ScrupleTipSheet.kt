@@ -30,6 +30,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,7 +87,7 @@ fun ScrupleTipSheet(
     var isAnonymous by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
 
-    val torActive = remember { HttpClientFactory.isTorActive() }
+    val torActive by HttpClientFactory.isTorActiveFlow.collectAsState()
     val amountGrains = if (isCustom) customAmount.toLongOrNull() ?: 0L else selectedPreset
 
     ModalBottomSheet(onDismissRequest = onDismiss) {

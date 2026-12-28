@@ -46,7 +46,7 @@ class ProfileRepository internal constructor(prefs: SharedPreferences, val avata
         if (event.kind != NipScrupleTips.KIND_CONFIG) return null
         val config = NipScrupleTips.parseConfig(event) ?: return null
         val key = event.pubkey.lowercase()
-        return if (scrupleConfigCache.update(key, config, config.updatedAt)) config else scrupleConfigCache.get(key)
+        return if (scrupleConfigCache.update(key, config, config.updatedAt)) config else null
     }
 
     fun getScrupleTipConfig(pubkey: String): NipScrupleTips.ScrupleTipConfig? =

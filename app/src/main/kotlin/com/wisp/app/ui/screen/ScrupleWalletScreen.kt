@@ -1,8 +1,11 @@
 package com.wisp.app.ui.screen
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -71,6 +74,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.wisp.app.R
 import com.wisp.app.nostr.NostrSigner
 import com.wisp.app.relay.HttpClientFactory
@@ -114,8 +119,7 @@ fun ScrupleWalletTabContent(
     val isConnected by scrupleRepo.isConnected.collectAsState()
     val snapshot by scrupleRepo.snapshot.collectAsState()
     val transactions by scrupleRepo.transactions.collectAsState()
-    val clientGen by HttpClientFactory.clientGeneration.collectAsState()
-    val torActive = remember(clientGen) { HttpClientFactory.isTorActive() }
+    val torActive by HttpClientFactory.isTorActiveFlow.collectAsState()
 
     var showDepositDialog by remember { mutableStateOf(false) }
     var showWithdrawDialog by remember { mutableStateOf(false) }
@@ -131,9 +135,15 @@ fun ScrupleWalletTabContent(
         if (walletExists) controller.openExistingIfPresent()
     }
 
-    fun copyToClipboard(label: String, text: String) {
+    fun copyToClipboard(label: String, text: String, sensitive: Boolean = false) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        val clip = ClipData.newPlainText(label, text)
+        if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
         Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
     }
 
@@ -433,6 +443,7 @@ fun ScrupleWalletTabContent(
 
             // Created bearer token QR card
             ui.lastBearerToken?.let { token ->
+                SecureWhileVisible()
                 val qrBmp = remember(token) {
                     runCatching { generateQrBitmap(token, size = 420) }.getOrNull()
                 }
@@ -463,7 +474,7 @@ fun ScrupleWalletTabContent(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                onClick = { copyToClipboard("Scruple token", token) },
+                                onClick = { copyToClipboard("Scruple token", token, sensitive = true) },
                                 colors = ButtonDefaults.buttonColors(containerColor = ScrupleAccent, contentColor = Color.White)
                             ) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -712,14 +723,15 @@ fun ScrupleWalletTabContent(
         }
     }
 
-    // 24-Word Seed Dialog (protected with FLAG_SECURE)
+    // 24-Word Seed Dialog (protected with FLAG_SECURE on both dialog & activity windows)
     ui.revealedMnemonic?.let { phrase ->
-        SecureWhileVisible()
         AlertDialog(
             onDismissRequest = { controller.dismissMnemonic(acknowledged = false) },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             icon = { Icon(Icons.Outlined.Lock, contentDescription = null, tint = ScrupleAccent) },
             title = { Text("24-Word Scruple Recovery Phrase") },
             text = {
+                SecureWhileVisible()
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "Write these 24 words down offline. Screenshots are blocked on this dialog.",
@@ -746,7 +758,7 @@ fun ScrupleWalletTabContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { copyToClipboard("Recovery phrase", phrase) }) {
+                TextButton(onClick = { copyToClipboard("Recovery phrase", phrase, sensitive = true) }) {
                     Text("Copy")
                 }
             }
@@ -982,7 +994,6 @@ fun ScrupleWalletTabContent(
     }
 
     if (showRestoreDialog) {
-        SecureWhileVisible()
         var phrase by remember { mutableStateOf("") }
         var extraFeds by remember { mutableStateOf("") }
         LaunchedEffect(ui.relayBackupPhrase) {
@@ -991,8 +1002,10 @@ fun ScrupleWalletTabContent(
         val restoring = ui.restoreState is ScrupleRestoreState.Restoring
         AlertDialog(
             onDismissRequest = { if (!restoring) { controller.clearRestoreState(); showRestoreDialog = false } },
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text("Restore Scruple eCash Wallet") },
             text = {
+                SecureWhileVisible()
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (signer != null) {
                         OutlinedButton(

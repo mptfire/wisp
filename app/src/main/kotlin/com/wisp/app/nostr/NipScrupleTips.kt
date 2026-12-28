@@ -76,6 +76,7 @@ object NipScrupleTips {
                 ScrupleMintEntry(fedId, url)
             }
             .distinctBy { it.fedId }
+            .take(10)
 
         if (mints.isEmpty()) return null
 
@@ -83,9 +84,12 @@ object NipScrupleTips {
             .filter { it.size >= 2 && it[0] == "relay" }
             .mapNotNull { tag ->
                 val url = tag[1].trim().trimEnd('/')
-                if (url.startsWith("wss://")) url else null
+                if (com.wisp.app.relay.RelayConfig.isValidUrl(url)) {
+                    com.wisp.app.relay.RelayConfig.publicationUrl(url) ?: url
+                } else null
             }
             .distinct()
+            .take(6)
 
         return ScrupleTipConfig(
             pubkey = activePk,
@@ -117,8 +121,9 @@ object NipScrupleTips {
             .forEach { tags.add(listOf("mint", it.fedId, it.url)) }
         relays
             .map { it.trim().trimEnd('/') }
-            .filter { it.startsWith("wss://") }
+            .filter { com.wisp.app.relay.RelayConfig.isValidUrl(it) }
             .distinct()
+            .take(6)
             .forEach { tags.add(listOf("relay", it)) }
         return tags
     }
@@ -195,7 +200,7 @@ object NipScrupleTips {
             ?.takeIf { it.length == 64 && it.isHex() } ?: return null
         val uTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "u" }
         val fedId = uTag?.get(1)?.lowercase()?.takeIf { it.length == 64 && it.isHex() } ?: return null
-        val fedUrl = uTag.getOrNull(2)?.takeUnless { it.isBlank() }
+        val fedUrl = uTag.getOrNull(2)?.trim()?.trimEnd('/')?.takeIf { isValidPublicMintUrl(it) }
         val amount = event.tags.firstOrNull { it.size >= 2 && it[0] == "amount" }
             ?.get(1)?.toLongOrNull()?.takeIf { it > 0 }
         val eTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "e" }
@@ -261,7 +266,7 @@ object NipScrupleTips {
         blake3Fn: (ByteArray) -> String = ScrupleToken::blake3Hex
     ): Boolean {
         val salt = tip.salt ?: return true
-        val verifier = contextVerifier ?: return true
+        val verifier = contextVerifier ?: return false
         return try {
             val ctxHash = computeContextHash(
                 senderPubkey = tip.senderPubkey,
@@ -281,7 +286,7 @@ object NipScrupleTips {
         info: TokenInfo,
         recipientScruplePk: String,
         acceptedFedIds: Set<String>,
-        contextVerifier: ((token: String, contextHashHex: String, saltHex: String) -> Boolean)? = null,
+        contextVerifier: ((token: String, contextHashHex: String, saltHex: String) -> Boolean) = ScrupleToken::verifyContext,
         blake3Fn: (ByteArray) -> String = ScrupleToken::blake3Hex
     ): TokenInfo? = validateForRecipient(
         tip = tip,
@@ -297,7 +302,7 @@ object NipScrupleTips {
         info: TokenInfo,
         recipientValidPks: Set<String>,
         acceptedFedIds: Set<String>,
-        contextVerifier: ((token: String, contextHashHex: String, saltHex: String) -> Boolean)? = null,
+        contextVerifier: ((token: String, contextHashHex: String, saltHex: String) -> Boolean) = ScrupleToken::verifyContext,
         blake3Fn: (ByteArray) -> String = ScrupleToken::blake3Hex
     ): TokenInfo? {
         val fedId = tip.fedId
@@ -354,10 +359,31 @@ object NipScrupleTips {
         out.write((value ushr 24) and 0xFF)
     }
 
-    internal fun isValidMintUrl(url: String): Boolean {
-        if (url.isEmpty()) return false
-        return SafeHttp.validateHttpsUrl(url) != null
+    /**
+     * DNS-free structural public-HTTPS check for untrusted Nostr metadata (`kind:10022`/`kind:0`/`kind:9322`).
+     * Avoids passive DNS tracking or ingestion stalls while rejecting cleartext HTTP, userinfo,
+     * raw IPs, loopback, and local/internal suffixes. Full DNS SSRF validation runs when the user
+     * explicitly joins a federation via `normalizeFederationUrl`.
+     */
+    fun isValidPublicMintUrl(url: String): Boolean {
+        if (!url.startsWith("https://", ignoreCase = true)) return false
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (!uri.userInfo.isNullOrEmpty()) return false
+        val host = uri.host?.trim()?.lowercase()?.trimEnd('.') ?: return false
+        if (host.isEmpty() || '.' !in host) return false
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+            host.endsWith(".internal") || host.endsWith(".arpa")
+        ) return false
+        if (host.startsWith("[") || host.contains(':')) return false
+        val labels = host.split('.')
+        if (labels.any { it.isEmpty() }) return false
+        val tld = labels.last()
+        if (tld.all { it.isDigit() } || tld.startsWith("0x")) return false
+        return true
     }
+
+    internal fun isValidMintUrl(url: String): Boolean = isValidPublicMintUrl(url)
 
     private fun String.isHex(): Boolean = all { it in '0'..'9' || it in 'a'..'f' }
 }

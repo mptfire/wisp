@@ -393,8 +393,12 @@ fun SafetyFiltersTab(
             ) {
                 OutlinedButton(
                     onClick = {
+                        val prevRelay = safetyPrefs.nip85RelayUrl.value
                         val ok = safetyPrefs.setNip85RelayUrl(nip85DraftRelay)
                         if (ok) {
+                            if (!prevRelay.equals(safetyPrefs.nip85RelayUrl.value, ignoreCase = true)) {
+                                safetyPrefs.setNip85ProviderPubkey(null)
+                            }
                             onClearNip85Cache()
                             nip85StatusMsg = "Saved relay: ${safetyPrefs.nip85RelayUrl.value}"
                         } else {

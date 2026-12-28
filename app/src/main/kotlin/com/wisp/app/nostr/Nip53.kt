@@ -111,6 +111,7 @@ object Nip53 {
         val title = event.tags.firstOrNull { it.size >= 2 && (it[0] == "title" || (isSpace && it[0] == "room")) }?.get(1)
         val summary = event.tags.firstOrNull { it.size >= 2 && it[0] == "summary" }?.get(1)
         val image = event.tags.firstOrNull { it.size >= 2 && it[0] == "image" }?.get(1)
+            ?.trim()?.takeIf { NipScrupleTips.isValidPublicMintUrl(it) }
         val rawStatus = event.tags.firstOrNull { it.size >= 2 && it[0] == "status" }?.get(1)
             ?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val status = when {
@@ -123,7 +124,7 @@ object Nip53 {
             .map { it[1].trim() }
             .filter { it.startsWith("https://", ignoreCase = true) }
         val streamingUrl = streamingCandidates.firstOrNull { isPlayableStreamUrl(it) }
-            ?: streamingCandidates.firstOrNull()
+            ?: if (isSpace) streamingCandidates.firstOrNull { NipScrupleTips.isValidPublicMintUrl(it) } else null
         val recordingUrl = event.tags
             .firstOrNull { it.size >= 2 && it[0] == "recording" }
             ?.get(1)?.trim()
@@ -294,7 +295,7 @@ object Nip53 {
     fun parseZapGoal(event: NostrEvent): ZapGoal? {
         if (event.kind != KIND_ZAP_GOAL) return null
         val targetMsats = event.tags.firstOrNull { it.size >= 2 && it[0] == "amount" }?.get(1)
-            ?.trim()?.toLongOrNull()?.takeIf { it > 0L } ?: return null
+            ?.trim()?.toLongOrNull()?.takeIf { it in 1_000L..2_100_000_000_000_000_000L } ?: return null
         val closedAt = event.tags.firstOrNull { it.size >= 2 && it[0] == "closed_at" }?.get(1)
             ?.trim()?.toLongOrNull()?.takeIf { it > 0L }
         val relays = event.tags
@@ -342,7 +343,7 @@ object Nip53 {
 
     fun isPlayableStreamUrl(rawUrl: String?): Boolean {
         val url = rawUrl?.trim() ?: return false
-        if (!url.startsWith("https://", ignoreCase = true)) return false
+        if (!NipScrupleTips.isValidPublicMintUrl(url)) return false
         return try {
             val uri = URI(url)
             val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return false

@@ -106,11 +106,11 @@ jobs:
           git -C _scruple-mint fetch --depth 1 origin "${SCRUPLE_MINT_REF}"
           git -C _scruple-mint checkout FETCH_HEAD
 
-      - name: Setup Rust toolchain for Android arm64-v8a
+      - name: Setup Rust Android arm64-v8a target
         if: steps.scruple-sdk-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android
 
       - name: Build and publish Scruple eCash SDK to mavenLocal
         if: steps.scruple-sdk-cache.outputs.cache-hit != 'true'

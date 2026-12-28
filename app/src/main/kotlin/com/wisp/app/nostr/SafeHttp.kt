@@ -268,10 +268,13 @@ object SafeHttp {
         maxRedirects: Int = MAX_REDIRECTS
     ): Response? {
         var currentUrl = validateHttpsUrl(rawUrl) ?: return null
-        val noRedirect = baseClient.newBuilder()
+        val builder = baseClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
-            .build()
+        if (!com.wisp.app.relay.HttpClientFactory.isTorActive()) {
+            builder.dns(ssrfGuardingDns())
+        }
+        val noRedirect = builder.build()
 
         for (hop in 0..maxRedirects) {
             val reqBuilder = Request.Builder().url(currentUrl)

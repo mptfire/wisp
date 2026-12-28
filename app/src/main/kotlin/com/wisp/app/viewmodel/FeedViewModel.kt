@@ -1111,6 +1111,7 @@ class FeedViewModel(
         stopPublications()
         super.onCleared()
         nwcRepo.disconnect()
+        scrupleRepo.disconnect()
         relayPool.disconnectAll()
         notifRepo.shutdown()
         eventRepo.shutdown()

@@ -55,6 +55,9 @@ object HttpClientFactory {
     private val _clientGeneration = MutableStateFlow(0)
     val clientGeneration: StateFlow<Int> = _clientGeneration.asStateFlow()
 
+    private val _isTorActiveFlow = MutableStateFlow(false)
+    val isTorActiveFlow: StateFlow<Boolean> = _isTorActiveFlow.asStateFlow()
+
     fun isTorActive(): Boolean = torSocks != TorSocks.Off
 
     @Volatile private var imageClient: OkHttpClient? = null
@@ -142,6 +145,7 @@ object HttpClientFactory {
         thread(name = "tor-client-shutdown", isDaemon = true) {
             old.forEach { runCatching { safeShutdownClient(it) } }
         }
+        _isTorActiveFlow.value = (mode != TorSocks.Off)
         if (mode is TorSocks.Ready || mode == TorSocks.Off) {
             _clientGeneration.update { it + 1 }
         }

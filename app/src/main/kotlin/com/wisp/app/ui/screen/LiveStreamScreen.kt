@@ -369,7 +369,11 @@ fun LiveStreamScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         androidx.compose.material3.OutlinedTextField(
                             value = raidMsg,
-                            onValueChange = { raidMsg = it },
+                            onValueChange = { next ->
+                                if (!com.wisp.app.ui.component.NsecPasteGuard.blockIfNsec(raidMsg, next)) {
+                                    raidMsg = next
+                                }
+                            },
                             label = { Text("Raid message (optional)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()

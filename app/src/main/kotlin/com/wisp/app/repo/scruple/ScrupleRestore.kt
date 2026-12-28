@@ -133,7 +133,7 @@ internal fun buildRestoredTipTransactions(
     joinedFedIds: Set<String>,
     includeSentTips: Boolean,
     inspectToken: (String) -> TokenInfo?,
-    contextVerifier: ((token: String, contextHashHex: String, saltHex: String) -> Boolean)? = ScrupleToken::verifyContext,
+    contextVerifier: (token: String, contextHashHex: String, saltHex: String) -> Boolean = ScrupleToken::verifyContext,
     blake3Fn: (ByteArray) -> String = ScrupleToken::blake3Hex,
     swapFeeGrains: (federationId: String) -> Long = { 0L },
 ): List<ScrupleTx> {
