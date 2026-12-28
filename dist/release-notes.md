@@ -1,3 +1,21 @@
+## Fire Wisp 1.3.19 (versionCode 110)
+
+- **Safe Cross-Client Follow List Sync (`kind: 3`)**:
+  - Added multi-relay quorum pre-publish synchronization (`FollowSyncGuard`) with monotonic timestamps, preserved relay-list content/tags, serialized follow mutations, and a sudden-shrink guard so toggling a follow on mobile or web never overwrites newer follows from another client.
+  - Debounced background follow-list refreshes during startup to prevent rapid redundant resync churn.
+- **Follow Feed Completeness**:
+  - Isolated `Follows` and `For You` subscriptions to 1st-degree follows (preventing extended-network pubkeys from crowding follow relay queries), widened catch-up overlap windows (`2h` normal / `6h` pull-to-refresh) to close partial-EOSE gaps across slower relays, and excluded metadata-only relays from general `kind: 1` safety-net queries.
+- **Streamlined Media Loading & Data Saver**:
+  - Removed redundant `Auto-load media` and `Video autoplay` toggles from Interface Settings and promoted **Mobile Data Saving Mode** as the single source of truth.
+  - Images and lightweight `imeta` video poster thumbnails now load automatically unless Mobile Data Saving Mode is enabled, videos never auto-download or auto-play in feeds, and metered videos load and play in a single tap.
+- **DM NIP-42 AUTH & Navigation Crash Fixes**:
+  - Stopped unsolicited NIP-42 `AUTH` popups from third-party recipient DM delivery relays (preserving NIP-17 sender privacy while keeping silent auto-auth on your own `kind: 10050` inbox relays and 1-time prompts on joined NIP-29 chat rooms).
+  - Fixed a Jetpack Compose Navigation crash when opening lists, bookmark sets, articles, or live streams whose `d`-tag contains slashes or special characters (such as `chats/<pubkey>/lastOpened`) by passing `dTag` through URL-encoded query parameters.
+- **Arcade Beta — Super Dogtoshi Kart (16 Playable Games)**:
+  - Added **Super Dogtoshi Kart** (offline sandboxed NIP-5D Napplet) to Fire Wisp Arcade Beta, bringing the in-app offline game catalog to 16 titles.
+
+---
+
 ## Fire Wisp 1.3.18 (versionCode 109)
 
 - **Opt-In Scruple eCash Wallet (SIP-0002) & Scruple Tips (`kind: 10022` / `kind: 9322`)**:
