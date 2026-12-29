@@ -277,6 +277,16 @@ class EventRouter(
                     metadataFetcher.addToPendingProfiles(event.pubkey)
                 }
             }
+        } else if (subscriptionId == "notif-poll-votes") {
+            if (muteRepo.isBlocked(event.pubkey)) return
+            val myPubkey = getUserPubkey()
+            if (myPubkey != null && (event.kind == Nip88.KIND_POLL_RESPONSE || event.kind == 9735)) {
+                eventRepo.addEvent(event)
+                notifRepo.addEvent(event, myPubkey, source = "notif-poll-votes")
+                if (eventRepo.getProfileData(event.pubkey) == null) {
+                    metadataFetcher.addToPendingProfiles(event.pubkey)
+                }
+            }
         } else if (subscriptionId == "self-notes") {
             eventRepo.cacheEvent(event)
             if (event.kind == 1 || event.kind == Nip22.KIND_COMMENT) {

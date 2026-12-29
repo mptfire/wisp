@@ -965,6 +965,12 @@ fun SearchScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        val isSearchScrolling by remember(listState) {
+                            androidx.compose.runtime.derivedStateOf { listState.isScrollInProgress }
+                        }
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            com.wisp.app.ui.component.LocalIsFeedScrolling provides isSearchScrolling
+                        ) {
                         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                             directMatch?.let { match ->
                                 item(key = "direct", contentType = "direct") {
@@ -1149,6 +1155,7 @@ fun SearchScreen(
                                     }
                                 }
                             }
+                        }
                         }
                         if (listState.firstVisibleItemIndex >= 4) {
                             Surface(

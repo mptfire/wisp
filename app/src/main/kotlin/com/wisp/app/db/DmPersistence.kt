@@ -129,6 +129,21 @@ class DmPersistence {
         }
     }
 
+    /** Remove all persisted messages for a single dismissed conversation. */
+    fun deleteConversation(ownerPubkey: String, convKey: String) {
+        if (ownerPubkey.isBlank() || convKey.isBlank()) return
+        scope.launch {
+            try {
+                val entities = box.query(DmMessageEntity_.ownerPubkey.equal(ownerPubkey))
+                    .build().use { it.find() }
+                val toRemove = entities.filter { it.conversationKey == convKey }
+                if (toRemove.isNotEmpty()) box.remove(toRemove)
+            } catch (e: Exception) {
+                Log.w("DmPersistence", "deleteConversation failed: ${e.message}")
+            }
+        }
+    }
+
     private fun toEntity(ownerPubkey: String, msg: DmMessage): DmMessageEntity {
         val reactionsJson = json.encodeToString(
             ListSerializer(ReactionDto.serializer()),

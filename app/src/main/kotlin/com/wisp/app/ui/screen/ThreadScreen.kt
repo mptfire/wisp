@@ -335,6 +335,12 @@ fun ThreadScreen(
             }
         } else {
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                val isThreadScrolling by remember(listState) {
+                    androidx.compose.runtime.derivedStateOf { listState.isScrollInProgress }
+                }
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.wisp.app.ui.component.LocalIsFeedScrolling provides isThreadScrolling
+                ) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize()
@@ -572,6 +578,7 @@ fun ThreadScreen(
                             }
                         }
                     }
+                }
                 }
                 AnimatedVisibility(
                     visible = showRootButton,

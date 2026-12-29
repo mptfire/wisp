@@ -48,10 +48,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.runtime.Composable
 import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.NonPillDropdownTrigger
@@ -90,6 +94,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal fun normalizeChatHubTab(tab: Int): Int = if (tab == 2) 2 else 0
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DmListScreen(
@@ -110,6 +116,7 @@ fun DmListScreen(
     onQueueProfileFetches: (Collection<String>) -> Unit = {}
 ) {
     val conversations by viewModel.conversationList.collectAsState()
+    val unreadConversationKeys by viewModel.unreadConversationKeys.collectAsState()
     val groups by groupListViewModel.groups.collectAsState()
     val forumsState by forumsViewModel.uiState.collectAsState()
     val dmListState = rememberLazyListState()
@@ -118,19 +125,23 @@ fun DmListScreen(
     val scrollScope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val effectiveTab = normalizeChatHubTab(selectedTab)
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != effectiveTab) selectedTab = effectiveTab
+    }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showNewForumTopicDialog by remember { mutableStateOf(false) }
+    var pendingDismissConvo by remember { mutableStateOf<DmConversation?>(null) }
 
     LaunchedEffect(pendingScrollToTop) {
         if (pendingScrollToTop) {
             onScrollToTopConsumed()
             // Launch on screen scope so resetting pendingScrollToTop=false does not cancel the animation.
             scrollScope.launch {
-                when (selectedTab) {
+                when (effectiveTab) {
                     0 -> dmListState.animateScrollToItem(0)
-                    1 -> groupListState.animateScrollToItem(0)
-                    2 -> forumListState.animateScrollToItem(0)
+                    else -> forumListState.animateScrollToItem(0)
                 }
             }
         }
@@ -200,7 +211,7 @@ fun DmListScreen(
                         )
                     }
                 }
-                // Flat borderless 3-tab strip: DMs | Forums | Chat Rooms (1-tap switching, zero pill boxes)
+                // Flat borderless 2-tab strip: DMs | Forums (1-tap switching, zero pill boxes)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -209,11 +220,10 @@ fun DmListScreen(
                 ) {
                     val chatTabs = listOf(
                         0 to "DMs",
-                        2 to stringResource(R.string.tab_forums),
-                        1 to stringResource(R.string.tab_chat_rooms)
+                        2 to stringResource(R.string.tab_forums)
                     )
                     chatTabs.forEach { (tabIndex, label) ->
-                        val active = selectedTab == tabIndex
+                        val active = effectiveTab == tabIndex
                         val contentColor = if (active) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant
                         Column(
@@ -262,43 +272,22 @@ fun DmListScreen(
             }
         },
         floatingActionButton = {
-            val showForumsFab = selectedTab == 2 && signer != null &&
+            val showForumsFab = effectiveTab == 2 && signer != null &&
                 forumsState.selectedTopic == null && !forumsState.loadingTopics
-            if (selectedTab != 2 || showForumsFab) {
+            if (effectiveTab != 2 || showForumsFab) {
                 Box {
                     FloatingActionButton(
                         onClick = {
-                            when (selectedTab) {
+                            when (effectiveTab) {
                                 0 -> onNewGroupDm()
-                                1 -> showFabMenu = true
-                                2 -> showNewForumTopicDialog = true
+                                else -> showNewForumTopicDialog = true
                             }
                         },
                         containerColor = MaterialTheme.colorScheme.primary
                     ) {
-                        when (selectedTab) {
+                        when (effectiveTab) {
                             0 -> Icon(Icons.Outlined.Edit, contentDescription = "New Message")
-                            1 -> Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.cd_group_actions))
                             else -> Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.forums_new_topic_title))
-                        }
-                    }
-                    if (selectedTab == 1) {
-                        DropdownMenu(
-                            expanded = showFabMenu,
-                            onDismissRequest = { showFabMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.action_discover_groups)) },
-                                onClick = { showFabMenu = false; showDiscoverSheet = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.action_join_group)) },
-                                onClick = { showFabMenu = false; showJoinDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.action_create_group)) },
-                                onClick = { showFabMenu = false; showCreateDialog = true }
-                            )
                         }
                     }
                 }
@@ -329,20 +318,16 @@ fun DmListScreen(
                 }
             }
 
-            when (selectedTab) {
-                0 -> DmListContent(filteredConversations, eventRepo, dmListState, onConversation)
-                1 -> GroupListContent(
-                    groups = filteredGroups,
+            when (effectiveTab) {
+                0 -> DmListContent(
+                    conversations = filteredConversations,
+                    unreadConversationKeys = unreadConversationKeys,
                     eventRepo = eventRepo,
-                    listState = groupListState,
-                    onGroupRoom = onGroupRoom,
-                    unreadGroups = unreadGroups,
-                    notifiedGroups = notifiedGroups,
-                    onToggleNotify = { relayUrl, groupId, enabled ->
-                        groupListViewModel.setGroupNotified(relayUrl, groupId, enabled)
-                    }
+                    listState = dmListState,
+                    onConversation = onConversation,
+                    onRequestDismiss = { convo -> pendingDismissConvo = convo }
                 )
-                2 -> ForumsContent(
+                else -> ForumsContent(
                     viewModel = forumsViewModel,
                     eventRepo = eventRepo,
                     listState = forumListState,
@@ -356,6 +341,39 @@ fun DmListScreen(
                 )
             }
         }
+    }
+
+    pendingDismissConvo?.let { convo ->
+        val peerTitle = if (convo.isGroup) {
+            "this group conversation"
+        } else {
+            eventRepo.getProfileData(convo.peerPubkey)?.displayString
+                ?: convo.peerPubkey.toNpub().let { "${it.take(12)}...${it.takeLast(4)}" }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDismissConvo = null },
+            title = { Text("Remove conversation?") },
+            text = {
+                Text(
+                    "Remove $peerTitle from your DM list on this device? New messages sent later will start a fresh thread."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.dismissConversation(convo.conversationKey)
+                        pendingDismissConvo = null
+                    }
+                ) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDismissConvo = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            }
+        )
     }
 
     if (showJoinDialog) {
@@ -457,12 +475,15 @@ fun DmListScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DmListContent(
     conversations: List<DmConversation>,
+    unreadConversationKeys: Set<String>,
     eventRepo: EventRepository,
     listState: LazyListState,
-    onConversation: (DmConversation) -> Unit
+    onConversation: (DmConversation) -> Unit,
+    onRequestDismiss: (DmConversation) -> Unit
 ) {
     if (conversations.isEmpty()) {
         Column(
@@ -486,11 +507,43 @@ private fun DmListContent(
     } else {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             items(items = conversations, key = { it.conversationKey }, contentType = { "conversation" }) { convo ->
-                ConversationRow(
-                    convo = convo,
-                    eventRepo = eventRepo,
-                    onClick = { onConversation(convo) }
+                val isUnread = convo.conversationKey in unreadConversationKeys
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        if (value == SwipeToDismissBoxValue.EndToStart) {
+                            onRequestDismiss(convo)
+                        }
+                        // Return false so row snaps back until user confirms in dialog
+                        false
+                    }
                 )
+                SwipeToDismissBox(
+                    state = dismissState,
+                    enableDismissFromStartToEnd = false,
+                    enableDismissFromEndToStart = true,
+                    backgroundContent = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.errorContainer)
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = "Remove conversation",
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                ) {
+                    ConversationRow(
+                        convo = convo,
+                        isUnread = isUnread,
+                        eventRepo = eventRepo,
+                        onClick = { onConversation(convo) }
+                    )
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
             }
         }
@@ -778,23 +831,40 @@ private fun GroupFlagSwitch(
 @Composable
 private fun ConversationRow(
     convo: DmConversation,
+    isUnread: Boolean = false,
     eventRepo: EventRepository,
     onClick: () -> Unit
 ) {
     val lastMsg = convo.messages.lastOrNull()
+    val rowBg = if (isUnread) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    } else {
+        MaterialTheme.colorScheme.background
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .background(rowBg)
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        if (convo.isGroup) {
-            GroupAvatarCluster(participants = convo.participants, eventRepo = eventRepo)
-        } else {
-            val profile = remember(convo.peerPubkey) { eventRepo.getProfileData(convo.peerPubkey) }
-            ProfilePicture(url = profile?.picture)
+        Box {
+            if (convo.isGroup) {
+                GroupAvatarCluster(participants = convo.participants, eventRepo = eventRepo)
+            } else {
+                val profile = remember(convo.peerPubkey) { eventRepo.getProfileData(convo.peerPubkey) }
+                ProfilePicture(url = profile?.picture)
+            }
+            if (isUnread) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .align(Alignment.TopEnd)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                )
+            }
         }
 
         Spacer(Modifier.width(12.dp))
@@ -812,6 +882,7 @@ private fun ConversationRow(
             Text(
                 text = displayName,
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -823,7 +894,8 @@ private fun ConversationRow(
                 Text(
                     text = previewText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -833,7 +905,8 @@ private fun ConversationRow(
         Text(
             text = formatTimestamp(convo.lastMessageAt),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

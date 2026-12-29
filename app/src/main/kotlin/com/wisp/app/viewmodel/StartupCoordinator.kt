@@ -952,16 +952,19 @@ class StartupCoordinator(
             relayPool.sendToDmRelays(ClientMessage.req("notif", dmZapFilter))
         }
 
-        // Fetch the user's own recent notes upfront so notification referenced events
-        // (reactions, zaps, reposts all point at our events) are in cache before
-        // engagement subscriptions start.
+        // Fetch the user's own recent notes & polls upfront so notification referenced events
+        // (reactions, zaps, reposts, poll votes) are in cache before engagement starts.
         val selfNotesSince = eventRepo.getLatestEventTimestamp(myPubkey, 1)
-        val selfNotesFilter = if (selfNotesSince != null) {
-            Filter(kinds = listOf(1, Nip22.KIND_COMMENT), authors = listOf(myPubkey), since = selfNotesSince)
-        } else {
-            Filter(kinds = listOf(1, Nip22.KIND_COMMENT), authors = listOf(myPubkey), limit = 200)
+        val selfKinds = listOf(1, Nip22.KIND_COMMENT, com.wisp.app.nostr.Nip88.KIND_POLL, com.wisp.app.nostr.Nip69.KIND_ZAP_POLL)
+        val selfNotesFilters = buildList {
+            if (selfNotesSince != null) {
+                add(Filter(kinds = listOf(1, Nip22.KIND_COMMENT), authors = listOf(myPubkey), since = selfNotesSince))
+                add(Filter(kinds = listOf(com.wisp.app.nostr.Nip88.KIND_POLL, com.wisp.app.nostr.Nip69.KIND_ZAP_POLL), authors = listOf(myPubkey), limit = 20))
+            } else {
+                add(Filter(kinds = selfKinds, authors = listOf(myPubkey), limit = 200))
+            }
         }
-        val selfNotesMsg = ClientMessage.req("self-notes", selfNotesFilter)
+        val selfNotesMsg = ClientMessage.req("self-notes", selfNotesFilters)
         relayPool.sendToWriteRelays(selfNotesMsg)
         relayPool.sendToReadRelays(selfNotesMsg)
 
@@ -1006,6 +1009,32 @@ class StartupCoordinator(
             Filter(kinds = listOf(1), qTags = chunk, limit = 200, since = since)
         }
         outboxRouter.subscribeToUserInboxStrict("notif-quotes-qtag", pk, quoteFilters)
+
+        // Subscribe for NIP-88 (kind:1018) & NIP-69 (kind:9735) votes on our own recent polls
+        val ownPolls = eventRepo.getOwnRecentPolls(pk)
+        if (ownPolls.isNotEmpty()) {
+            val nip88Ids = ownPolls.filter { it.kind == com.wisp.app.nostr.Nip88.KIND_POLL }.map { it.id }
+            val zapPollIds = ownPolls.filter { it.kind == com.wisp.app.nostr.Nip69.KIND_ZAP_POLL }.map { it.id }
+            val pollVoteFilters = buildList {
+                if (nip88Ids.isNotEmpty()) {
+                    add(Filter(kinds = listOf(com.wisp.app.nostr.Nip88.KIND_POLL_RESPONSE), eTags = nip88Ids, limit = 500))
+                }
+                if (zapPollIds.isNotEmpty()) {
+                    add(Filter(kinds = listOf(9735), eTags = zapPollIds, limit = 500))
+                }
+            }
+            if (pollVoteFilters.isNotEmpty()) {
+                outboxRouter.subscribeToUserInboxStrict("notif-poll-votes", pk, pollVoteFilters)
+                val pollVoteMsg = ClientMessage.req("notif-poll-votes", pollVoteFilters)
+                val pollRelayHints = ownPolls.flatMap { poll ->
+                    if (poll.kind == com.wisp.app.nostr.Nip88.KIND_POLL) com.wisp.app.nostr.Nip88.cappedPollRelays(poll)
+                    else com.wisp.app.nostr.Nip69.cappedZapPollRelays(poll)
+                }.distinct().take(6)
+                for (url in pollRelayHints) {
+                    relayPool.sendToRelayOrEphemeral(url, pollVoteMsg)
+                }
+            }
+        }
 
         scope.launch {
             subManager.awaitEoseWithTimeout("notif-replies-etag", timeoutMs = 5_000)

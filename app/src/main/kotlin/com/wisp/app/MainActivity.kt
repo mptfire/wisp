@@ -195,7 +195,7 @@ class MainActivity : FragmentActivity() {
             var mediaSettings by remember {
                 mutableStateOf(MediaSettings(
                     autoLoadMedia = true,
-                    videoAutoPlay = false,
+                    videoAutoPlay = interfacePrefs.isVideoAutoPlay(),
                     videoLoop = interfacePrefs.isVideoLoop(),
                     mediaLayoutStyle = interfacePrefs.getMediaLayoutStyle(),
                     linkPreviewsEnabled = interfacePrefs.isLinkPreviewsEnabled(),
@@ -294,7 +294,7 @@ class MainActivity : FragmentActivity() {
                                 textSizeOption = interfacePrefs.getTextSizeOption()
                                 mediaSettings = MediaSettings(
                                     autoLoadMedia = true,
-                                    videoAutoPlay = false,
+                                    videoAutoPlay = interfacePrefs.isVideoAutoPlay(),
                                     videoLoop = interfacePrefs.isVideoLoop(),
                                     mediaLayoutStyle = interfacePrefs.getMediaLayoutStyle(),
                                     linkPreviewsEnabled = interfacePrefs.isLinkPreviewsEnabled(),

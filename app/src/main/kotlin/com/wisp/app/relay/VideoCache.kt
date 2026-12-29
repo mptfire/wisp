@@ -79,6 +79,11 @@ object VideoCache {
         }
     }
 
+    /** Pre-initialize the SimpleCache SQLite index on a background IO thread at app startup. */
+    fun prewarm(context: Context) {
+        getOrCreate(context)
+    }
+
     fun buildDataSourceFactory(context: Context, upstream: DataSource.Factory): DataSource.Factory {
         val cache = getOrCreate(context) ?: return upstream
         return CacheDataSource.Factory()

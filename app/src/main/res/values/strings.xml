@@ -561,8 +561,8 @@
     <string name="settings_media">Media</string>
     <string name="settings_auto_load_media">Auto-load media</string>
     <string name="settings_auto_load_description">Automatically download images and videos in notes. When off, tap to load.</string>
-    <string name="settings_video_autoplay">Video autoplay</string>
-    <string name="settings_video_autoplay_description">Automatically play videos when they scroll into view</string>
+    <string name="settings_video_autoplay">Auto-load videos</string>
+    <string name="settings_video_autoplay_description">Automatically load and preview videos muted as you scroll (paused when Mobile Data Saving is on)</string>
     <string name="settings_video_loop">Loop videos</string>
     <string name="settings_video_loop_description">Replays timeline and gallery videos from the beginning when they finish.</string>
     <string name="settings_media_layout">Multi-image layout</string>

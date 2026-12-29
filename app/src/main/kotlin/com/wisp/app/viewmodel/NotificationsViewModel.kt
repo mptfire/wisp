@@ -94,11 +94,12 @@ sealed interface NotificationDisplayRow {
         val zaps: List<FlatNotificationItem>,
         val reposts: List<FlatNotificationItem>,
         val reactions: List<FlatNotificationItem>,
+        val votes: List<FlatNotificationItem> = emptyList(),
         override val latestTimestamp: Long
     ) : NotificationDisplayRow {
         override val key: String get() = "group:$referencedEventId"
         val totalZapSats: Long get() = zaps.sumOf { it.totalZapSats }
-        val totalInteractions: Int get() = zaps.size + reposts.size + reactions.size
+        val totalInteractions: Int get() = zaps.size + reposts.size + reactions.size + votes.size
     }
 }
 
@@ -144,7 +145,8 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
             for (item in items) {
                 val canGroup = (item.type == NotificationType.ZAP ||
                     item.type == NotificationType.REPOST ||
-                    item.type == NotificationType.REACTION) &&
+                    item.type == NotificationType.REACTION ||
+                    item.type == NotificationType.VOTE) &&
                     item.referencedEventId.isNotBlank() &&
                     item.groupChatId == null &&
                     item.zapPollOptionIndex == null
@@ -170,6 +172,9 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
                     val reactions = bucket
                         .filter { it.type == NotificationType.REACTION }
                         .sortedByDescending { it.timestamp }
+                    val votes = bucket
+                        .filter { it.type == NotificationType.VOTE }
+                        .sortedByDescending { it.timestamp }
                     val latestTs = bucket.maxOf { it.timestamp }
                     rows.add(
                         NotificationDisplayRow.GroupedNoteActivity(
@@ -177,6 +182,7 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
                             zaps = zaps,
                             reposts = reposts,
                             reactions = reactions,
+                            votes = votes,
                             latestTimestamp = latestTs
                         )
                     )
@@ -378,6 +384,13 @@ class NotificationsViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _displayRows = MutableStateFlow<List<NotificationDisplayRow>>(emptyList())
     val displayRows: StateFlow<List<NotificationDisplayRow>> = _displayRows
+
+    private val _dismissedPinnedPollIds = MutableStateFlow<Set<String>>(emptySet())
+    val dismissedPinnedPollIds: StateFlow<Set<String>> = _dismissedPinnedPollIds
+
+    fun dismissPinnedPoll(pollId: String) {
+        _dismissedPinnedPollIds.value = _dismissedPinnedPollIds.value + pollId
+    }
 
     private var notifRepo: NotificationRepository? = null
     private var eventRepo: EventRepository? = null

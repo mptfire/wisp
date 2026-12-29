@@ -579,6 +579,18 @@ fun NotificationsScreen(
             }
         }
 
+        val dismissedPinnedPolls by viewModel.dismissedPinnedPollIds.collectAsState()
+        val pollQuotedVer = eventRepo?.quotedEventVersion?.collectAsState()?.value ?: 0
+        val pollVoteVer = eventRepo?.pollVoteVersion?.collectAsState()?.value ?: 0
+        val pollZapVer = eventRepo?.zapVersion?.collectAsState()?.value ?: 0
+        val pinnedOwnPolls = remember(userPubkey, pollQuotedVer, dismissedPinnedPolls) {
+            if (userPubkey != null && eventRepo != null) {
+                eventRepo.getOwnRecentPolls(userPubkey).filter { it.id !in dismissedPinnedPolls }
+            } else {
+                emptyList()
+            }
+        }
+
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = { viewModel.refresh(onRefresh) },
@@ -591,6 +603,16 @@ fun NotificationsScreen(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                pinnedOwnPolls.forEach { poll ->
+                    PinnedOwnPollCard(
+                        poll = poll,
+                        eventRepo = eventRepo,
+                        voteVersion = pollVoteVer,
+                        zapVersion = pollZapVer,
+                        onOpenPoll = { postCardParams?.onNoteClick?.invoke(poll.id) },
+                        onDismiss = { viewModel.dismissPinnedPoll(poll.id) }
+                    )
+                }
                 DailySummaryBar(
                     summary = summary,
                     timeframe = timeframe,
@@ -640,6 +662,20 @@ fun NotificationsScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize()
             ) {
+                items(
+                    items = pinnedOwnPolls,
+                    key = { "pinned_poll_${it.id}" },
+                    contentType = { "pinned_poll" }
+                ) { poll ->
+                    PinnedOwnPollCard(
+                        poll = poll,
+                        eventRepo = eventRepo,
+                        voteVersion = pollVoteVer,
+                        zapVersion = pollZapVer,
+                        onOpenPoll = { postCardParams?.onNoteClick?.invoke(poll.id) },
+                        onDismiss = { viewModel.dismissPinnedPoll(poll.id) }
+                    )
+                }
                 item(key = "summary_bar", contentType = "summary") {
                     DailySummaryBar(
                         summary = summary,
@@ -800,6 +836,184 @@ private fun NotificationFilter.icon(): androidx.compose.ui.graphics.vector.Image
     NotificationFilter.DMS -> Icons.Outlined.MailOutline
 }
 
+// ── Pinned Own Open Poll Card ────────────────────────────────────────────────
+
+@Composable
+private fun PinnedOwnPollCard(
+    poll: NostrEvent,
+    eventRepo: EventRepository?,
+    voteVersion: Int,
+    zapVersion: Int,
+    onOpenPoll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isZapPoll = poll.kind == Nip69.KIND_ZAP_POLL
+    val nowSec = System.currentTimeMillis() / 1000L
+    val endsAt = remember(poll.id) {
+        if (isZapPoll) Nip69.parseClosedAt(poll) else Nip88.parseEndsAt(poll)
+    }
+    val ended = endsAt != null && nowSec > endsAt
+    val statusLabel = remember(endsAt, ended) {
+        when {
+            endsAt == null -> "Open Poll"
+            ended -> "Poll Ended"
+            else -> {
+                val rem = (endsAt - nowSec).coerceAtLeast(0L)
+                val hours = rem / 3600L
+                val mins = (rem % 3600L) / 60L
+                if (hours > 0) "Open Poll · ${hours}h ${mins}m left" else "Open Poll · ${mins}m left"
+            }
+        }
+    }
+
+    val nip88Options = remember(poll.id) { if (!isZapPoll) Nip88.parsePollOptions(poll) else emptyList() }
+    val zapOptions = remember(poll.id) { if (isZapPoll) Nip69.parseZapPollOptions(poll) else emptyList() }
+    val voteCounts = remember(poll.id, voteVersion) {
+        if (!isZapPoll) eventRepo?.getPollVoteCounts(poll.id).orEmpty() else emptyMap()
+    }
+    val totalVotes = remember(poll.id, voteVersion) {
+        if (!isZapPoll) eventRepo?.getPollTotalVotes(poll.id) ?: 0 else 0
+    }
+    val zapCounts = remember(poll.id, zapVersion) {
+        if (isZapPoll) eventRepo?.getZapPollSatsCounts(poll.id).orEmpty() else emptyMap()
+    }
+    val totalSats = remember(poll.id, zapVersion) {
+        if (isZapPoll) eventRepo?.getZapPollTotalSats(poll.id) ?: 0L else 0L
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clickable(onClick = onOpenPoll)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.BarChart,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (isZapPoll) "$totalSats sats" else "$totalVotes ${if (totalVotes == 1) "vote" else "votes"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(6.dp))
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss poll",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            if (poll.content.isNotBlank()) {
+                Text(
+                    text = poll.content.trim(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!isZapPoll) {
+                nip88Options.take(4).forEach { opt ->
+                    val count = voteCounts[opt.id] ?: 0
+                    val pct = if (totalVotes > 0) (count.toFloat() / totalVotes.toFloat()).coerceIn(0f, 1f) else 0f
+                    PinnedPollOptionBar(
+                        label = opt.label,
+                        pct = pct,
+                        trailing = "${(pct * 100).toInt()}% ($count)"
+                    )
+                }
+            } else {
+                zapOptions.take(4).forEach { opt ->
+                    val sats = zapCounts[opt.index] ?: 0L
+                    val pct = if (totalSats > 0L) (sats.toFloat() / totalSats.toFloat()).coerceIn(0f, 1f) else 0f
+                    PinnedPollOptionBar(
+                        label = opt.label,
+                        pct = pct,
+                        trailing = "${(pct * 100).toInt()}% ($sats sats)"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinnedPollOptionBar(
+    label: String,
+    pct: Float,
+    trailing: String
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f))
+            .height(26.dp)
+    ) {
+        if (pct > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(pct)
+                    .height(26.dp)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
 // ── Grouped Note Activity Row (per-note aggregation) ─────────────────────────
 
 private const val MAX_GROUPED_AVATARS = 6
@@ -899,6 +1113,26 @@ private fun GroupedNoteActivityRow(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFFEC4899),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (group.votes.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.BarChart,
+                                contentDescription = stringResource(R.string.poll_votes),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${group.votes.size} ${if (group.votes.size == 1) "vote" else "votes"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1
                             )
                         }

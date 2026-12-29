@@ -163,6 +163,7 @@ fun InterfaceScreen(
     var blockHeightTagEnabled by remember { mutableStateOf(interfacePrefs.isBlockHeightTagEnabled()) }
     var linkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isLinkPreviewsEnabled()) }
     var dmLinkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isDmLinkPreviewsEnabled()) }
+    var videoAutoPlay by remember { mutableStateOf(interfacePrefs.isVideoAutoPlay()) }
     var videoLoop by remember { mutableStateOf(interfacePrefs.isVideoLoop()) }
     val mobileDataSaving by InterfacePreferences.mobileDataSavingFlow(application).collectAsState()
     var mediaLayout by remember { mutableStateOf(interfacePrefs.getMediaLayoutStyle()) }
@@ -884,40 +885,6 @@ fun InterfaceScreen(
                                     checked = notifSoundEnabled,
                                     onCheckedChange = { onToggleNotifSound() }
                                 )
-
-                                if (notificationsViewModel != null) {
-                                    val chatRoomsEnabled by notificationsViewModel.chatRoomsEnabled.collectAsState()
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 12.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { notificationsViewModel.toggleChatRooms() }
-                                            .padding(vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Forum,
-                                            contentDescription = null,
-                                            tint = if (chatRoomsEnabled) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.outline,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(
-                                            stringResource(R.string.notif_chat_rooms),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Switch(
-                                            checked = chatRoomsEnabled,
-                                            onCheckedChange = { notificationsViewModel.toggleChatRooms() },
-                                            colors = wispSwitchColors()
-                                        )
-                                    }
-                                }
                             }
 
                             // 1d. Feed, Media & Posting
@@ -961,6 +928,17 @@ fun InterfaceScreen(
                                     onCheckedChange = {
                                         dmLinkPreviewsEnabled = it
                                         interfacePrefs.setDmLinkPreviewsEnabled(it)
+                                        onChanged()
+                                    }
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                SettingsSwitchRow(
+                                    title = stringResource(R.string.settings_video_autoplay),
+                                    subtitle = stringResource(R.string.settings_video_autoplay_description),
+                                    checked = videoAutoPlay,
+                                    onCheckedChange = {
+                                        videoAutoPlay = it
+                                        interfacePrefs.setVideoAutoPlay(it)
                                         onChanged()
                                     }
                                 )

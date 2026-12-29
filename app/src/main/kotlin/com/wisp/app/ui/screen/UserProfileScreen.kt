@@ -452,7 +452,6 @@ fun UserProfileScreen(
         add(10 to "Streams")
         add(4 to stringResource(R.string.profile_tab_following))
         add(5 to stringResource(R.string.profile_tab_followers))
-        add(6 to stringResource(R.string.profile_tab_groups))
         add(7 to stringResource(R.string.profile_tab_relays))
     }
 

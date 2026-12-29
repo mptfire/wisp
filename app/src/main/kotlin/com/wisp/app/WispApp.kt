@@ -53,6 +53,7 @@ class WispApp : Application(), SingletonImageLoader.Factory {
         WispObjectBox.init(this)
         MainScope().launch(Dispatchers.IO) {
             ZapSender.init(applicationContext)
+            com.wisp.app.relay.VideoCache.prewarm(applicationContext)
         }
         BlockClockRepository.init(applicationContext)
         BlockClockRepository.prewarmDeferred(MainScope())

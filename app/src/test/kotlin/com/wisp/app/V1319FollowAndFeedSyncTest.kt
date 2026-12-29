@@ -283,15 +283,15 @@ class V1319FollowAndFeedSyncTest {
     }
 
     @Test
-    fun mediaSettingsAutoLoadsImagesUnlessDataSaverIsOnAndNeverAutoPlaysVideos() {
+    fun mediaSettingsAutoLoadsVideosMutedByDefaultAndDisablesUnderDataSaverOrPip() {
         val base = com.wisp.app.ui.component.MediaSettings(
             autoLoadMedia = true,
-            videoAutoPlay = false,
+            videoAutoPlay = true,
             linkPreviewsEnabled = true
         )
         val normal = base.effectiveFor(mobileDataSaving = false, pipActive = false)
         assertTrue(normal.autoLoadMedia)
-        assertFalse(normal.videoAutoPlay)
+        assertTrue(normal.videoAutoPlay)
         assertTrue(normal.linkPreviewsEnabled)
         assertFalse(normal.mobileDataSaving)
 
@@ -300,6 +300,10 @@ class V1319FollowAndFeedSyncTest {
         assertFalse(metered.videoAutoPlay)
         assertFalse(metered.linkPreviewsEnabled)
         assertTrue(metered.mobileDataSaving)
+
+        val pip = base.effectiveFor(mobileDataSaving = false, pipActive = true)
+        assertTrue(pip.autoLoadMedia)
+        assertFalse(pip.videoAutoPlay)
     }
 
     @Test

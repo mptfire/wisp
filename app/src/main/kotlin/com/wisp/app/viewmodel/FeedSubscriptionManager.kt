@@ -67,7 +67,7 @@ class FeedSubscriptionManager(
     private val prefs: SharedPreferences
 ) {
     companion object {
-        val FEED_KINDS = listOf(1, 6, 1068, 6969, 30023, 20, 21, 22)
+        val FEED_KINDS = listOf(1, 6, 16, 1068, 6969, 30023, 20, 21, 22)
         private const val KEY_LAST_FEED_TYPE = "last_feed_type"
         private const val KEY_LAST_RELAY_URL = "last_relay_url"
         private const val KEY_LAST_RELAY_SET_NAME = "last_relay_set_name"

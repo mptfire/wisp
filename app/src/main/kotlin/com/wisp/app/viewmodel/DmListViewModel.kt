@@ -29,6 +29,9 @@ class DmListViewModel(app: Application) : AndroidViewModel(app) {
     val hasUnreadDms: StateFlow<Boolean>
         get() = dmRepo?.hasUnreadDms ?: MutableStateFlow(false)
 
+    val unreadConversationKeys: StateFlow<Set<String>>
+        get() = dmRepo?.unreadConversationKeys ?: MutableStateFlow(emptySet())
+
     private var dmRepo: DmRepository? = null
     private var muteRepo: MuteRepository? = null
 
@@ -39,6 +42,14 @@ class DmListViewModel(app: Application) : AndroidViewModel(app) {
 
     fun markDmsRead() {
         dmRepo?.markDmsRead()
+    }
+
+    fun markConversationRead(convKey: String) {
+        dmRepo?.markConversationRead(convKey)
+    }
+
+    fun dismissConversation(convKey: String) {
+        dmRepo?.dismissConversation(convKey)
     }
 
     fun processGiftWrap(event: NostrEvent, relayUrl: String = "") {

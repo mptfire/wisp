@@ -1925,8 +1925,8 @@ fun WispNavHost(
                 refreshInboxSubscriptionsIfStale()
                 // Decrypt pending gift wraps when signer is available
                 activeSigner?.let { dmListViewModel.decryptPending(it) }
-                dmListViewModel.markDmsRead()
-                // Fetch profile metadata for all DM peers
+                // Do not call markDmsRead() on list open — keep per-conversation unread highlights
+                // active until the user opens an individual conversation.
                 val allParticipants = dmListViewModel.conversationList.value.flatMap { it.participants }
                 for (pubkey in allParticipants) {
                     feedViewModel.metadataFetcher.queueProfileFetch(pubkey)
@@ -1951,6 +1951,7 @@ fun WispNavHost(
                 },
                 onSearchQuery = navigateToSearchQuery,
                 onConversation = { convo ->
+                    dmListViewModel.markConversationRead(convo.conversationKey)
                     if (convo.isGroup) {
                         navController.navigate("dm/group/${convo.conversationKey.replace(",", "~")}")
                     } else {

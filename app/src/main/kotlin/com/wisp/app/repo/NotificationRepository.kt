@@ -328,11 +328,16 @@ class NotificationRepository(
                 return
             }
         }
-        // Kind 1018 poll votes: only notify if the poll is ours
+        // Kind 1018 poll votes: notify if the poll is cached as ours OR tracked in myOwnEventIds
         if (event.kind == Nip88.KIND_POLL_RESPONSE) {
             val pollId = Nip88.getPollEventId(event)
             val pollEvent = pollId?.let { eventRepo?.getEvent(it) }
-            if (pollEvent == null || pollEvent.pubkey != myPubkey) return
+            val isOwnPoll = when {
+                pollEvent != null -> pollEvent.pubkey == myPubkey
+                pollId != null -> pollId in myOwnEventIds
+                else -> false
+            }
+            if (!isOwnPoll) return
         }
         // Reactions, reposts, and zaps: only notify if the referenced event is ours.
         // A p-tag on these events can come from thread inheritance (the original note

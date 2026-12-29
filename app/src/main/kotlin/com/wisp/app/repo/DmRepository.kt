@@ -43,6 +43,8 @@ class DmRepository(
         context?.getSharedPreferences("wisp_dm_${pubkeyHex ?: "anon"}", Context.MODE_PRIVATE)
     private var lastReadDmTimestamp: Long = prefs?.getLong("last_read_dm", 0L) ?: 0L
     private var latestGiftWrapTs: Long = prefs?.getLong("latest_gwrap_ts", 0L) ?: 0L
+    private val conversationLastReadAt = ConcurrentHashMap<String, Long>()
+    private val dismissedConversations = ConcurrentHashMap<String, Long>()
     private val lock = Any()
     // No LRU eviction — DM conversations must never be silently dropped since there's no
     // persistence layer to recover them from, and seenEvents dedup blocks re-delivery.
@@ -71,6 +73,9 @@ class DmRepository(
     private val _hasUnreadDms = MutableStateFlow(false)
     val hasUnreadDms: StateFlow<Boolean> = _hasUnreadDms
 
+    private val _unreadConversationKeys = MutableStateFlow<Set<String>>(emptySet())
+    val unreadConversationKeys: StateFlow<Set<String>> = _unreadConversationKeys
+
     /** Number of gift wraps waiting to be decrypted (remote signer mode). */
     private val _pendingDecryptCount = MutableStateFlow(0)
     val pendingDecryptCount: StateFlow<Int> = _pendingDecryptCount
@@ -96,9 +101,44 @@ class DmRepository(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
+        loadConversationMapsFromPrefs()
         // Seeding queries ObjectBox — dispatch off the main thread so cold-start UI isn't blocked.
         val generation = accountGeneration
         ioScope.launch { seedFromPersistence(pubkeyHex, generation) }
+    }
+
+    private fun parseLongMap(raw: String?): Map<String, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val out = LinkedHashMap<String, Long>()
+        for (line in raw.split('\n')) {
+            val idx = line.lastIndexOf('=')
+            if (idx <= 0) continue
+            val k = line.substring(0, idx)
+            val v = line.substring(idx + 1).toLongOrNull() ?: continue
+            out[k] = v
+        }
+        return out
+    }
+
+    private fun serializeLongMap(map: Map<String, Long>): String =
+        map.entries.joinToString("\n") { "${it.key}=${it.value}" }
+
+    private fun loadConversationMapsFromPrefs() {
+        conversationLastReadAt.clear()
+        dismissedConversations.clear()
+        parseLongMap(prefs?.getString("conv_last_read", null)).forEach { (k, v) ->
+            conversationLastReadAt[k] = v
+        }
+        parseLongMap(prefs?.getString("dismissed_convos", null)).forEach { (k, v) ->
+            dismissedConversations[k] = v
+        }
+    }
+
+    private fun persistConversationMaps() {
+        prefs?.edit()
+            ?.putString("conv_last_read", serializeLongMap(conversationLastReadAt))
+            ?.putString("dismissed_convos", serializeLongMap(dismissedConversations))
+            ?.apply()
     }
 
     /**
@@ -118,6 +158,8 @@ class DmRepository(
             for ((convKey, msg) in loaded) {
                 if (seenGiftWraps.containsKey(msg.giftWrapId)) continue
                 seenGiftWraps[msg.giftWrapId] = msg.id
+                val dismissedAt = dismissedConversations[convKey]
+                if (dismissedAt != null && msg.createdAt <= dismissedAt) continue
                 if (msg.rumorId.isNotEmpty()) {
                     rumorIdIndex[msg.rumorId] = Pair(convKey, msg.id)
                 }
@@ -133,7 +175,6 @@ class DmRepository(
             for ((_, list) in conversations) list.sortBy { it.createdAt }
             val sorted = dmNotifItems.sortedByDescending { it.timestamp }
             _dmNotifications.value = if (sorted.size > 200) sorted.take(200) else sorted
-            if (newestSeen > lastReadDmTimestamp) _hasUnreadDms.value = true
             updateConversationList()
         }
     }
@@ -220,8 +261,16 @@ class DmRepository(
                 return
             }
             seenGiftWraps.put(msg.giftWrapId, msg.id)
-            if (msg.createdAt > lastReadDmTimestamp) {
-                _hasUnreadDms.value = true
+            // Honor dismissed conversations: old/replayed gift wraps stay suppressed while
+            // seenGiftWraps remembers their wrap ID; genuinely newer messages re-open the thread.
+            val dismissedAt = dismissedConversations[convKey]
+            if (dismissedAt != null) {
+                if (msg.createdAt <= dismissedAt) {
+                    return
+                } else {
+                    dismissedConversations.remove(convKey)
+                    persistConversationMaps()
+                }
             }
 
             // Track incoming DMs as notification items
@@ -409,16 +458,88 @@ class DmRepository(
         }
     }
 
+    fun markConversationRead(convKey: String) {
+        synchronized(lock) {
+            val latest = conversations[convKey]?.maxOfOrNull { it.createdAt } ?: 0L
+            val readAt = maxOf(latest, System.currentTimeMillis() / 1000L)
+            val prev = conversationLastReadAt[convKey] ?: 0L
+            if (readAt > prev) {
+                conversationLastReadAt[convKey] = readAt
+                persistConversationMaps()
+            }
+        }
+        recomputeUnreadState()
+    }
+
+    /**
+     * Dismiss a conversation from the local DM list (swipe-to-remove).
+     * Persists a dismissal watermark and deletes local ObjectBox rows while keeping
+     * seenGiftWraps intact so relays never re-decrypt dismissed NIP-17 wraps.
+     */
+    fun dismissConversation(convKey: String) {
+        val owner = myPubkey
+        synchronized(lock) {
+            val latest = conversations[convKey]?.maxOfOrNull { it.createdAt } ?: 0L
+            val dismissedAt = maxOf(latest, System.currentTimeMillis() / 1000L)
+            dismissedConversations[convKey] = dismissedAt
+            conversationLastReadAt[convKey] = dismissedAt
+            persistConversationMaps()
+
+            val removedMsgs = conversations.remove(convKey).orEmpty()
+            conversationParticipants.remove(convKey)
+            val removedMsgIds = removedMsgs.mapTo(HashSet()) { it.id }
+            removedMsgs.forEach { msg ->
+                // Intentionally KEEP seenGiftWraps[msg.giftWrapId] so relay redelivery never re-decrypts!
+                if (msg.rumorId.isNotEmpty()) rumorIdIndex.remove(msg.rumorId)
+            }
+            if (removedMsgIds.isNotEmpty()) {
+                dmNotifItems.removeAll { it.referencedEventId in removedMsgIds }
+                dmNotifIds.clear()
+                dmNotifItems.forEach { dmNotifIds.add(it.id) }
+                val sorted = dmNotifItems.sortedByDescending { it.timestamp }
+                _dmNotifications.value = if (sorted.size > 200) sorted.take(200) else sorted
+            }
+        }
+        if (owner != null) {
+            persistence?.deleteConversation(owner, convKey)
+        }
+        updateConversationList()
+    }
+
     fun markDmsRead() {
-        _hasUnreadDms.value = false
-        // Persist the latest message timestamp so we don't show stale indicators on relaunch
         val latestTimestamp = synchronized(lock) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            for ((convKey, msgs) in conversations) {
+                val ts = maxOf(msgs.maxOfOrNull { it.createdAt } ?: 0L, nowSec)
+                conversationLastReadAt[convKey] = maxOf(conversationLastReadAt[convKey] ?: 0L, ts)
+            }
+            persistConversationMaps()
             conversations.values.flatMap { it }.maxOfOrNull { it.createdAt } ?: 0L
         }
         if (latestTimestamp > lastReadDmTimestamp) {
             lastReadDmTimestamp = latestTimestamp
             prefs?.edit()?.putLong("last_read_dm", latestTimestamp)?.apply()
         }
+        _unreadConversationKeys.value = emptySet()
+        _hasUnreadDms.value = false
+    }
+
+    private fun recomputeUnreadState() {
+        val owner = myPubkey
+        val unreadKeys = synchronized(lock) {
+            val set = LinkedHashSet<String>()
+            for ((convKey, msgs) in conversations) {
+                val cutoff = maxOf(conversationLastReadAt[convKey] ?: 0L, lastReadDmTimestamp)
+                val hasUnreadIncoming = msgs.any { msg ->
+                    val isIncoming = owner == null || msg.senderPubkey != owner
+                    isIncoming && msg.createdAt > cutoff
+                }
+                if (hasUnreadIncoming) set.add(convKey)
+            }
+            set
+        }
+        _unreadConversationKeys.value = unreadKeys
+        _hasUnreadDms.value = unreadKeys.isNotEmpty()
     }
 
     fun cacheDmRelays(pubkey: String, urls: List<String>) {
@@ -492,6 +613,7 @@ class DmRepository(
         prefs = context?.getSharedPreferences("wisp_dm_$pubkeyHex", Context.MODE_PRIVATE)
         lastReadDmTimestamp = prefs?.getLong("last_read_dm", 0L) ?: 0L
         latestGiftWrapTs = prefs?.getLong("latest_gwrap_ts", 0L) ?: 0L
+        loadConversationMapsFromPrefs()
         // Hydrate decrypted DMs for the new account so we don't re-decrypt on switch.
         val generation = accountGeneration
         ioScope.launch { seedFromPersistence(pubkeyHex, generation) }
@@ -504,6 +626,8 @@ class DmRepository(
             myPubkey = null
             conversations.clear()
             conversationParticipants.clear()
+            conversationLastReadAt.clear()
+            dismissedConversations.clear()
             conversationKeyCache.evictAll()
             seenGiftWraps.clear()
             rumorIdIndex.clear()
@@ -516,6 +640,7 @@ class DmRepository(
             _pendingDecryptCount.value = 0
         }
         _conversationList.value = emptyList()
+        _unreadConversationKeys.value = emptySet()
         _hasUnreadDms.value = false
         _decrypting.value = false
         _dmNotifications.value = emptyList()
@@ -541,5 +666,6 @@ class DmRepository(
             }
         }.sortedByDescending { it.lastMessageAt }
         _conversationList.value = list
+        recomputeUnreadState()
     }
 }

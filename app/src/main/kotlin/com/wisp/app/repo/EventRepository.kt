@@ -355,6 +355,41 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     /** Memory-only lookup — safe to call from composition (never touches ObjectBox). */
     fun peekEvent(id: String): NostrEvent? = eventCache[id]?.takeIf(::isVisible)
 
+    /** Raw memory lookup bypassing block/mute visibility so QuotedNote can render a reveal shield instead of spinning forever. */
+    fun peekRawEvent(id: String): NostrEvent? =
+        eventCache[id]?.takeIf { deletedEventsRepo?.isDeleted(it.id) != true }
+
+    enum class FilteredContentReason { BLOCKED, MUTED, WOT, SPAM }
+
+    /** True if [pubkey] is trusted enough to surface a reposted filtered note behind a tap-to-reveal shield. */
+    fun isTrustedReposter(pubkey: String): Boolean {
+        if (pubkey == currentUserPubkey) return true
+        if (contactRepo?.isFollowing(pubkey) == true) return true
+        val filter = _authorFilter.value
+        if (filter != null) return pubkey in filter
+        val netRepo = extendedNetworkRepo
+        return netRepo != null && netRepo.hasCachedNetwork() && netRepo.isInQualifiedNetwork(pubkey)
+    }
+
+    /** True if any recorded reposter of [eventId] is a trusted reposter. */
+    fun isTrustedReposterPresent(eventId: String): Boolean {
+        val authors = repostAuthors.get(eventId) ?: return false
+        return authors.any { isTrustedReposter(it) }
+    }
+
+    /** Returns the moderation/filter reason for [event], or null if it should display normally. */
+    fun getContentFilterReason(event: NostrEvent): FilteredContentReason? {
+        if (event.pubkey == currentUserPubkey) return null
+        if (muteRepo?.isBlocked(event.pubkey) == true) return FilteredContentReason.BLOCKED
+        if (muteRepo?.isEventMuted(event) == true) return FilteredContentReason.MUTED
+        if (isWotFiltered(event.pubkey, event.kind)) return FilteredContentReason.WOT
+        if ((event.kind == 1 || event.kind == 20 || event.kind == 21 || event.kind == 22 ||
+                event.kind == 30023 || event.kind == Nip88.KIND_POLL || event.kind == Nip69.KIND_ZAP_POLL) &&
+            isFeedAuthorSpamFiltered(event)
+        ) return FilteredContentReason.SPAM
+        return null
+    }
+
     /**
      * Reactive event observation. Emits the current cached state immediately (null when
      * absent), then again whenever the event arrives or is removed. Callers pair this with
@@ -589,10 +624,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             Log.d("GALLERY", "[EventRepo] addEvent kind=${event.kind} id=${event.id.take(12)} pubkey=${event.pubkey.take(8)} alreadySeen=${event.id in seenEventIds}")
         }
         if (event.id in seenEventIds) {
-            // A kind-6 repost may have entered seenEventIds through cacheEvent() or
+            // A kind-6/16 repost may have entered seenEventIds through cacheEvent() or
             // another profile path before reaching this pipeline. Reconcile its
             // metadata even when the event itself is already deduplicated.
-            if (event.kind == 6) recordRepostIfEligible(event)
+            if (event.kind == 6 || event.kind == 16) recordRepostIfEligible(event)
             return  // atomic dedup across all relay threads
         }
         if (event.created_at > System.currentTimeMillis() / 1000 + 30) return  // reject future-dated notes (30s grace for clock skew)
@@ -611,7 +646,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             isFeedAuthorSpamFiltered(event)
         ) return
         if (!seenEventIds.add(event.id)) {
-            if (event.kind == 6) recordRepostIfEligible(event)
+            if (event.kind == 6 || event.kind == 16) recordRepostIfEligible(event)
             return
         }
         // Track liveness: only count followed authors with recent active-content kinds,
@@ -672,29 +707,18 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 }
                 binaryInsert(event, fromFeed = true)
             }
-            6 -> {
-                // Repost: reconcile metadata, then insert its embedded event into the feed.
+            6, 16 -> {
+                // Repost (NIP-18 kind:6 / generic kind:16): reconcile metadata, then insert its embedded event into the feed.
                 val inner = recordRepostIfEligible(event) ?: return
                 if (event.content.isNotBlank()) {
                     try {
                         val isReply = Nip10.isReply(inner)
-                        // Reposts from followed authors (including our own account) should
-                        // surface the embedded note in the Follows feed. The note may already
-                        // be in seenEventIds because it was loaded from a profile/cache; use
-                        // feedIds, not seenEventIds, to decide whether it has entered the feed.
+                        // Reposts from trusted authors (followed, own, active filter, or WoT)
+                        // surface the embedded note in the feed — if the inner note is blocked,
+                        // muted, out-of-WoT, or spam, PostCard renders a tap-to-reveal shield
+                        // under the trusted reposter header rather than silently dropping it.
                         val filter = _authorFilter.value
-                        val reposterIsTrusted = if (filter != null) {
-                            event.pubkey in filter
-                        } else {
-                            val netRepo = extendedNetworkRepo
-                            if (netRepo != null && netRepo.hasCachedNetwork()) {
-                                event.pubkey == currentUserPubkey ||
-                                    contactRepo?.isFollowing(event.pubkey) == true ||
-                                    netRepo.isInQualifiedNetwork(event.pubkey)
-                            } else {
-                                true
-                            }
-                        }
+                        val reposterIsTrusted = isTrustedReposter(event.pubkey)
                         val innerWasNew = seenEventIds.add(inner.id)
                         if (innerWasNew) {
                             eventCache[inner.id] = inner
@@ -719,7 +743,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                                     tagForYouSource(inner.id, ForYouSource.REPOSTS)
                                     binaryInsert(inner, sortTime = event.created_at, fromFeed = true)
                                 }
-                            } else if (innerWasNew && filter != null) {
+                            } else if (innerWasNew && filter != null && getContentFilterReason(inner) == null) {
                                 binaryInsert(inner, sortTime = inner.created_at, fromFeed = true)
                             }
                         }
@@ -855,10 +879,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             return
         }
 
-        // Check if poll has ended
+        // Compare the vote's created_at against endsAt (not wall-clock now) so valid
+        // historical votes cast before the poll closed are never dropped after close.
         val pollEvent = eventCache[pollId]
-        if (pollEvent != null && Nip88.isPollEnded(pollEvent)) {
-            Log.d("POLL", "[addPollVote] SKIP: poll ended for ${pollId.take(12)}")
+        val endsAt = pollEvent?.let { Nip88.parseEndsAt(it) }
+        if (endsAt != null && event.created_at > endsAt) {
+            Log.d("POLL", "[addPollVote] SKIP: vote created_at=${event.created_at} > endsAt=$endsAt for ${pollId.take(12)}")
             return
         }
 
@@ -935,9 +961,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         val optionIndex = zapPollOption(zapReceipt) ?: return
         val pubkey = zapperPubkey ?: return
 
-        // Check if poll has closed
+        // Compare receipt timestamp against closedAt so historical votes cast before close stay tallied.
         val pollEvent = eventCache[pollId]
-        if (pollEvent != null && Nip69.isZapPollClosed(pollEvent)) return
+        val closedAt = pollEvent?.let { Nip69.parseClosedAt(it) }
+        if (closedAt != null && zapReceipt.created_at > closedAt) return
 
         // One-vote-per-pubkey enforcement (latest timestamp wins)
         val voters = zapPollVoters.get(pollId)
@@ -1081,10 +1108,44 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     fun getRecentEventIdsByAuthor(pubkey: String, limit: Int = 50): List<String> {
         return eventCache.values
             .asSequence()
-            .filter { (it.kind == 1 || it.kind == Nip22.KIND_COMMENT) && it.pubkey == pubkey }
+            .filter {
+                (it.kind == 1 || it.kind == Nip22.KIND_COMMENT || it.kind == Nip88.KIND_POLL || it.kind == Nip69.KIND_ZAP_POLL) &&
+                    it.pubkey == pubkey
+            }
             .sortedByDescending { it.created_at }
             .take(limit)
             .map { it.id }
+            .toList()
+    }
+
+    /**
+     * Returns the user's own open (or recently closed within [includeRecentlyClosedSec])
+     * NIP-88 / NIP-69 polls sorted newest-first for the Notifications pinned poll card.
+     */
+    fun getOwnRecentPolls(
+        pubkey: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+        includeRecentlyClosedSec: Long = 24 * 3600L
+    ): List<NostrEvent> {
+        return eventCache.values
+            .asSequence()
+            .filter { ev ->
+                if (!ev.pubkey.equals(pubkey, ignoreCase = true)) return@filter false
+                if (deletedEventsRepo?.isDeleted(ev.id) == true) return@filter false
+                when (ev.kind) {
+                    Nip88.KIND_POLL -> {
+                        val endsAt = Nip88.parseEndsAt(ev)
+                        endsAt == null || endsAt >= nowSec - includeRecentlyClosedSec
+                    }
+                    Nip69.KIND_ZAP_POLL -> {
+                        val closedAt = Nip69.parseClosedAt(ev)
+                        closedAt == null || closedAt >= nowSec - includeRecentlyClosedSec
+                    }
+                    else -> false
+                }
+            }
+            .sortedByDescending { it.created_at }
+            .take(5)
             .toList()
     }
 
@@ -1783,16 +1844,19 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
      * Registration is idempotent, so repeated relay copies never inflate counts.
      */
     private fun recordRepostIfEligible(repostEvent: NostrEvent): NostrEvent? {
-        if (repostEvent.kind != 6 || repostEvent.content.isBlank()) return null
+        if ((repostEvent.kind != 6 && repostEvent.kind != 16) || repostEvent.content.isBlank()) return null
         if (repostEvent.created_at > System.currentTimeMillis() / 1000 + 30) return null
         if (deletedEventsRepo?.isDeleted(repostEvent.id) == true) return null
         if (muteRepo?.isBlocked(repostEvent.pubkey) == true) return null
 
         return try {
             val inner = fromJson(repostEvent.content)
-            if (muteRepo?.isBlocked(inner.pubkey) == true) return null
-            if (muteRepo?.isEventMuted(inner) == true) return null
-            if (isWotFiltered(repostEvent.pubkey, 6) && isWotFiltered(inner.pubkey, 1)) return null
+            val trustedReposter = isTrustedReposter(repostEvent.pubkey)
+            if (!trustedReposter) {
+                if (muteRepo?.isBlocked(inner.pubkey) == true) return null
+                if (muteRepo?.isEventMuted(inner) == true) return null
+                if (isWotFiltered(repostEvent.pubkey, repostEvent.kind) && isWotFiltered(inner.pubkey, inner.kind)) return null
+            }
             recordRepost(repostEvent, inner)
             inner
         } catch (_: Exception) {
@@ -2152,11 +2216,14 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             if (event.kind != 1 && event.kind != 20 && event.kind != 21 && event.kind != 22 && event.kind != 1068 && event.kind != 6969 && event.kind != 30023) continue
             if (event.created_at < sinceTimestamp) continue
             if (event.created_at > System.currentTimeMillis() / 1000 + 30) continue  // skip future-dated notes
-            if (muteRepo?.isEventMuted(event) == true) continue
-            if (muteRepo?.isBlocked(event.pubkey) == true) continue
             if (deletedEventsRepo?.isDeleted(event.id) == true) continue
-            if (isWotFiltered(event.pubkey, event.kind)) continue
-            if (isFeedAuthorSpamFiltered(event)) continue
+            val keepAsTrustedRepost = isTrustedReposterPresent(event.id)
+            if (!keepAsTrustedRepost) {
+                if (muteRepo?.isEventMuted(event) == true) continue
+                if (muteRepo?.isBlocked(event.pubkey) == true) continue
+                if (isWotFiltered(event.pubkey, event.kind)) continue
+                if (isFeedAuthorSpamFiltered(event)) continue
+            }
             val threadRoot = Nip10.getRootId(event) ?: Nip10.getReplyTarget(event) ?: event.id
             if (muteRepo?.isThreadMuted(threadRoot) == true) continue
             val isReply = Nip10.isReply(event)
@@ -2276,6 +2343,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             val iter = feedList.iterator()
             while (iter.hasNext()) {
                 val e = iter.next()
+                if (isTrustedReposterPresent(e.id)) continue
                 val drop = isWotFiltered(e.pubkey, e.kind) ||
                     ((e.kind == 1 || e.kind == 20 || e.kind == 21 || e.kind == 22 ||
                         e.kind == 30023 || e.kind == Nip88.KIND_POLL || e.kind == Nip69.KIND_ZAP_POLL) &&

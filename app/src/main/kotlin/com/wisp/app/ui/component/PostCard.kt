@@ -746,7 +746,17 @@ fun PostCard(
         }
         Spacer(Modifier.height(6.dp))
 
-        if (contentWarning != null && !contentRevealed) {
+        val filterReason = remember(event.id, event.pubkey) {
+            eventRepo?.getContentFilterReason(event)
+        }
+        var filteredRevealed by remember(event.id) { mutableStateOf(false) }
+
+        if (filterReason != null && !filteredRevealed) {
+            FilteredNotePlaceholder(
+                reason = filterReason,
+                onReveal = { filteredRevealed = true }
+            )
+        } else if (contentWarning != null && !contentRevealed) {
             // Content warning overlay
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -1895,6 +1905,58 @@ internal fun Nip05Badge(
                     modifier = Modifier.size(14.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun FilteredNotePlaceholder(
+    reason: EventRepository.FilteredContentReason,
+    onReveal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val label = when (reason) {
+        EventRepository.FilteredContentReason.BLOCKED -> "Note from a blocked account"
+        EventRepository.FilteredContentReason.MUTED -> "Note matches your mute filters"
+        EventRepository.FilteredContentReason.WOT -> "Note from outside your Web of Trust"
+        EventRepository.FilteredContentReason.SPAM -> "Note flagged by anti-spam filter"
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clickable(onClick = onReveal)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Shield,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Show anyway",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
         }
     }
 }

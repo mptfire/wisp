@@ -136,6 +136,7 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
         relayListRepo = relayListRepository
         powPrefs = powPreferences
         _messages.value = dmRepository.getConversation(conversationKey)
+        dmRepository.markConversationRead(conversationKey)
 
         // Expose user's own DM relays
         if (relayPool != null) {
@@ -185,6 +186,7 @@ class DmConversationViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             dmRepository.conversationList.collect {
                 _messages.value = dmRepository.getConversation(conversationKey)
+                dmRepository.markConversationRead(conversationKey)
             }
         }
 

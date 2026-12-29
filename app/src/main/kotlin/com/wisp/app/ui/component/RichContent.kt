@@ -1131,12 +1131,32 @@ fun QuotedNote(
     noteActions: NoteActions? = null,
     quoteDepth: Int = 0
 ) {
-    val event = rememberObservedEvent(eventRepo, eventId)
+    val visibleEvent = rememberObservedEvent(eventRepo, eventId)
+    val quotedVer by eventRepo.quotedEventVersion.collectAsState()
+    val rawEvent = remember(eventRepo, eventId, visibleEvent, quotedVer) {
+        visibleEvent ?: eventRepo.peekRawEvent(eventId)
+    }
+    val filterReason = remember(rawEvent?.id, rawEvent?.pubkey) {
+        rawEvent?.let { eventRepo.getContentFilterReason(it) }
+    }
+    var filteredQuoteRevealed by remember(eventId) { mutableStateOf(false) }
+    val event = if (visibleEvent != null || (rawEvent != null && filteredQuoteRevealed)) rawEvent else null
     val profile = rememberProfile(eventRepo, event?.pubkey)
 
-    // Trigger on-demand fetch if the quoted event isn't cached
-    LaunchedEffect(eventRepo, eventId, relayHints) {
-        eventRepo.requestQuotedEvent(eventId, relayHints)
+    // Trigger on-demand fetch only if the quoted event isn't cached at all
+    LaunchedEffect(eventRepo, eventId, relayHints, rawEvent == null) {
+        if (rawEvent == null) {
+            eventRepo.requestQuotedEvent(eventId, relayHints)
+        }
+    }
+
+    if (rawEvent != null && filterReason != null && !filteredQuoteRevealed) {
+        FilteredNotePlaceholder(
+            reason = filterReason,
+            onReveal = { filteredQuoteRevealed = true },
+            modifier = Modifier.padding(vertical = 4.dp)
+        )
+        return
     }
 
     // Cap nesting: depth >= 1 means we're already inside a quoted note,
@@ -2715,7 +2735,11 @@ internal fun InlineVideoPlayerWithFullscreen(
     val scope = rememberCoroutineScope()
     val dataSaver = mediaSettings.mobileDataSaving
     var videoAspectRatio by remember(url) { mutableFloatStateOf(parseAspectRatio(meta.dimension) ?: (16f / 9f)) }
-    val isMuted by globalMuted.collectAsState()
+    // Inline feed videos ALWAYS start muted on auto-load (regardless of whether the user
+    // previously unmuted another video), unless reclaiming an active PiP session.
+    var isMuted by remember(url) {
+        mutableStateOf(if (PipController.hasPendingReclaim(url)) PipController.globalMuted.value else true)
+    }
     val videoVolume by PipController.globalVolume.collectAsState()
     var userPaused by remember(url) { mutableStateOf(false) }
     var isPlaying by remember(url) { mutableStateOf(false) }
@@ -2758,11 +2782,14 @@ internal fun InlineVideoPlayerWithFullscreen(
 
     // Gate player allocation until feed scroll/refresh settles so fast flings or
     // feed refreshes never spin up codecs or auto-play videos unexpectedly.
+    // Set playOnCreate=true alongside playerWanted=true so newly prepared muted
+    // players start immediately instead of waiting for another layout pass.
     LaunchedEffect(url, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, mediaSettings.mobileDataSaving, userPaused) {
         if (isNearViewport && !isFeedScrolling && mediaSettings.videoAutoPlay && !mediaSettings.mobileDataSaving && !userPaused) {
             delay(250)
             val current = activeVideoUrl.value
             if (current == null || current == url) {
+                playOnCreate = true
                 playerWanted = true
             }
         }
@@ -2834,7 +2861,7 @@ internal fun InlineVideoPlayerWithFullscreen(
         inlineAlive.set(true)
         var retryJob: kotlinx.coroutines.Job? = null
         val reclaimed = PipController.reclaimPlayer(url)
-        val initialMuted = globalMuted.value
+        val initialMuted = isMuted
         val player = (reclaimed
             ?: HttpClientFactory.createExoPlayer(
                 context = context,
@@ -3114,7 +3141,11 @@ internal fun InlineVideoPlayerWithFullscreen(
                     player.play()
                 }
             },
-            onToggleMute = { PipController.setGlobalMuted(context, !isMuted) },
+            onToggleMute = {
+                val nextMuted = !isMuted
+                isMuted = nextMuted
+                PipController.setGlobalMuted(context, nextMuted)
+            },
             onVolumeChange = { PipController.setGlobalVolume(context, it) },
             onCycleSpeed = {
                 val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
