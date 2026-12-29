@@ -207,9 +207,9 @@ class EventRouter(
                             val (convKey, msgId) = dmRepo.findByRumorId(eTagId)
                                 ?.let { it.first to it.second } ?: (null to null)
                             if (convKey != null && msgId != null) {
-                                val sats = eventRepo.zapAmountSats(event)
+                                val sats = eventRepo.zapAmountSatsCachedOrZero(event)
                                 if (sats > 0) {
-                                    val zapperPubkey = eventRepo.resolveZapSender(event).first ?: event.pubkey
+                                    val zapperPubkey = eventRepo.resolveZapSenderCachedOrNull(event).first ?: event.pubkey
                                     dmRepo.addZap(
                                         convKey,
                                         msgId,
@@ -240,7 +240,7 @@ class EventRouter(
                     metadataFetcher.addToPendingProfiles(event.pubkey)
                 }
                 if (event.kind == 9735) {
-                    val zapperPubkey = eventRepo.resolveZapSender(event).first
+                    val zapperPubkey = eventRepo.resolveZapSenderCachedOrNull(event).first
                     if (zapperPubkey != null && eventRepo.getProfileData(zapperPubkey) == null) {
                         metadataFetcher.addToPendingProfiles(zapperPubkey)
                     }
@@ -312,7 +312,7 @@ class EventRouter(
             if (event.kind == 9735) {
                 eventRepo.addEvent(event)
                 eventRepo.addEventRelay(event.id, relayUrl)
-                val zapperPubkey = eventRepo.resolveZapSender(event).first
+                val zapperPubkey = eventRepo.resolveZapSenderCachedOrNull(event).first
                 if (zapperPubkey != null && eventRepo.getProfileData(zapperPubkey) == null) {
                     metadataFetcher.addToPendingProfiles(zapperPubkey)
                 }
@@ -321,7 +321,7 @@ class EventRouter(
                 if (eTagId != null) {
                     val found = dmRepo.findByRumorId(eTagId)
                     if (found != null) {
-                        val sats = eventRepo.zapAmountSats(event)
+                        val sats = eventRepo.zapAmountSatsCachedOrZero(event)
                         if (sats > 0) {
                             val zapper = zapperPubkey ?: event.pubkey
                             dmRepo.addZap(
@@ -354,7 +354,7 @@ class EventRouter(
                 9735 -> {
                     eventRepo.addEvent(event)
                     eventRepo.addEventRelay(event.id, relayUrl)
-                    val zapperPubkey = eventRepo.resolveZapSender(event).first
+                    val zapperPubkey = eventRepo.resolveZapSenderCachedOrNull(event).first
                     if (zapperPubkey != null && eventRepo.getProfileData(zapperPubkey) == null) {
                         metadataFetcher.addToPendingProfiles(zapperPubkey)
                     }
@@ -503,7 +503,7 @@ class EventRouter(
                     if (zapATag != null) {
                         liveStreamRepo?.addStreamZap(event, zapATag)
                     }
-                    val zapperPubkey = eventRepo.resolveZapSender(event).first
+                    val zapperPubkey = eventRepo.resolveZapSenderCachedOrNull(event).first
                     if (zapperPubkey != null && eventRepo.getProfileData(zapperPubkey) == null) {
                         metadataFetcher.addToPendingProfiles(zapperPubkey)
                     }
@@ -767,10 +767,14 @@ class EventRouter(
                 // NIP-38: route user status events to addEvent so they get processed
                 if (event.kind == 30315) eventRepo.addEvent(event)
             }
-            // Always handle follow list updates (from self-data subscription)
+            // Always handle follow list updates (from self-data subscription), guarding against
+            // future-dated clock-skew events that could otherwise lock out real follow updates.
             if (event.kind == 3) {
                 val myPubkey = getUserPubkey()
-                if (myPubkey != null && event.pubkey == myPubkey) contactRepo.updateFromEvent(event)
+                val nowSec = System.currentTimeMillis() / 1000L
+                if (myPubkey != null && event.pubkey == myPubkey && event.created_at <= nowSec + 300L) {
+                    contactRepo.updateFromEvent(event)
+                }
             }
         }
     }

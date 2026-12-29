@@ -157,7 +157,7 @@ class ArticleViewModel : ViewModel() {
                     7, 6 -> eventRepo.addEvent(event)
                     9735 -> {
                         eventRepo.addEvent(event)
-                        val zapperPubkey = eventRepo.resolveZapSender(event).first
+                        val zapperPubkey = eventRepo.resolveZapSenderCachedOrNull(event).first
                         if (zapperPubkey != null && eventRepo.getProfileData(zapperPubkey) == null) {
                             metadataFetcher.addToPendingProfiles(zapperPubkey)
                         }

@@ -67,7 +67,8 @@ class ExtendedNetworkRepository(
     private val relayScoreBoard: RelayScoreBoard,
     private var pubkeyHex: String?,
     private val socialGraphDb: SocialGraphDb,
-    private val safetyPrefs: SafetyPreferences? = null
+    private val safetyPrefs: SafetyPreferences? = null,
+    eagerLoad: Boolean = true
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -104,8 +105,20 @@ class ExtendedNetworkRepository(
     private var prefs: SharedPreferences =
         context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
 
+    @Volatile private var loaded = false
+
     init {
-        loadFromPrefs()
+        if (eagerLoad) ensureLoaded()
+    }
+
+    /** Idempotent cache load — safe to call from Dispatchers.IO during startup preload. */
+    fun ensureLoaded() {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            loadFromPrefs()
+            loaded = true
+        }
     }
 
     fun processFollowListEvent(event: NostrEvent) {

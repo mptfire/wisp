@@ -30,7 +30,7 @@ object Nip46 {
         "wss://bucket.coracle.social",
         "wss://relay.primal.net",
         "wss://relay.nostr.net",
-        "wss://offchain.pub"
+        "wss://relay.firewisp.de"
     )
 
     const val DEFAULT_PERMISSIONS =

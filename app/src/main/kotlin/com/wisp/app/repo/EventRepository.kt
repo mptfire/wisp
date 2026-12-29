@@ -185,6 +185,30 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     private val filteredFeed = mutableListOf<NostrEvent>()
     private val filteredFeedIds = HashSet<String>()
 
+    // Post-EOSE incoming feed notes newer than newNotesCutoff are buffered here until the user
+    // taps the "New notes" pill or refreshes, preventing mid-scroll list jumps and autoplay churn.
+    private val pendingFeedList = mutableListOf<NostrEvent>()
+    private val pendingFeedIds = HashSet<String>()
+
+    // Bounded O(1) per-author recent note ring buffer (max 10 kind:1/1111 notes per author)
+    // so spam feature extraction never scans eventCache.values on every incoming note.
+    private val authorRecentNotes = ConcurrentHashMap<String, ArrayDeque<NostrEvent>>()
+
+    private fun recordAuthorRecentNote(event: NostrEvent) {
+        if (event.kind != 1 && event.kind != Nip22.KIND_COMMENT) return
+        val deque = authorRecentNotes.getOrPut(event.pubkey) { ArrayDeque(12) }
+        synchronized(deque) {
+            if (deque.any { it.id == event.id }) return
+            deque.addFirst(event)
+            while (deque.size > 10) deque.removeLast()
+        }
+    }
+
+    private fun getRecentAuthorNotesFast(pubkey: String): List<NostrEvent> {
+        val deque = authorRecentNotes[pubkey] ?: return emptyList()
+        return synchronized(deque) { deque.toList() }
+    }
+
     private val _feed = MutableStateFlow<List<NostrEvent>>(emptyList())
     val feed: StateFlow<List<NostrEvent>> = _feed
 
@@ -607,6 +631,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (event.kind != 7 && event.kind != 6 && event.kind != Nip88.KIND_POLL_RESPONSE) {
             eventCache[event.id] = event
             trackIncoming(event)
+            recordAuthorRecentNote(event)
         }
         eventPersistence?.persistEvent(event)
         relayHintStore?.extractHintsFromTags(event)
@@ -1000,6 +1025,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     private fun binaryInsert(event: NostrEvent, sortTime: Long = event.created_at, fromFeed: Boolean = false) {
         var filteredChanged = false
+        var bufferedNewCount: Int? = null
         synchronized(feedList) {
             if (event.id in feedIds) {
                 if (event.kind in intArrayOf(20, 21, 22)) {
@@ -1025,15 +1051,30 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 if (effectiveSortTime(feedList[mid]) > sortTime) low = mid + 1 else high = mid
             }
             feedList.add(low, event)
-            if (passesFilter(event)) filteredChanged = filteredInsert(event, sortTime)
+            if (passesFilter(event)) {
+                val shouldBuffer = fromFeed && countNewNotes && sortTime > newNotesCutoff && event.pubkey != currentUserPubkey
+                if (shouldBuffer) {
+                    if (pendingFeedIds.add(event.id)) {
+                        var pLow = 0
+                        var pHigh = pendingFeedList.size
+                        while (pLow < pHigh) {
+                            val mid = (pLow + pHigh) / 2
+                            if (effectiveSortTime(pendingFeedList[mid]) > sortTime) pLow = mid + 1 else pHigh = mid
+                        }
+                        pendingFeedList.add(pLow, event)
+                    }
+                    bufferedNewCount = pendingFeedList.size
+                } else {
+                    filteredChanged = filteredInsert(event, sortTime)
+                }
+            }
             if (event.kind in intArrayOf(20, 21, 22)) {
                 Log.d("GALLERY", "[EventRepo] binaryInsert SUCCESS kind=${event.kind} id=${event.id.take(12)} at pos=$low feedSize=${feedList.size}")
             }
         }
         if (filteredChanged) feedInserted.trySend(Unit)  // coalesced emission via 50ms settle window
-        if (fromFeed && countNewNotes && sortTime > newNotesCutoff) {
-            val filter = _authorFilter.value
-            if (filter == null || event.pubkey in filter || isRepostedByAny(event.id, filter)) _newNoteCount.value++
+        if (bufferedNewCount != null) {
+            _newNoteCount.value = bufferedNewCount!!
         }
     }
 
@@ -1063,15 +1104,27 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             .maxOfOrNull { it.created_at }
     }
 
+    fun getCachedProfileEvents(pubkey: String, kinds: Set<Int>, limit: Int = 100): List<NostrEvent> {
+        return eventCache.values
+            .asSequence()
+            .filter { it.pubkey == pubkey && it.kind in kinds }
+            .sortedByDescending { it.created_at }
+            .take(limit)
+            .toList()
+    }
+
     fun cacheEvent(event: NostrEvent) {
         // Profile and cache-only fetches can see repost wrappers before addEvent().
         // Record their author/target relationship here as well; registration is
         // idempotent because repostEvents is keyed by the wrapper event ID.
-        if (event.kind == 6) recordRepostIfEligible(event)
+        if (event.kind == 6 || event.kind == 16) recordRepostIfEligible(event)
         if (eventCache.containsKey(event.id)) return
-        seenEventIds.add(event.id)
+        // Do NOT add to seenEventIds here — cacheEvent() is used by non-feed subs (profiles,
+        // quotes, notifications, supplements). Marking seenEventIds would cause addEvent() to
+        // silently drop the note when it arrives on the live feed subscription.
         eventCache[event.id] = event
         trackIncoming(event)
+        recordAuthorRecentNote(event)
         // Don't persist future-dated notes — they would poison the ObjectBox cache and the
         // feed's since filter on next boot.
         if (event.created_at <= System.currentTimeMillis() / 1000 + 30) {
@@ -1101,6 +1154,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             }
             if (filteredFeedIds.remove(eventId)) {
                 filteredFeed.removeAll { it.id == eventId }
+            }
+            if (pendingFeedIds.remove(eventId)) {
+                pendingFeedList.removeAll { it.id == eventId }
+                _newNoteCount.value = pendingFeedList.size
             }
         }
         synchronized(relayFeedList) {
@@ -1259,6 +1316,30 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         return resolveZapSenderWithExpected(receipt, expected)
     }
 
+    /** Non-blocking cached variant for event loops, locks, and UI threads. */
+    fun resolveZapSenderCachedOrNull(receipt: NostrEvent): Pair<String?, String> {
+        val expected = expectedZapAuthorCachedOrSchedule(receipt) ?: return null to ""
+        return resolveZapSenderWithExpected(receipt, expected)
+    }
+
+    /** Non-blocking cached variant of [zapAmountSats]. */
+    fun zapAmountSatsCachedOrZero(receipt: NostrEvent): Long {
+        val expected = expectedZapAuthorCachedOrSchedule(receipt) ?: return 0L
+        return Nip57.getZapAmountSats(receipt, expected, requireDescriptionHash = false)
+    }
+
+    /** Non-blocking cached variant of [zapIsPrivate]. */
+    fun zapIsPrivateCachedOrFalse(receipt: NostrEvent): Boolean {
+        val expected = expectedZapAuthorCachedOrSchedule(receipt) ?: return false
+        return Nip57.isPrivateZap(receipt, expected, requireDescriptionHash = false)
+    }
+
+    /** Non-blocking cached variant of [zapPollOption]. */
+    fun zapPollOptionCachedOrNull(receipt: NostrEvent): Int? {
+        val expected = expectedZapAuthorCachedOrSchedule(receipt) ?: return null
+        return Nip69.getZapPollOptionFromZapReceipt(receipt, expected)
+    }
+
     // ─── NIP-57 receipt author binding ─────────────────────────────────────
     // A receipt is only trustworthy when signed by the zapped user's wallet
     // service key (the LNURL-pay nostrPubkey). Otherwise anyone can mint
@@ -1305,7 +1386,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
      * expected LNURL `nostrPubkey` immediately; otherwise triggers an async IO lookup and re-processes
      * [receipt] off-main once verified (never blocking the ingestion/UI thread with runBlocking).
      */
-    private fun expectedZapAuthorCachedOrSchedule(receipt: NostrEvent): String? {
+    fun expectedZapAuthorCachedOrSchedule(receipt: NostrEvent): String? {
         val recipient = receiptRecipient(receipt) ?: return null
         synchronized(receiptExpectedAuthor) { receiptExpectedAuthor[receipt.id]?.let { return it } }
         val cacheKey = zapOriginCacheKey(recipient)
@@ -1432,6 +1513,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             if (!seenEventIds.add(event.id)) continue
             eventCache[event.id] = event
             trackIncoming(event)
+            recordAuthorRecentNote(event)
             if (event.kind == 0) {
                 val updated = profileRepo?.updateFromEvent(event)
                 if (updated != null) updateAccountRegistryIfKnownAccount(event.pubkey, updated)
@@ -1921,13 +2003,36 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         }
     }
 
-    fun resetNewNoteCount() {
+    fun flushPendingFeed(): Int {
+        var flushed = 0
+        synchronized(feedList) {
+            if (pendingFeedList.isNotEmpty()) {
+                for (ev in pendingFeedList) {
+                    if (passesFilter(ev) && filteredInsert(ev, effectiveSortTime(ev))) {
+                        flushed++
+                    }
+                }
+                pendingFeedList.clear()
+                pendingFeedIds.clear()
+            }
+            newNotesCutoff = filteredFeed.firstOrNull()?.let { effectiveSortTime(it) }
+                ?: feedList.firstOrNull()?.let { effectiveSortTime(it) }
+                ?: (System.currentTimeMillis() / 1000)
+        }
         _newNoteCount.value = 0
+        if (flushed > 0) publishFeed()
+        return flushed
+    }
+
+    fun resetNewNoteCount() {
+        flushPendingFeed()
     }
 
     fun enableNewNoteCounting() {
         newNotesCutoff = synchronized(feedList) {
-            feedList.firstOrNull()?.let { effectiveSortTime(it) } ?: (System.currentTimeMillis() / 1000)
+            filteredFeed.firstOrNull()?.let { effectiveSortTime(it) }
+                ?: feedList.firstOrNull()?.let { effectiveSortTime(it) }
+                ?: (System.currentTimeMillis() / 1000)
         }
         countNewNotes = true
     }
@@ -1939,6 +2044,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             removed.forEach { feedIds.remove(it.id) }
             filteredFeed.removeAll { it.pubkey == pubkey }
             removed.forEach { filteredFeedIds.remove(it.id) }
+            val removedPending = pendingFeedList.filter { it.pubkey == pubkey }
+            if (removedPending.isNotEmpty()) {
+                pendingFeedList.removeAll { it.pubkey == pubkey }
+                removedPending.forEach { pendingFeedIds.remove(it.id) }
+                _newNoteCount.value = pendingFeedList.size
+            }
         }
         synchronized(relayFeedList) {
             val removed = relayFeedList.filter { it.pubkey == pubkey }
@@ -2014,6 +2125,8 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             feedIds.clear()
             filteredFeed.clear()
             filteredFeedIds.clear()
+            pendingFeedList.clear()
+            pendingFeedIds.clear()
         }
         feedSortTime.evictAll()
         _feed.value = emptyList()
@@ -2080,6 +2193,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 feedIds.removeAll(removedSet)
                 filteredFeedIds.removeAll(removedSet)
                 filteredFeed.removeAll { it.id in removedSet }
+                if (pendingFeedIds.removeAll(removedSet)) {
+                    pendingFeedList.removeAll { it.id in removedSet }
+                    _newNoteCount.value = pendingFeedList.size
+                }
             }
         }
         if (removed.isNotEmpty()) feedInserted.trySend(Unit)
@@ -2099,11 +2216,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         )
         if (deterministic.isSpam) return true
         val classifier = spamClassifier ?: return false
-        val notes = (
-            getCachedEventsByAuthor(event.pubkey, 1, 10) +
-                getCachedEventsByAuthor(event.pubkey, Nip22.KIND_COMMENT, 10) +
-                event
-            ).distinctBy { it.id }.take(10)
+        val notes = (getRecentAuthorNotesFast(event.pubkey) + event).distinctBy { it.id }.take(10)
         val cached = spamAuthorCache?.get(event.pubkey, notes.size)
         if (cached != null) return cached >= threshold
         val inputs = notes.map { e -> com.wisp.app.ml.NoteInput(e.content, e.tags, e.created_at) }
@@ -2177,6 +2290,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 feedIds.removeAll(removedSet)
                 filteredFeedIds.removeAll(removedSet)
                 filteredFeed.removeAll { it.id in removedSet }
+                if (pendingFeedIds.removeAll(removedSet)) {
+                    pendingFeedList.removeAll { it.id in removedSet }
+                    _newNoteCount.value = pendingFeedList.size
+                }
             }
         }
         if (removed.isNotEmpty()) feedDirty.trySend(Unit)
@@ -2463,6 +2580,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     fun clearFeed() {
         resetFeedDisplay()
         eventCache.clear()
+        authorRecentNotes.clear()
         seenEventIds.clear()
         privateEventIds.clear()
         forYouEventSources.clear()

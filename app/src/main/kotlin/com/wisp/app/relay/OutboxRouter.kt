@@ -135,17 +135,18 @@ class OutboxRouter(
         }
 
         // Route fallback authors via scoreboard data (known author→relay mappings from
-        // kind 10002) before dumping to pinned relays. This avoids sending 80+ author queries
-        // to personal relays when the pool shrinks and write relays leave the pool.
+        // kind 10002) before dumping to pinned relays. Only accept relays currently in
+        // poolUrls so authors assigned to evicted/unpooled relays fall back to pinned
+        // pool relays instead of being silently dropped.
         if (fallbackAuthors.isNotEmpty()) {
             val scoreboardRouted = relayScoreBoard?.getRelaysForAuthors(fallbackAuthors)
 
             if (scoreboardRouted != null && scoreboardRouted.isNotEmpty()) {
-                for ((relayUrl, authors) in scoreboardRouted) {
-                    if (relayUrl.isEmpty()) {
-                        trulyUnknown.addAll(authors)
-                    } else if (relayUrl !in blockedUrls) {
-                        relayToAuthors.getOrPut(relayUrl) { mutableSetOf() }.addAll(authors)
+                for ((relayUrl, routedAuthors) in scoreboardRouted) {
+                    if (relayUrl.isEmpty() || relayUrl in blockedUrls || relayUrl !in poolUrls) {
+                        trulyUnknown.addAll(routedAuthors)
+                    } else {
+                        relayToAuthors.getOrPut(relayUrl) { mutableSetOf() }.addAll(routedAuthors)
                     }
                 }
             } else {
@@ -168,7 +169,21 @@ class OutboxRouter(
             }
         }
 
-        // Send one REQ per relay with its complete author set (chunked)
+        // Merge in-pool indexer safety-net relays into relayToAuthors BEFORE sending so each
+        // relay receives exactly ONE REQ for subId (never a second same-subId overwrite).
+        val offPoolIndexers = mutableListOf<String>()
+        if (indexerRelays.isNotEmpty() && authors.isNotEmpty()) {
+            for (indexerUrl in indexerRelays) {
+                if (indexerUrl in blockedUrls) continue
+                if (indexerUrl in poolUrls) {
+                    relayToAuthors.getOrPut(indexerUrl) { mutableSetOf() }.addAll(authors)
+                } else {
+                    offPoolIndexers.add(indexerUrl)
+                }
+            }
+        }
+
+        // Send one REQ per pool relay with its complete author set (chunked)
         for ((relayUrl, relayAuthors) in relayToAuthors) {
             val authorList = relayAuthors.toList()
             val chunks = authorList.chunked(MAX_AUTHORS_PER_FILTER)
@@ -180,12 +195,13 @@ class OutboxRouter(
             }
             val msg = if (allFilters.size == 1) ClientMessage.req(subId, allFilters[0])
             else ClientMessage.req(subId, allFilters)
-            relayPool.sendToRelay(relayUrl, msg)
-            targetedRelays.add(relayUrl)
+            if (relayPool.sendToRelay(relayUrl, msg)) {
+                targetedRelays.add(relayUrl)
+            }
         }
 
-        // Indexer relay safety net: send FULL author list to each indexer relay
-        if (indexerRelays.isNotEmpty() && authors.isNotEmpty()) {
+        // Off-pool indexer safety net: send via ephemeral connection if not already in pool
+        if (offPoolIndexers.isNotEmpty() && authors.isNotEmpty()) {
             val chunks = authors.chunked(MAX_AUTHORS_PER_FILTER)
             val allFilters = mutableListOf<Filter>()
             for (chunk in chunks) {
@@ -195,10 +211,10 @@ class OutboxRouter(
             }
             val msg = if (allFilters.size == 1) ClientMessage.req(subId, allFilters[0])
             else ClientMessage.req(subId, allFilters)
-            for (indexerUrl in indexerRelays) {
-                if (indexerUrl in blockedUrls) continue
-                relayPool.sendToRelay(indexerUrl, msg)
-                targetedRelays.add(indexerUrl)
+            for (indexerUrl in offPoolIndexers) {
+                if (relayPool.sendToRelayOrEphemeral(indexerUrl, msg)) {
+                    targetedRelays.add(indexerUrl)
+                }
             }
         }
 

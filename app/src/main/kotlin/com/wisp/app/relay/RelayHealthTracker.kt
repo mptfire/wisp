@@ -25,6 +25,7 @@ class RelayHealthTracker(
         private const val MAX_SESSION_HISTORY = 10
         private const val MIN_SESSION_DURATION_MS = 30_000L
         private const val BAD_RELAY_EXPIRY_MS = 24 * 60 * 60 * 1000L // 24 hours
+        const val CONSECUTIVE_CONN_FAILURE_THRESHOLD = 3
 
         private fun prefsName(pubkeyHex: String?): String =
             if (pubkeyHex != null) "wisp_relay_health_$pubkeyHex" else "wisp_relay_health"
@@ -65,8 +66,9 @@ class RelayHealthTracker(
     private val activeSessions = mutableMapOf<String, ActiveSession>()
     private val sessionHistory = mutableMapOf<String, MutableList<SessionRecord>>()
     private val lifetimeStats = mutableMapOf<String, RelayStats>()
+    private val consecutiveConnFailures = mutableMapOf<String, Int>()
     /** URL → reason it was marked bad. Entries expire after [BAD_RELAY_EXPIRY_MS]; bounded so
-     *  transient 5xx URLs can never accumulate without limit. */
+     *  transient 5xx/unreachable URLs can never accumulate without limit. */
     private val badRelays = BoundedExpiryCache<String, String>(capacity = 128, ttlMillis = BAD_RELAY_EXPIRY_MS)
 
     var onBadRelaysChanged: (() -> Unit)? = null
@@ -91,6 +93,7 @@ class RelayHealthTracker(
     @Synchronized
     fun onRelayConnected(url: String) {
         activeSessions[url] = ActiveSession()
+        consecutiveConnFailures.remove(url)
         val stats = getOrCreateStats(url)
         stats.totalConnections++
         stats.lastConnectedAt = System.currentTimeMillis()
@@ -146,6 +149,32 @@ class RelayHealthTracker(
         if (!added) return
         onBadRelaysChanged?.invoke()
         Log.w(TAG, "Relay marked BAD: $url (HTTP $httpCode)")
+    }
+
+    /**
+     * Track consecutive non-HTTP connection failures (DNS, TLS, TCP timeout) on non-pinned
+     * persistent relays. Once [CONSECUTIVE_CONN_FAILURE_THRESHOLD] consecutive failures occur
+     * without an active or successful connection in between, evict the dead relay so it does
+     * not occupy a permanent pool slot.
+     */
+    fun onConnectionFailure(url: String, reason: String = "Connection failed") {
+        val now = System.currentTimeMillis()
+        val marked = synchronized(this) {
+            if (badRelays.contains(url, now)) return@synchronized false
+            val stats = getOrCreateStats(url)
+            stats.totalFailures++
+            val count = (consecutiveConnFailures[url] ?: 0) + 1
+            consecutiveConnFailures[url] = count
+            if (count < CONSECUTIVE_CONN_FAILURE_THRESHOLD) return@synchronized false
+            consecutiveConnFailures.remove(url)
+            val shortReason = reason.trim().ifBlank { "Connection failed" }.take(80)
+            badRelays.add(url, "Unreachable ($count failures): $shortReason", now)
+            saveToPrefs()
+            true
+        }
+        if (!marked) return
+        onBadRelaysChanged?.invoke()
+        Log.w(TAG, "Relay marked BAD after consecutive connection failures: $url ($reason)")
     }
 
     /**
@@ -219,6 +248,7 @@ class RelayHealthTracker(
 
     fun clearBadRelay(url: String) {
         val removed = synchronized(this) {
+            consecutiveConnFailures.remove(url)
             if (badRelays.remove(url)) {
                 sessionHistory.remove(url)
                 saveToPrefs()
@@ -233,6 +263,7 @@ class RelayHealthTracker(
 
     fun clearAllBadRelays() {
         val count = synchronized(this) {
+            consecutiveConnFailures.clear()
             val c = badRelays.size()
             if (c > 0) {
                 badRelays.clear()
@@ -295,6 +326,7 @@ class RelayHealthTracker(
         activeSessions.clear()
         sessionHistory.clear()
         lifetimeStats.clear()
+        consecutiveConnFailures.clear()
         badRelays.clear()
         loaded = true
         if (clearPersisted) prefs.edit().clear().apply()

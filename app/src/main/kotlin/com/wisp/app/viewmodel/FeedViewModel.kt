@@ -75,6 +75,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
@@ -317,7 +318,7 @@ class FeedViewModel(
     }
     val socialGraphDb = SocialGraphDb(app, pubkeyHex)
     val extendedNetworkRepo = ExtendedNetworkRepository(
-        app, contactRepo, muteRepo, relayListRepo, relayPool, subManager, relayScoreBoard, pubkeyHex, socialGraphDb, safetyPrefs
+        app, contactRepo, muteRepo, relayListRepo, relayPool, subManager, relayScoreBoard, pubkeyHex, socialGraphDb, safetyPrefs, eagerLoad = false
     )
     val spamAuthorCache = com.wisp.app.repo.SpamAuthorCache()
     @Volatile
@@ -332,25 +333,29 @@ class FeedViewModel(
         notifRepo.safetyPrefs = safetyPrefs
         notifRepo.contactRepo = contactRepo
         notifRepo.extendedNetworkRepo = extendedNetworkRepo
-        // Re-apply the web of trust / spam filters to notifications and feeds
-        // already accepted while the graph/model were loading or before user toggled them.
+        // Load persisted WoT cache off Main so cold-start ViewModel init stays snappy.
+        viewModelScope.launch(Dispatchers.IO) {
+            extendedNetworkRepo.ensureLoaded()
+        }
+        // Re-apply the web of trust / spam filters to notifications and feeds only on actual
+        // toggles or cache arrivals — drop(1) avoids 4 redundant startup refilterSafety() passes.
         viewModelScope.launch(Dispatchers.Default) {
-            safetyPrefs.wotFilterEnabled.collect {
+            safetyPrefs.wotFilterEnabled.drop(1).collect {
                 eventRepo.refilterSafety()
             }
         }
         viewModelScope.launch(Dispatchers.Default) {
-            safetyPrefs.wotFilterNotificationsEnabled.collect {
+            safetyPrefs.wotFilterNotificationsEnabled.drop(1).collect {
                 notifRepo.refilterWot()
             }
         }
         viewModelScope.launch(Dispatchers.Default) {
-            safetyPrefs.spamFilterEnabled.collect {
+            safetyPrefs.spamFilterEnabled.drop(1).collect {
                 eventRepo.refilterSafety()
             }
         }
         viewModelScope.launch(Dispatchers.Default) {
-            extendedNetworkRepo.cachedNetwork.collect {
+            extendedNetworkRepo.cachedNetwork.drop(1).collect {
                 notifRepo.refilterWot()
                 eventRepo.refilterSafety()
             }

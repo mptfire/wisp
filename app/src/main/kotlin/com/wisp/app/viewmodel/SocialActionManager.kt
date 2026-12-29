@@ -116,6 +116,21 @@ class SocialActionManager(
     private var followCheckJob: Job? = null
     private val followMutationMutex = Mutex()
 
+    private data class FollowSyncResult(
+        val event: NostrEvent?,
+        val eoseCount: Int,
+        val queried: Boolean
+    )
+
+    private fun publishFollowEvent(event: NostrEvent) {
+        val msg = ClientMessage.event(event)
+        relayPool.sendToWriteRelays(msg)
+        // Also fan out kind:3 to default indexers so cross-client discovery stays immediately in sync.
+        for (url in com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS) {
+            relayPool.sendToRelayOrEphemeral(url, msg, write = true)
+        }
+    }
+
     fun toggleFollow(pubkey: String) {
         val s = getSigner() ?: return
         val targetPk = pubkey.trim().lowercase()
@@ -131,7 +146,7 @@ class SocialActionManager(
             followCheckJob = scope.launch {
                 followMutationMutex.withLock {
                     try {
-                        val remoteEvent = fetchLatestFollowEventFromRelays(timeoutMs = 5_000L)
+                        val sync = fetchLatestFollowEventFromRelays(timeoutMs = 5_000L)
                         if (_pendingFirstFollow.value == null) return@withLock // user already dismissed
                         val baseList = contactRepo.getFollowList()
                         if (baseList.isNotEmpty()) {
@@ -143,16 +158,25 @@ class SocialActionManager(
                                 val tags = Nip02.buildFollowTags(newList)
                                 val event = s.signEvent(
                                     kind = 3,
-                                    content = remoteEvent?.content ?: contactRepo.getLastContent(),
+                                    content = sync.event?.content ?: contactRepo.getLastContent(),
                                     tags = tags,
                                     createdAt = FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
                                 )
-                                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                                publishFollowEvent(event)
                                 contactRepo.updateFromEvent(event)
                             }
-                        } else {
-                            // Confirmed no existing list — let user decide.
+                        } else if (sync.eoseCount > 0) {
+                            // At least one relay completed EOSE with no existing list — let user decide.
                             _firstFollowCheckDone.value = true
+                        } else {
+                            // Fail-closed: zero relays completed EOSE (offline/timeout). Never invite
+                            // the user to overwrite an unreachable follow list with a 1-entry list.
+                            _pendingFirstFollow.value = null
+                            _firstFollowCheckDone.value = false
+                            emitActionError(
+                                "Follow sync",
+                                IllegalStateException("Could not reach relays to check your follow list. Try again when connected.")
+                            )
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -171,9 +195,16 @@ class SocialActionManager(
             followMutationMutex.withLock {
                 try {
                     val baselineBefore = contactRepo.getFollowList().size
-                    // Always sync the newest kind:3 across read+write relays before mutating
+                    // Always sync the newest kind:3 across read+write+indexer relays before mutating
                     // so cross-client follows made on web/other devices are never overwritten.
-                    fetchLatestFollowEventFromRelays(timeoutMs = 2_500L)
+                    val sync = fetchLatestFollowEventFromRelays(timeoutMs = 2_500L)
+                    if (sync.queried && sync.eoseCount == 0 && sync.event == null) {
+                        emitActionError(
+                            "Follow update",
+                            IllegalStateException("Relays did not respond in time to verify your follow list. Please retry.")
+                        )
+                        return@withLock
+                    }
                     val latestList = contactRepo.getFollowList()
                     val currentlyFollowing = contactRepo.isFollowing(targetPk)
                     if (currentlyFollowing == wantFollow) {
@@ -200,7 +231,7 @@ class SocialActionManager(
                         tags = tags,
                         createdAt = FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
                     )
-                    relayPool.sendToWriteRelays(ClientMessage.event(event))
+                    publishFollowEvent(event)
                     contactRepo.updateFromEvent(event)
                 } catch (e: CancellationException) {
                     throw e
@@ -230,7 +261,7 @@ class SocialActionManager(
                         tags = tags,
                         createdAt = FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
                     )
-                    relayPool.sendToWriteRelays(ClientMessage.event(event))
+                    publishFollowEvent(event)
                     contactRepo.updateFromEvent(event)
                 } catch (e: CancellationException) {
                     throw e
@@ -249,19 +280,21 @@ class SocialActionManager(
     }
 
     /**
-     * Queries both read and write relays for the user's latest kind:3 event, waits for
-     * multi-relay EOSE (or timeout), picks the highest created_at verified event (never
-     * first-responder), and updates [contactRepo] if newer.
+     * Queries read, write, and default indexer relays for the user's latest kind:3 event,
+     * waits for multi-relay EOSE (or timeout), picks the highest created_at verified event
+     * (never first-responder), and updates [contactRepo] if newer.
      */
-    private suspend fun fetchLatestFollowEventFromRelays(timeoutMs: Long = 2_500L): NostrEvent? {
-        val myPubkey = getUserPubkey() ?: return null
-        val urls = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls())
+    private suspend fun fetchLatestFollowEventFromRelays(timeoutMs: Long = 2_500L): FollowSyncResult {
+        val myPubkey = getUserPubkey() ?: return FollowSyncResult(null, 0, queried = false)
+        val configured = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls()).distinct()
+        if (configured.isEmpty()) return FollowSyncResult(null, 0, queried = false)
+        val urls = (configured + com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS)
             .distinct()
-            .take(10)
-        if (urls.isEmpty()) return null
+            .take(12)
         val collected = java.util.Collections.synchronizedList(mutableListOf<NostrEvent>())
         val subId = "sync-fl-${myPubkey.take(8)}"
-        try {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val queryResult = try {
             relayPool.queryRelays(
                 urls = urls,
                 subId = subId,
@@ -271,6 +304,7 @@ class SocialActionManager(
                 val ev = re.event
                 if (ev.kind == 3 &&
                     ev.pubkey.equals(myPubkey, ignoreCase = true) &&
+                    ev.created_at <= nowSec + 300L &&
                     ev.verifySignature()
                 ) {
                     collected.add(ev)
@@ -279,7 +313,7 @@ class SocialActionManager(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return null
+            return FollowSyncResult(null, 0, queried = true)
         }
         val best = synchronized(collected) {
             FollowSyncGuard.pickNewestFollowEvent(collected, myPubkey)
@@ -287,7 +321,7 @@ class SocialActionManager(
         if (best != null) {
             contactRepo.updateFromEvent(best)
         }
-        return best
+        return FollowSyncResult(best, queryResult?.eoseCount ?: 0, queried = true)
     }
 
     fun followAll(pubkeys: Set<String>) {
@@ -297,7 +331,14 @@ class SocialActionManager(
             followMutationMutex.withLock {
                 try {
                     val baselineBefore = contactRepo.getFollowList().size
-                    fetchLatestFollowEventFromRelays(timeoutMs = 2_500L)
+                    val sync = fetchLatestFollowEventFromRelays(timeoutMs = 2_500L)
+                    if (sync.queried && sync.eoseCount == 0 && sync.event == null) {
+                        emitActionError(
+                            "Follow all",
+                            IllegalStateException("Relays did not respond in time to verify your follow list. Please retry.")
+                        )
+                        return@withLock
+                    }
                     var currentList = contactRepo.getFollowList()
                     var changed = false
                     for (pk in pubkeys) {
@@ -323,7 +364,7 @@ class SocialActionManager(
                         tags = tags,
                         createdAt = FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
                     )
-                    relayPool.sendToWriteRelays(ClientMessage.event(event))
+                    publishFollowEvent(event)
                     contactRepo.updateFromEvent(event)
                 } catch (e: CancellationException) {
                     throw e

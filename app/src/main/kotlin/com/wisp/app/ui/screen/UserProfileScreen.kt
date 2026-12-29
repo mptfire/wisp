@@ -81,7 +81,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -645,12 +648,24 @@ fun UserProfileScreen(
         val unpinnedFeedEntries = remember(feedEntries, pinnedIds) {
             feedEntries.filterNot { it is ProfileFeedEntry.Post && it.event.id in pinnedIds }
         }
+        val isProfileRefreshing by viewModel.isRefreshing.collectAsState()
+        val isProfileScrolling by remember(listState, isProfileRefreshing) {
+            derivedStateOf { listState.isScrollInProgress || isProfileRefreshing }
+        }
 
-        LazyColumn(
-            state = listState,
+        PullToRefreshBox(
+            isRefreshing = isProfileRefreshing,
+            onRefresh = { viewModel.refresh() },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+        ) {
+        CompositionLocalProvider(
+            com.wisp.app.ui.component.LocalIsFeedScrolling provides isProfileScrolling
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize()
         ) {
             val showSort = selectedTabId == 0 || selectedTabId == 1
             val currentSortMode = if (selectedTabId == 0) notesSortMode else repliesSortMode
@@ -1595,6 +1610,8 @@ fun UserProfileScreen(
                     }
                 }
             }
+        }
+        }
         }
     }
 }

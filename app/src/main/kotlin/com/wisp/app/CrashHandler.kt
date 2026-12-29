@@ -101,8 +101,7 @@ object CrashHandler {
     internal val DEVELOPER_DM_RELAYS = listOf(
         "wss://relay.firewisp.de",
         "wss://relay.mptfire.de",
-        "wss://relay.damus.io",
-        "wss://nos.lol"
+        "wss://relay.damus.io"
     )
 
     internal suspend fun createCrashReportWrap(keyRepo: KeyRepository, crashLog: String): NostrEvent {

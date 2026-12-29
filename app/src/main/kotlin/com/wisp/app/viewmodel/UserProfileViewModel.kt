@@ -195,7 +195,14 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     private var targetPubkey: String = ""
     private var eventRepoRef: EventRepository? = null
+    private var contactRepoRef: ContactRepository? = null
+    private var relayListRepoRef: RelayListRepository? = null
     private var localPublicationJob: Job? = null
+    private var relayEventsJob: Job? = null
+    private var feedRebuildJob: Job? = null
+    private var refreshJob: Job? = null
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing
     private var relayPoolRef: RelayPool? = null
     private var outboxRouterRef: OutboxRouter? = null
     private var subManagerRef: SubscriptionManager? = null
@@ -268,6 +275,8 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         _feedEntries.value = emptyList()
         _notesEntries.value = emptyList()
         eventRepoRef = eventRepo
+        contactRepoRef = contactRepo
+        relayListRepoRef = relayListRepo
         relayPoolRef = relayPool
         outboxRouterRef = outboxRouter
         subManagerRef = subManager
@@ -294,6 +303,43 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         _profile.value = eventRepo.getProfileData(pubkey)
         _relayHints.value = relayHintStore?.getHints(pubkey) ?: emptySet()
         _isFollowing.value = contactRepo.isFollowing(pubkey)
+
+        // Seed cached posts immediately from EventRepository so Notes/Feed/Replies/Gallery
+        // tabs render instantly instead of waiting on empty relay round-trips.
+        val cachedEvents = eventRepo.getCachedProfileEvents(
+            pubkey = pubkey,
+            kinds = setOf(1, Nip22.KIND_COMMENT, 20, 21, 22, 1068, 6969, 30023),
+            limit = 100
+        ).filter { eventRepo.deletedEventsRepo?.isEventDeleted(it) != true }
+        val seededRoots = mutableListOf<NostrEvent>()
+        val seededReplies = mutableListOf<NostrEvent>()
+        val seededGallery = mutableListOf<NostrEvent>()
+        for (ev in cachedEvents) {
+            when (ev.kind) {
+                1, Nip22.KIND_COMMENT -> {
+                    if (Nip10.getReplyTarget(ev) == null) {
+                        seededRoots.add(ev)
+                        if (ev.created_at < oldestNoteTimestamp) oldestNoteTimestamp = ev.created_at
+                    } else {
+                        seededReplies.add(ev)
+                        if (ev.created_at < oldestReplyTimestamp) oldestReplyTimestamp = ev.created_at
+                    }
+                }
+                20, 21, 22 -> {
+                    seededGallery.add(ev)
+                    seededRoots.add(ev)
+                    if (ev.created_at < oldestNoteTimestamp) oldestNoteTimestamp = ev.created_at
+                }
+                else -> {
+                    seededRoots.add(ev)
+                    if (ev.created_at < oldestNoteTimestamp) oldestNoteTimestamp = ev.created_at
+                }
+            }
+        }
+        _rootNotes.value = seededRoots.distinctBy { it.id }.sortedByDescending { it.created_at }
+        _replies.value = seededReplies.distinctBy { it.id }.sortedByDescending { it.created_at }
+        _galleryPosts.value = seededGallery.distinctBy { it.id }.sortedByDescending { it.created_at }
+        rebuildFeedEntries()
         localPublicationJob?.cancel()
         localPublicationJob = viewModelScope.launch {
             var localIds = emptySet<String>()
@@ -381,8 +427,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             outboxRouter.subscribeToUserWriteRelays("userrelays", pubkey, relayFilter)
             outboxRouter.subscribeToUserWriteRelays("userpins", pubkey, pinFilter)
             outboxRouter.subscribeToUserWriteRelays("usergroups", pubkey, groupsFilter)
-            outboxRouter.subscribeToUserWriteRelays("userstreams", pubkey, streamAuthorsFilter)
-            outboxRouter.subscribeToUserWriteRelays("userstreams", pubkey, streamTaggedFilter)
+            outboxRouter.subscribeToUserWriteRelays("userstreams", pubkey, listOf(streamAuthorsFilter, streamTaggedFilter))
         } else {
             relayPool.sendToAll(profileReqMsg)
             relayPool.sendToAll(ClientMessage.req("userposts", postsFilter))
@@ -397,8 +442,9 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         for (url in Nip53.LIVE_DISCOVERY_RELAYS) {
             relayPool.sendToRelayOrEphemeral(url, streamMsg)
         }
-        // Also query top scored relays as safety net
-        for (url in topRelayUrls) {
+        // Also query top scored relays + known author relay hints as safety net
+        val fallbackProfileRelays = (topRelayUrls + (relayHintStore?.getHints(pubkey).orEmpty())).distinct().take(8)
+        for (url in fallbackProfileRelays) {
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userposts", postsFilter))
             relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("usergallery", galleryFilter))
             relayPool.sendToRelayOrEphemeral(url, profileReqMsg)
@@ -431,7 +477,8 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             _groupsLoading.value = false
         }
 
-        viewModelScope.launch {
+        relayEventsJob?.cancel()
+        relayEventsJob = viewModelScope.launch {
             relayPool.relayEvents.collect { (event, relayUrl, subscriptionId) ->
                 // Track relay hints for all events we see
                 relayHintStore?.addAuthorRelay(event.pubkey, relayUrl)
@@ -504,7 +551,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                     current.add(event)
                                     current.sortByDescending { it.created_at }
                                     _rootNotes.value = current
-                                    rebuildFeedEntries()
+                                    scheduleRebuildFeedEntries()
                                 }
                             } else {
                                 if (event.created_at < oldestReplyTimestamp) oldestReplyTimestamp = event.created_at
@@ -513,7 +560,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                     current.add(event)
                                     current.sortByDescending { it.created_at }
                                     _replies.value = current
-                                    rebuildFeedEntries()
+                                    scheduleRebuildFeedEntries()
                                 }
                             }
                         }
@@ -525,7 +572,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                 current.add(event)
                                 current.sortByDescending { it.created_at }
                                 _rootNotes.value = current
-                                rebuildFeedEntries()
+                                scheduleRebuildFeedEntries()
                             }
                         }
                         20, 21, 22 -> {
@@ -545,14 +592,14 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                     current.add(event)
                                     current.sortByDescending { it.created_at }
                                     _rootNotes.value = current
-                                    rebuildFeedEntries()
+                                    scheduleRebuildFeedEntries()
                                 }
                             }
                         }
                         7 -> {
                             if (subscriptionId == "userreactions") {
                                 reactionEventsById[event.id] = event
-                                rebuildFeedEntries()
+                                scheduleRebuildFeedEntries()
                             }
                         }
                         5 -> {
@@ -613,7 +660,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                     _repostAuthors[inner.id] = event.pubkey
                                     _repostSortTime[inner.id] = times.values.maxOrNull() ?: event.created_at
                                     repostedEventsByInnerId[inner.id] = inner
-                                    rebuildFeedEntries()
+                                    scheduleRebuildFeedEntries()
                                 } catch (_: Exception) {}
                             }
                         }
@@ -663,15 +710,20 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                             if (event.created_at <= latestRelayListTimestamp) return@collect
                             latestRelayListTimestamp = event.created_at
                             _relayList.value = Nip65.parseRelayList(event)
-                            // Re-subscribe now that we know the user's write relays
+                            // Re-subscribe now that we know the user's write relays while
+                            // preserving fallback queries on topRelayUrls + relay hints.
                             outboxRouterRef?.let { router ->
-                                // Close old subs before re-subscribing
                                 relayPool.closeOnAllRelays("userposts")
                                 relayPool.closeOnAllRelays("userprofile")
                                 relayPool.closeOnAllRelays("userfollows")
                                 router.subscribeToUserWriteRelays("userposts", pubkey, postsFilter)
                                 router.subscribeToUserWriteRelays("userprofile", pubkey, profileFilters)
                                 router.subscribeToUserWriteRelays("userfollows", pubkey, followFilter)
+                                val safetyRelays = (topRelayUrls + (relayHintStore?.getHints(pubkey).orEmpty())).distinct().take(6)
+                                for (url in safetyRelays) {
+                                    relayPool.sendToRelayOrEphemeral(url, ClientMessage.req("userposts", postsFilter))
+                                    relayPool.sendToRelayOrEphemeral(url, profileReqMsg)
+                                }
                             }
                         }
                         Nip51.KIND_SIMPLE_GROUPS -> {
@@ -684,7 +736,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 } else if (subscriptionId == "userreaction-targets") {
                     eventRepo.cacheEvent(event)
-                    rebuildFeedEntries()
+                    scheduleRebuildFeedEntries()
                 } else if (event.kind == 0) {
                     // Profile for a followed user or reaction target author
                     eventRepo.cacheEvent(event)
@@ -762,6 +814,46 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         profileFollowersJob = null
         reactionsFetchJob?.cancel()
         reactionsFetchJob = null
+        relayEventsJob?.cancel()
+        relayEventsJob = null
+        feedRebuildJob?.cancel()
+        feedRebuildJob = null
+    }
+
+    /** Rebuild profile feed entries on tracked collector without leaking duplicate jobs. */
+    private fun scheduleRebuildFeedEntries() {
+        rebuildFeedEntries()
+    }
+
+    /** Pull-to-refresh for the currently viewed profile. */
+    fun refresh() {
+        val pk = targetPubkey.ifBlank { return }
+        val eventRepo = eventRepoRef ?: return
+        val contactRepo = contactRepoRef ?: return
+        val relayPool = relayPoolRef ?: return
+        _isRefreshing.value = true
+        loadProfile(
+            pubkey = pk,
+            eventRepo = eventRepo,
+            contactRepo = contactRepo,
+            relayPool = relayPool,
+            outboxRouter = outboxRouterRef,
+            relayListRepo = relayListRepoRef,
+            subManager = subManagerRef,
+            topRelayUrls = topRelayUrls,
+            relayHintStore = relayHintStoreRef,
+            extendedNetworkRepo = extendedNetworkRepoRef
+        )
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            withTimeoutOrNull(3_500L) {
+                relayPool.eoseSignals.first { it == "userposts" }
+            }
+            val elapsed = System.currentTimeMillis() - started
+            if (elapsed < 300L) delay(300L - elapsed)
+            _isRefreshing.value = false
+        }
     }
 
     private fun rebuildFeedEntries() {
@@ -1088,13 +1180,19 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val myPubkey = s.pubkeyHex
-                val urls = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls())
-                    .distinct()
-                    .take(10)
+                val configured = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls()).distinct()
+                val urls = if (configured.isNotEmpty()) {
+                    (configured + RelayConfig.DEFAULT_INDEXER_RELAYS).distinct().take(12)
+                } else {
+                    emptyList()
+                }
+                var eoseCount = 0
+                var bestRemote: NostrEvent? = null
                 if (urls.isNotEmpty()) {
                     val collected = java.util.Collections.synchronizedList(mutableListOf<NostrEvent>())
+                    val nowSec = System.currentTimeMillis() / 1000L
                     try {
-                        relayPool.queryRelays(
+                        val queryResult = relayPool.queryRelays(
                             urls = urls,
                             subId = "sync-pfl-${myPubkey.take(8)}",
                             filters = listOf(Filter(kinds = listOf(3), authors = listOf(myPubkey), limit = 3)),
@@ -1103,18 +1201,24 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                             val ev = re.event
                             if (ev.kind == 3 &&
                                 ev.pubkey.equals(myPubkey, ignoreCase = true) &&
+                                ev.created_at <= nowSec + 300L &&
                                 ev.verifySignature()
                             ) {
                                 collected.add(ev)
                             }
                         }
+                        eoseCount = queryResult?.eoseCount ?: 0
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {}
-                    val best = synchronized(collected) {
+                    bestRemote = synchronized(collected) {
                         com.wisp.app.repo.FollowSyncGuard.pickNewestFollowEvent(collected, myPubkey)
                     }
-                    if (best != null) contactRepo.updateFromEvent(best)
+                    if (bestRemote != null) contactRepo.updateFromEvent(bestRemote)
+                }
+                if (urls.isNotEmpty() && eoseCount == 0 && bestRemote == null) {
+                    _actionError.tryEmit("Relays did not respond in time to verify your follow list. Please retry.")
+                    return@launch
                 }
 
                 val currentList = contactRepo.getFollowList()
@@ -1140,7 +1244,11 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                     tags = tags,
                     createdAt = com.wisp.app.repo.FollowSyncGuard.nextCreatedAt(contactRepo.getLastUpdated())
                 )
-                relayPool.sendToWriteRelays(ClientMessage.event(event))
+                val msg = ClientMessage.event(event)
+                relayPool.sendToWriteRelays(msg)
+                for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
+                    relayPool.sendToRelayOrEphemeral(url, msg, write = true)
+                }
                 contactRepo.updateFromEvent(event)
                 _isFollowing.value = contactRepo.isFollowing(targetPk)
                 refreshWotMetrics(targetPubkey, _followedBy.value.size)

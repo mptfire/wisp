@@ -91,12 +91,12 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val TAG = "OnboardingSuggestions"
-        private const val WISP_RELAY_URL = "wss://relay.wisp.talk"
+        private const val WISP_RELAY_URL = "wss://relay.firewisp.de"
         val CREATOR_PUBKEYS = listOf(
             "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d", // fiatjaf
             "e2ccf7cf20403f3f2a4a55b328f0de3be38558a7d5f33632fdaaefc726c1c8eb"  // utxo
         )
-        private val ACTIVE_RELAYS = listOf("wss://premium.primal.net", "wss://relay.wisp.talk", "wss://pyramid.fiatjaf.com")
+        private val ACTIVE_RELAYS = listOf("wss://premium.primal.net", "wss://relay.firewisp.de", "wss://pyramid.fiatjaf.com")
         private const val NEWS_RELAY = "wss://news.utxo.one"
     }
 

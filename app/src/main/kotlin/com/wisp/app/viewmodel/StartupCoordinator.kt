@@ -472,7 +472,38 @@ class StartupCoordinator(
         // NIP-42 AUTH: sign challenges via signer (local or remote)
         registerAuthSigner()
 
-        // Re-send DM subscription to relays after AUTH completes
+        // Wire async LNURL-verified zap receipt callback so zaps verified off-loop still
+        // populate notifications, DM zap badges, and zapper profiles without ever blocking.
+        eventRepo.onVerifiedZapReceipt = { receipt, zapperPubkey ->
+            if (zapperPubkey != null && eventRepo.getProfileData(zapperPubkey) == null) {
+                metadataFetcher.addToPendingProfiles(zapperPubkey)
+            }
+            val myPubkey = getUserPubkey()
+            if (myPubkey != null) {
+                notifRepo.addEvent(receipt, myPubkey, source = "zap-verified")
+            }
+            val eTagId = receipt.tags.firstOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
+            if (eTagId != null) {
+                val found = dmRepo.findByRumorId(eTagId)
+                if (found != null) {
+                    val sats = eventRepo.zapAmountSatsCachedOrZero(receipt)
+                    if (sats > 0) {
+                        dmRepo.addZap(
+                            found.first,
+                            found.second,
+                            com.wisp.app.nostr.DmZap(
+                                zapperPubkey = zapperPubkey ?: receipt.pubkey,
+                                sats = sats,
+                                timestamp = receipt.created_at,
+                                blockHeight = com.wisp.app.nostr.Nip57.getZapBlockHeight(receipt)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Re-send DM, notification, and active feed subscriptions to relays after AUTH completes
         authCompletedJob = scope.launch {
             relayPool.authCompleted.collect { relayUrl ->
                 val myPubkey = getUserPubkey() ?: return@collect
@@ -480,6 +511,13 @@ class StartupCoordinator(
                 if (relayUrl in dmRelayUrls || relayUrl in relayPool.getRelayUrls()) {
                     val dmFilter = Filter(kinds = listOf(1059), pTags = listOf(myPubkey))
                     relayPool.sendToRelay(relayUrl, ClientMessage.req("dms", dmFilter))
+                }
+                val activeFeedSub = feedSub.feedSubId
+                relayPool.resyncSubscriptionsMatching(relayUrl) { subId ->
+                    subId == "notif" ||
+                        subId == "notif-replies-etag" ||
+                        subId == "notif-quotes-qtag" ||
+                        subId == activeFeedSub
                 }
             }
         }
@@ -956,7 +994,7 @@ class StartupCoordinator(
         eventRouter.myOwnEventIds = myEventIdSet
         notifRepo.myOwnEventIds = myEventIdSet
 
-        val since = notifRepo.getLatestNotifTimestamp()?.let { it - 5 * 60 }
+        val since = notifRepo.getLatestNotifTimestamp()?.let { it - 2 * 3600 }
         val filters = myEventIds.chunked(OutboxRouter.MAX_ETAGS_PER_FILTER).map { chunk ->
             Filter(kinds = listOf(1, Nip22.KIND_COMMENT), eTags = chunk, limit = 200, since = since)
         }

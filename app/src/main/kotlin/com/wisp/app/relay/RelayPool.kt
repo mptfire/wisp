@@ -230,7 +230,7 @@ class RelayPool(
 
     /** Subscription prefixes that bypass event deduplication. */
     private val dedupBypassPrefixes = java.util.concurrent.CopyOnWriteArrayList(
-        listOf("thread-", "user", "quote-", "editprofile", "notif", "dms", "search-", "hashtag-", "mention-", "live-")
+        listOf("thread-", "user", "quote-", "editprofile", "notif", "dms", "search-", "hashtag-", "mention-", "live-", "sync-fl-", "sync-pfl-")
     )
 
     private val authLock = Any()
@@ -903,7 +903,7 @@ class RelayPool(
                     subscriptionTracker.track(relay.config.url, subId)
                     trackSubscription(relay.config.url, subId, message)
                 }
-                relay.send(message)
+                relay.send(message, queueIfDisconnected = (subId == null))
                 sentCount++
             }
         }
@@ -922,7 +922,7 @@ class RelayPool(
                 subscriptionTracker.track(relay.config.url, subId)
                 trackSubscription(relay.config.url, subId, message)
             }
-            relay.send(message)
+            relay.send(message, queueIfDisconnected = (subId == null))
             sentCount++
         }
         if (subId != null) {
@@ -978,26 +978,27 @@ class RelayPool(
         return sentCount
     }
 
-    fun sendToRelay(url: String, message: String) {
+    fun sendToRelay(url: String, message: String): Boolean {
+        val relay = relayIndex[url]
+        if (relay == null) {
+            Log.d("RLC", "[Pool] sendToRelay($url) SKIPPED — not in relayIndex")
+            return false
+        }
         val subId = extractSubId(message)
         if (subId != null) {
             if (!subscriptionTracker.hasCapacity(url, subId)) {
                 Log.d("RLC", "[Pool] sendToRelay($url) SKIPPED sub=$subId — no capacity")
-                return
+                return false
             }
             subscriptionTracker.track(url, subId)
             trackSubscription(url, subId, message)
         }
-        val relay = relayIndex[url]
-        if (relay == null) {
-            Log.d("RLC", "[Pool] sendToRelay($url) SKIPPED — not in relayIndex")
-        } else {
-            val sent = relay.send(message)
-            if (subId != null) {
-                logSubStart(subId, message)
-                Log.d("RLC", "[Pool] sendToRelay($url) sub=$subId sent=$sent connected=${relay.isConnected}")
-            }
+        val sent = relay.send(message, queueIfDisconnected = (subId == null))
+        if (subId != null) {
+            logSubStart(subId, message)
+            Log.d("RLC", "[Pool] sendToRelay($url) sub=$subId sent=$sent connected=${relay.isConnected}")
         }
+        return true
     }
 
     /** Extracts subscription ID from a REQ message: ["REQ","subId",...] */
@@ -1106,7 +1107,7 @@ class RelayPool(
                     subscriptionTracker.track(url, subId)
                     trackSubscription(url, subId, message)
                 }
-                existing.send(message, queueIfDisconnected = (subId == null || !existing.isConnected))
+                existing.send(message, queueIfDisconnected = (subId == null))
                 return true
             }
         }
@@ -1196,6 +1197,8 @@ class RelayPool(
                                     relay.config.url !in pinnedRelayUrls)
                             ) ->
                             healthTracker?.onServerError(relay.config.url, failure.httpCode)
+                        failure.httpCode == null && relay.config.url !in pinnedRelayUrls ->
+                            healthTracker?.onConnectionFailure(relay.config.url, failure.message)
                     }
                 }
                 // Only apply cooldowns to non-autoReconnect ephemeral relays.
@@ -1243,6 +1246,32 @@ class RelayPool(
         for ((_, message) in snapshot) {
             relay.send(message)
         }
+    }
+
+    /**
+     * Re-send tracked subscriptions matching [predicate] on a single connected relay
+     * (e.g., immediately after NIP-42 AUTH completes or a server-side CLOSED frame).
+     */
+    fun resyncSubscriptionsMatching(relayUrl: String, predicate: (String) -> Boolean): Int {
+        val relay = relayIndex[relayUrl] ?: return 0
+        if (!relay.isConnected) return 0
+        val subs = activeSubscriptions[relayUrl] ?: return 0
+        val snapshot = try { subs.entries.toList() } catch (_: Exception) { return 0 }
+        var sent = 0
+        for ((subId, message) in snapshot) {
+            if (predicate(subId) && relay.send(message, queueIfDisconnected = false)) {
+                sent++
+            }
+        }
+        return sent
+    }
+
+    /** Returns true if [subId] is currently tracked on at least one connected relay. */
+    fun hasConnectedSubscription(subId: String): Boolean {
+        for ((url, subs) in activeSubscriptions) {
+            if (subs.containsKey(subId) && relayIndex[url]?.isConnected == true) return true
+        }
+        return false
     }
 
     private fun isRateLimitMessage(message: String): Boolean {

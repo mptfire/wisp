@@ -322,7 +322,7 @@ class ThreadViewModel : ViewModel() {
                     5, 7, 6, 1018, com.wisp.app.nostr.NipScrupleTips.KIND -> eventRepo.addEvent(event)
                     9735 -> {
                         eventRepo.addEvent(event)
-                        val zapperPubkey = eventRepo.resolveZapSender(event).first
+                        val zapperPubkey = eventRepo.resolveZapSenderCachedOrNull(event).first
                         if (zapperPubkey != null && eventRepo.getProfileData(zapperPubkey) == null) {
                             metadataFetcher.addToPendingProfiles(zapperPubkey)
                         }

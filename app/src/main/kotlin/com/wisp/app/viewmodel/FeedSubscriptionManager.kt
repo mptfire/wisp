@@ -116,6 +116,10 @@ class FeedSubscriptionManager(
     /** Call after [reset] and before starting subscriptions for the new account. */
     fun rekeyPubkey(newPubkey: String?) { pubkeyHex = newPubkey }
 
+    private var feedClosedRecoveryJob: Job? = null
+    private var feedLivenessJob: Job? = null
+    private val feedClosedRetryTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     init {
         // Relay feed subs bypass RelayPool's seen-event dedup so events already
         // received by the main feed subscription can still appear in relay feeds.
@@ -166,6 +170,37 @@ class FeedSubscriptionManager(
 
     init {
         syncRelayWotFlag()
+        // Recover silently if a relay drops our active feed subscription with a non-paywall CLOSED frame.
+        feedClosedRecoveryJob = scope.launch {
+            relayPool.subscriptionClosed.collect { (relayUrl, subId, reason) ->
+                if (subId != feedSubId) return@collect
+                if (RelayPool.isPaywallOrRestrictedAuthMessage(reason)) return@collect
+                if (reason.contains("auth-required", ignoreCase = true)) return@collect
+                val now = System.currentTimeMillis()
+                val last = feedClosedRetryTimes[relayUrl] ?: 0L
+                if (now - last < 30_000L) return@collect
+                feedClosedRetryTimes[relayUrl] = now
+                delay(1_500L)
+                if (subId == feedSubId && relayPool.isRelayConnected(relayUrl)) {
+                    relayPool.resyncSubscriptionsMatching(relayUrl) { it == subId }
+                }
+            }
+        }
+        // Foreground feed liveness check: if all relays dropped our active feed subscription while
+        // the app is active and connected, re-subscribe without resetting scroll or cached notes.
+        feedLivenessJob = scope.launch {
+            while (true) {
+                delay(90_000L)
+                if (!relayPool.appIsActive) continue
+                val type = _feedType.value
+                if (type !in setOf(FeedType.FOR_YOU, FeedType.FOLLOWS, FeedType.EXTENDED_FOLLOWS)) continue
+                if (relayPool.connectedCount.value <= 0) continue
+                if (!relayPool.hasConnectedSubscription(feedSubId) && _initialLoadDone.value) {
+                    Log.w("RLC", "[FeedSub] liveness check: $feedSubId missing on all connected relays — re-subscribing")
+                    resubscribeFeed(runSupplementaryFetches = false)
+                }
+            }
+        }
     }
 
     private val _trendingMetric = MutableStateFlow(TrendingMetric.REACTIONS)
@@ -407,14 +442,21 @@ class FeedSubscriptionManager(
     /** Explicit refresh (pull-to-refresh, or tapping Home while already at the top). */
     fun refreshFeed() {
         _isRefreshing.value = true
-        if (_feedType.value in setOf(FeedType.FOR_YOU, FeedType.FOLLOWS, FeedType.EXTENDED_FOLLOWS)) {
+        eventRepo.flushPendingFeed()
+        val isFollowFeed = _feedType.value in setOf(FeedType.FOR_YOU, FeedType.FOLLOWS, FeedType.EXTENDED_FOLLOWS)
+        if (isFollowFeed) {
             resubscribeFeed(runSupplementaryFetches = true, forceFullCatchup = true)
         } else {
             subscribeFeed(refresh = true)
         }
+        val activeSubId = if (isFollowFeed || _feedType.value == FeedType.LIST) feedSubId else relayFeedSubId
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            delay(3000)
+            val startedAt = System.currentTimeMillis()
+            val targetEose = maxOf(1, (relayPool.connectedCount.value * 0.25).toInt())
+            subManager.awaitEoseCount(activeSubId, targetEose, timeoutMs = 4_000L)
+            val elapsed = System.currentTimeMillis() - startedAt
+            if (elapsed < 300L) delay(300L - elapsed)
             _isRefreshing.value = false
         }
     }

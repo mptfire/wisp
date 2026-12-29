@@ -27,8 +27,11 @@ class ContactRepository(private val context: Context, pubkeyHex: String? = null)
         loadFromPrefs()
     }
 
+    @Synchronized
     fun updateFromEvent(event: NostrEvent) {
         if (event.kind != 3) return
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (event.created_at > nowSec + 300L) return
         val entries = Nip02.parseFollowList(event)
         if (event.created_at < lastUpdated) return
         if (event.created_at == lastUpdated && entries.size <= _followList.value.size) return
@@ -39,14 +42,18 @@ class ContactRepository(private val context: Context, pubkeyHex: String? = null)
         saveToPrefs(entries)
     }
 
+    @Synchronized
     fun isFollowing(pubkey: String): Boolean = followSet.contains(pubkey.lowercase())
 
     fun getFollowList(): List<Nip02.FollowEntry> = _followList.value
 
+    @Synchronized
     fun getLastUpdated(): Long = lastUpdated
 
+    @Synchronized
     fun getLastContent(): String = lastContent
 
+    @Synchronized
     fun clear(clearPersisted: Boolean = true) {
         _followList.value = emptyList()
         followSet = HashSet()
@@ -55,6 +62,7 @@ class ContactRepository(private val context: Context, pubkeyHex: String? = null)
         if (clearPersisted) prefs.edit().clear().apply()
     }
 
+    @Synchronized
     fun reload(pubkeyHex: String?) {
         clear(clearPersisted = false)
         prefs = context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
