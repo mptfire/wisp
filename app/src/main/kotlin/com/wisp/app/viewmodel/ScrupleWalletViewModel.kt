@@ -63,6 +63,8 @@ data class ScrupleWalletUiState(
     val restoreState: ScrupleRestoreState = ScrupleRestoreState.Idle,
     val relayBackupBusy: Boolean = false,
     val relayBackupPhrase: String? = null,
+    val relayBackupFoundAtSec: Long? = null,
+    val relayBackupProbeRunning: Boolean = false,
     val tipConfigPublished: Boolean = false,
     val unclaimedTipCount: Int = 0,
     val unclaimedTipGrains: Long = 0L
@@ -90,6 +92,7 @@ class ScrupleWalletController(
 
     private var watchQuoteJob: Job? = null
     private var syncedTipHistoryForPubkey: String? = null
+    private var probedBackupForPubkey: String? = null
     @Volatile private var pendingUnclaimedEvents: List<com.wisp.app.nostr.NostrEvent> = emptyList()
 
     fun refreshUiPrefs() {
@@ -561,6 +564,14 @@ class ScrupleWalletController(
         }
     }
 
+    fun showOutboxToken(token: String) {
+        _uiState.update { it.copy(lastBearerToken = token, error = null) }
+    }
+
+    fun dismissOutboxToken(id: String) {
+        repo.bearerOutbox.removeById(id)
+    }
+
     fun clearBearerToken() {
         _uiState.update { it.copy(lastBearerToken = null) }
     }
@@ -588,6 +599,7 @@ class ScrupleWalletController(
             }
             try {
                 val receipt = repo.receive(token)
+                repo.bearerOutbox.removeByToken(token)
                 _uiState.update {
                     it.copy(
                         busy = false,
@@ -598,6 +610,10 @@ class ScrupleWalletController(
                 onSuccess()
             } catch (e: Exception) {
                 val msg = e.message ?: "Could not claim token"
+                val lower = msg.lowercase()
+                if ("already" in lower && ("spent" in lower || "claimed" in lower || "redeemed" in lower)) {
+                    repo.bearerOutbox.removeByToken(token)
+                }
                 _uiState.update { it.copy(busy = false, busyMessage = null, error = msg) }
                 onError(msg)
             }
@@ -713,18 +729,78 @@ class ScrupleWalletController(
                 )
                 val event = activeSigner.signEvent(Nip78.KIND, encrypted, tags)
                 val msg = ClientMessage.event(event)
-                relayPool.sendToWriteRelays(msg)
+                relayPool.ensureWriteRelaysConnected()
+                val sent = relayPool.sendToWriteRelays(msg)
                 repo.setSeedBackupAcknowledged(true)
                 _uiState.update {
                     it.copy(
                         relayBackupBusy = false,
-                        statusMessage = "Encrypted NIP-44 Scruple backup saved to your write relays."
+                        relayBackupFoundAtSec = event.created_at,
+                        statusMessage = if (sent > 0) {
+                            "Encrypted NIP-44 Scruple backup saved to $sent write relay${if (sent == 1) "" else "s"}."
+                        } else {
+                            "Encrypted NIP-44 Scruple backup queued for your write relays."
+                        }
                     )
                 }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(relayBackupBusy = false, error = e.message ?: "Relay backup failed")
                 }
+            }
+        }
+    }
+
+    /**
+     * Lightweight, non-decrypting probe when the user has no local Scruple wallet yet,
+     * mirroring Lightning NWC auto-discovery so a backup card surfaces automatically.
+     */
+    fun probeRelayBackupAvailability(signer: NostrSigner?) {
+        val pubkey = signer?.pubkeyHex ?: getUserPubkey() ?: return
+        if (repo.hasWallet() || probedBackupForPubkey.equals(pubkey, ignoreCase = true)) return
+        probedBackupForPubkey = pubkey
+        scope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(relayBackupProbeRunning = true) }
+            try {
+                relayPool.ensureWriteRelaysConnected()
+                val relays = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls()).distinct().take(10)
+                if (relays.isEmpty()) {
+                    _uiState.update { it.copy(relayBackupProbeRunning = false) }
+                    return@launch
+                }
+                val filter = Filter(
+                    kinds = listOf(Nip78.KIND),
+                    authors = listOf(pubkey),
+                    dTags = listOf(NipScrupleTips.BACKUP_D_TAG),
+                    limit = 5
+                )
+                val collected = mutableListOf<com.wisp.app.nostr.NostrEvent>()
+                val timeoutMs = if (HttpClientFactory.isTorActive()) 12_000L else 6_000L
+                relayPool.queryRelays(
+                    urls = relays,
+                    subId = "scruple-backup-probe-${System.currentTimeMillis()}",
+                    filters = listOf(filter),
+                    timeoutMs = timeoutMs
+                ) { relayEv ->
+                    val ev = relayEv.event
+                    if (ev.kind == Nip78.KIND &&
+                        ev.pubkey.equals(pubkey, ignoreCase = true) &&
+                        ev.tags.any { it.size >= 2 && it[0] == "d" && it[1] == NipScrupleTips.BACKUP_D_TAG } &&
+                        ev.verifySignature() &&
+                        ev.content.isNotBlank()
+                    ) {
+                        synchronized(collected) { collected.add(ev) }
+                    }
+                }
+                val newest = collected.maxByOrNull { it.created_at }
+                _uiState.update {
+                    it.copy(
+                        relayBackupProbeRunning = false,
+                        relayBackupFoundAtSec = newest?.created_at
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(relayBackupProbeRunning = false) }
             }
         }
     }
@@ -737,7 +813,8 @@ class ScrupleWalletController(
         scope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(relayBackupBusy = true, error = null, relayBackupPhrase = null) }
             try {
-                val relays = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls()).distinct().take(6)
+                relayPool.ensureWriteRelaysConnected()
+                val relays = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls()).distinct().take(10)
                 val filter = Filter(
                     kinds = listOf(Nip78.KIND),
                     authors = listOf(activeSigner.pubkeyHex),
@@ -745,11 +822,12 @@ class ScrupleWalletController(
                     limit = 5
                 )
                 val collected = mutableListOf<com.wisp.app.nostr.NostrEvent>()
+                val timeoutMs = if (HttpClientFactory.isTorActive()) 15_000L else 10_000L
                 relayPool.queryRelays(
                     urls = relays,
                     subId = "scruple-backup-${System.currentTimeMillis()}",
                     filters = listOf(filter),
-                    timeoutMs = 5_000L
+                    timeoutMs = timeoutMs
                 ) { relayEv ->
                     val ev = relayEv.event
                     if (ev.kind == Nip78.KIND &&
@@ -782,6 +860,7 @@ class ScrupleWalletController(
                     it.copy(
                         relayBackupBusy = false,
                         relayBackupPhrase = normalizedPhrase,
+                        relayBackupFoundAtSec = newest.created_at,
                         statusMessage = "Found encrypted relay backup — ready to restore."
                     )
                 }
@@ -803,7 +882,11 @@ class ScrupleWalletController(
                 )
             }
             try {
-                val fedUrls = parseFederationUrlsInput(extraFedInput)
+                val me = signer?.pubkeyHex ?: getUserPubkey()
+                val advertisedMintUrls = me?.let { pk ->
+                    eventRepo?.getScrupleTipConfig(pk)?.mints?.map { it.url }
+                }.orEmpty()
+                val fedUrls = parseFederationUrlsInput(extraFedInput, extraUrls = advertisedMintUrls)
                 val report = repo.restoreFromMnemonic(phrase, fedUrls) { progress ->
                     _uiState.update { it.copy(restoreState = ScrupleRestoreState.Restoring(progress)) }
                 }

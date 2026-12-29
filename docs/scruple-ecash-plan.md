@@ -4,7 +4,7 @@
 - **Status:** Scoped & security-reviewed; awaiting owner go-ahead
 - **Reference Sources Inspected:**
   - SIP-0002 Kotlin Android reference implementation (shared codebase lineage)
-  - `scruple-money/scruple-mint` (`adb9cc01`, CI pin `60de6ea87e4c3ae42e68d9e229a97ffa522f3bd1`) — Rust SIP-0002 wallet FFI & Kotlin Android SDK (`money.scruple:scruple-cash-android:0.2.0`)
+  - `scruple-money/scruple-mint` (`v0.2.0` signed tag `adb9cc01d6469712a8d551800145d048d3f299db`) — Rust SIP-0002 wallet FFI & Kotlin Android SDK (`money.scruple:scruple-cash-android:0.2.0`)
   - `scruple-money/sips` (`sip-0002.md`) — SIP-0002 post-quantum federated eCash & Scruple Tips (`kind: 10022`, `kind: 9322`)
 
 ---
@@ -67,3 +67,17 @@ Scruple eCash uses a post-quantum Rust wallet engine (`libscruple_cash_ffi.so`, 
 4. **Phase 4 — Verification & Single Staging APK:**
    - Port unit tests (`NipScrupleTipsTest`, `ScrupleBalanceUnitTest`, `ScrupleRestoreTest`, `ScruplePendingMonitorTest`, plus new Tor fail-closed & account-isolation tests).
    - Verify `lib/arm64-v8a/libscruple_cash_ffi.so` and `lib/arm64-v8a/libjnidispatch.so` inside the APK, run `check_release_parity.py` + `probe-nostr-health.mjs --strict`, push to private Umbrel Gitea, then build ONE `assembleStaging` APK on owner go-ahead.
+
+---
+
+## 4. Future Wallet Roadmap — Cashu NIP-60 / NIP-61 (Parked for Later Milestone)
+
+Evaluated 2026-12-29 for post-Scruple wallet expansion:
+
+- **Why Cashu NIP-60/61 fits Fire Wisp:**
+  - Provides a zero-setup, **Tor-native** Bitcoin sat eCash wallet (solving NWC onboarding friction and Scruple's current lack of Rust `reqwest` SOCKS5 support).
+  - Pure-Kotlin implementation reuses already-bundled `secp256k1-kmp`, `bcprov`, `HttpClientFactory` (Tor SOCKS5 + `SafeHttp` SSRF guards), `ObjectBox`, and `NostrSigner` (`LOCAL`/`REMOTE`/`BUNKER`), needing only `kotlinx-serialization-cbor` (~50 KB, zero new native `.so` binaries).
+- **Primary engineering risk:** Nostr relays (`kind:17375` config, `kind:7375` unspent proofs, `kind:7376` history) are eventually consistent and often drop NIP-09 `kind:5` deletions, so multi-device spends require mandatory `NUT-07` (`/v1/checkstate`) reconciliation, crash-safe local-first ObjectBox WAL commits before publishing rollover events, and strict allowlisting of configured mints before auto-claiming `kind:9321` Nutzaps.
+- **Planned split (~4–6 focused weeks, parked after v1.3.20 stabilization):**
+  1. **Cashu M1 (NIP-60 Wallet):** Pure-Kotlin NUT-00/01/02/03/04/05/07/10/11/12/13 core + Tor-routed mint client + ObjectBox proof WAL + relay rollover sync.
+  2. **Cashu M2 (NIP-61 Nutzaps):** `kind:10019` receive info + `kind:9321` Nutzaps integrated into existing Notifications and Zap composer pipelines.

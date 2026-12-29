@@ -144,6 +144,7 @@ fun ScrupleWalletTabContent(
     val isConnected by scrupleRepo.isConnected.collectAsState()
     val snapshot by scrupleRepo.snapshot.collectAsState()
     val transactions by scrupleRepo.transactions.collectAsState()
+    val outboxTokens by scrupleRepo.outboxTokens.collectAsState()
     val torActive by HttpClientFactory.isTorActiveFlow.collectAsState()
 
     var showDepositDialog by remember { mutableStateOf(false) }
@@ -158,9 +159,13 @@ fun ScrupleWalletTabContent(
     var prefillTipRecipient by remember { mutableStateOf("") }
     var prefillReceiveToken by remember { mutableStateOf("") }
 
-    LaunchedEffect(walletExists, userPubkey) {
+    LaunchedEffect(walletExists, userPubkey, signer) {
         controller.refreshUiPrefs()
-        if (walletExists) controller.openExistingIfPresent()
+        if (walletExists) {
+            controller.openExistingIfPresent()
+        } else {
+            controller.probeRelayBackupAvailability(signer)
+        }
     }
 
     fun copyToClipboard(label: String, text: String, sensitive: Boolean = false) {
@@ -321,6 +326,60 @@ fun ScrupleWalletTabContent(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Restore from 24-Word Phrase / Relay Backup")
+                    }
+                    if (ui.relayBackupProbeRunning) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = ScrupleAccent
+                            )
+                            Text(
+                                text = "Checking relays for an encrypted Scruple backup…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (ui.relayBackupFoundAtSec != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ScrupleAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ScrupleAccent.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Encrypted backup found on relays",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Saved ${formatScrupleRelativeTime(ui.relayBackupFoundAtSec!!)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        showRestoreDialog = true
+                                        if (signer != null) controller.searchRelayBackup(signer)
+                                    },
+                                    enabled = !ui.busy && !torActive && signer != null,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ScrupleAccent, contentColor = Color.White)
+                                ) {
+                                    Text("Restore")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -593,21 +652,111 @@ fun ScrupleWalletTabContent(
                 if (confirmDismissToken) {
                     AlertDialog(
                         onDismissRequest = { confirmDismissToken = false },
-                        title = { Text("Close Bearer Token?") },
+                        title = { Text("Close Bearer Token Card?") },
                         text = {
-                            Text("You haven't copied or shared this token yet. Once closed, an unsaved bearer token cannot be recovered unless you tap Reclaim first.")
+                            Text("This token stays saved in your encrypted Outbox below until claimed or reclaimed.")
                         },
                         confirmButton = {
                             TextButton(
                                 onClick = {
                                     confirmDismissToken = false
                                     controller.clearBearerToken()
-                                },
-                                colors = ButtonDefaults.textButtonColors(contentColor = ScrupleErrRed)
-                            ) { Text("Close Anyway") }
+                                }
+                            ) { Text("Close Card") }
                         },
                         dismissButton = {
                             TextButton(onClick = { confirmDismissToken = false }) { Text("Keep Open") }
+                        }
+                    )
+                }
+            }
+
+            // Encrypted outbox of created bearer tokens (recoverable even after closing the QR card)
+            if (outboxTokens.isNotEmpty()) {
+                var pendingDismissOutbox by remember { mutableStateOf<com.wisp.app.repo.scruple.ScrupleOutboxToken?>(null) }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Created Bearer Tokens (${outboxTokens.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Saved locally in your encrypted outbox so you can share, re-copy, or reclaim unclaimed tokens.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        outboxTokens.take(10).forEachIndexed { idx, entry ->
+                            if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = formatGrains(entry.amountGrains),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(formatScrupleRelativeTime(entry.createdAtSec))
+                                            if (entry.memo.isNotBlank()) append(" · ${entry.memo}")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { controller.showOutboxToken(entry.token) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) { Text("QR / Copy") }
+                                TextButton(
+                                    onClick = { controller.receiveBearerToken(entry.token) },
+                                    enabled = !ui.busy && !torActive && isConnected,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) { Text("Reclaim") }
+                                IconButton(
+                                    onClick = { pendingDismissOutbox = entry },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Remove from outbox",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                pendingDismissOutbox?.let { doomed ->
+                    AlertDialog(
+                        onDismissRequest = { pendingDismissOutbox = null },
+                        title = { Text("Remove Token From Outbox?") },
+                        text = {
+                            Text("Remove this ${formatGrains(doomed.amountGrains)} bearer token from your local outbox? Only remove it if the recipient has already claimed it or you copied it elsewhere.")
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    controller.dismissOutboxToken(doomed.id)
+                                    pendingDismissOutbox = null
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = ScrupleErrRed)
+                            ) { Text("Remove") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingDismissOutbox = null }) { Text("Cancel") }
                         }
                     )
                 }

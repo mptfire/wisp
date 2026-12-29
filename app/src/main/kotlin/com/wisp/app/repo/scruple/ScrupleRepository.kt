@@ -155,8 +155,12 @@ class ScrupleRepository(
     val history = ScrupleTxHistory(context)
     val transactions: StateFlow<List<ScrupleTx>> get() = history.entries
 
+    val bearerOutbox = ScrupleBearerOutbox(context)
+    val outboxTokens: StateFlow<List<ScrupleOutboxToken>> get() = bearerOutbox.entries
+
     init {
         history.reload(pubkeyHex)
+        bearerOutbox.reload(pubkeyHex)
         updateWalletExists()
     }
 
@@ -196,6 +200,7 @@ class ScrupleRepository(
         disconnect()
         prefsName = pubkeyHex?.let { PREFS_BASE + it } ?: PREFS_BASE
         history.reload(pubkeyHex)
+        bearerOutbox.reload(pubkeyHex)
         updateWalletExists()
     }
 
@@ -465,6 +470,7 @@ class ScrupleRepository(
         requireClearnetAllowed()
         val receipt = requireWallet().send(amount, memo, federationId)
         history.record(ScrupleTxKind.SENT, amount.value, memo, federationId)
+        bearerOutbox.record(receipt.token, amount.value, memo)
         receipt
     }
 
@@ -722,6 +728,7 @@ class ScrupleRepository(
         runCatching { backupDir.deleteRecursively() }
         prefs.edit().clear().apply()
         history.clear()
+        bearerOutbox.clear()
     }
 
     fun beginClosing(delete: Boolean) {

@@ -23,7 +23,7 @@ permissions:
 env:
   OBX_DISABLE_ANALYTICS: 'true'
   SCRUPLE_SDK_VERSION: '0.2.0'
-  SCRUPLE_MINT_REF: '60de6ea87e4c3ae42e68d9e229a97ffa522f3bd1'
+  SCRUPLE_MINT_REF: 'adb9cc01d6469712a8d551800145d048d3f299db'
 
 jobs:
   release:
@@ -110,7 +110,7 @@ jobs:
         if: steps.scruple-sdk-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          rustup target add aarch64-linux-android
+          (cd _scruple-mint && rustup target add aarch64-linux-android)
 
       - name: Build and publish Scruple eCash SDK to mavenLocal
         if: steps.scruple-sdk-cache.outputs.cache-hit != 'true'

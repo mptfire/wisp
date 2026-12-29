@@ -15,6 +15,7 @@ import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.MetadataFetcher
 import com.wisp.app.repo.NotificationRepository
 import com.wisp.app.repo.ProfileRepository
+import com.wisp.app.repo.scruple.ScrupleBearerOutbox
 import com.wisp.app.repo.scruple.ScrupleRepository
 import com.wisp.app.viewmodel.NotificationFilter
 import com.wisp.app.viewmodel.NotificationTimeframe
@@ -398,6 +399,39 @@ class V1320ScrupleDiscoveryAndNotifTest {
         assertTrue("Invalid scashA token must invoke inline onError", !receiveErr.isNullOrBlank())
 
         controller.dispose()
+    }
+
+    @Test
+    fun scrupleBearerOutboxPersistsIsolatesAccountsAndClearsByToken() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val acctA = hex(71)
+        val acctB = hex(72)
+
+        val outbox = ScrupleBearerOutbox(app)
+        outbox.reload(acctA)
+        outbox.clear()
+
+        val e1 = outbox.record("scashAAQ_token_one", 500L, "coffee", createdAtSec = 1_798_500_000L)
+        val e1Dup = outbox.record("scashAAQ_token_one", 500L, "coffee", createdAtSec = 1_798_500_001L)
+        assertEquals(e1.id, e1Dup.id)
+        outbox.record("scashAAQ_token_two", 250L, "tip", createdAtSec = 1_798_500_010L)
+        assertEquals(2, outbox.entries.value.size)
+
+        // Switching to acctB must isolate outbox completely
+        outbox.reload(acctB)
+        outbox.clear()
+        assertEquals(0, outbox.entries.value.size)
+
+        // Reloading acctA restores persisted entries
+        outbox.reload(acctA)
+        assertEquals(2, outbox.entries.value.size)
+
+        // Reclaim / already-spent removal by token clears matching entry
+        outbox.removeByToken("scashAAQ_token_one")
+        assertEquals(1, outbox.entries.value.size)
+        assertEquals("scashAAQ_token_two", outbox.entries.value.first().token)
+
+        outbox.clear()
     }
 
     private fun anyStr(): String {
