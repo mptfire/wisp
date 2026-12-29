@@ -65,8 +65,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -113,6 +115,7 @@ fun DmListScreen(
     val dmListState = rememberLazyListState()
     val groupListState = rememberLazyListState()
     val forumListState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
@@ -122,10 +125,13 @@ fun DmListScreen(
     LaunchedEffect(pendingScrollToTop) {
         if (pendingScrollToTop) {
             onScrollToTopConsumed()
-            when (selectedTab) {
-                0 -> dmListState.animateScrollToItem(0)
-                1 -> groupListState.animateScrollToItem(0)
-                2 -> forumListState.animateScrollToItem(0)
+            // Launch on screen scope so resetting pendingScrollToTop=false does not cancel the animation.
+            scrollScope.launch {
+                when (selectedTab) {
+                    0 -> dmListState.animateScrollToItem(0)
+                    1 -> groupListState.animateScrollToItem(0)
+                    2 -> forumListState.animateScrollToItem(0)
+                }
             }
         }
     }

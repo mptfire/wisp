@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
@@ -152,6 +154,9 @@ fun ScrupleWalletTabContent(
     var showAddFedDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showTipDialog by remember { mutableStateOf(false) }
+    var prefillWithdrawAddress by remember { mutableStateOf("") }
+    var prefillTipRecipient by remember { mutableStateOf("") }
+    var prefillReceiveToken by remember { mutableStateOf("") }
 
     LaunchedEffect(walletExists, userPubkey) {
         controller.refreshUiPrefs()
@@ -472,9 +477,11 @@ fun ScrupleWalletTabContent(
                 }
             }
 
-            // Created bearer token QR card
+            // Created bearer token QR card (intentionally allows screenshots/sharing so users can hand off tokens)
             ui.lastBearerToken?.let { token ->
-                SecureWhileVisible()
+                var isReclaiming by remember(token) { mutableStateOf(false) }
+                var tokenSaved by remember(token) { mutableStateOf(false) }
+                var confirmDismissToken by remember(token) { mutableStateOf(false) }
                 val qrBmp = remember(token) {
                     runCatching { generateQrBitmap(token, size = 420) }.getOrNull()
                 }
@@ -489,6 +496,11 @@ fun ScrupleWalletTabContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("Bearer eCash Token", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Grains are now held inside this bearer token. Copy, share, or screenshot it before closing, or tap Reclaim to put them back in your wallet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         if (qrBmp != null) {
                             Image(
                                 bitmap = qrBmp.asImageBitmap(),
@@ -503,18 +515,101 @@ fun ScrupleWalletTabContent(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Button(
-                                onClick = { copyToClipboard("Scruple token", token, sensitive = true) },
+                                onClick = {
+                                    copyToClipboard("Scruple token", token, sensitive = true)
+                                    tokenSaved = true
+                                },
+                                enabled = !isReclaiming,
+                                modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = ScrupleAccent, contentColor = Color.White)
                             ) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Copy Token")
+                                Text("Copy", maxLines = 1)
                             }
-                            TextButton(onClick = { controller.clearBearerToken() }) { Text("Done") }
+                            OutlinedButton(
+                                onClick = {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, token)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share Scruple eCash Token"))
+                                    tokenSaved = true
+                                },
+                                enabled = !isReclaiming,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Share", maxLines = 1)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    isReclaiming = true
+                                    controller.receiveBearerToken(
+                                        rawText = token,
+                                        onSuccess = {
+                                            isReclaiming = false
+                                            controller.clearBearerToken()
+                                        },
+                                        onError = {
+                                            isReclaiming = false
+                                        }
+                                    )
+                                },
+                                enabled = !isReclaiming && !torActive && !ui.busy
+                            ) {
+                                if (isReclaiming) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = ScrupleAccent
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(if (isReclaiming) "Reclaiming…" else "Reclaim")
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (tokenSaved) {
+                                        controller.clearBearerToken()
+                                    } else {
+                                        confirmDismissToken = true
+                                    }
+                                },
+                                enabled = !isReclaiming
+                            ) { Text("Done") }
                         }
                     }
+                }
+
+                if (confirmDismissToken) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDismissToken = false },
+                        title = { Text("Close Bearer Token?") },
+                        text = {
+                            Text("You haven't copied or shared this token yet. Once closed, an unsaved bearer token cannot be recovered unless you tap Reclaim first.")
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    confirmDismissToken = false
+                                    controller.clearBearerToken()
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = ScrupleErrRed)
+                            ) { Text("Close Anyway") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDismissToken = false }) { Text("Keep Open") }
+                        }
+                    )
                 }
             }
 
@@ -740,7 +835,7 @@ fun ScrupleWalletTabContent(
                             val titleText = when (tx.kind) {
                                 ScrupleTxKind.DEPOSIT -> "L1 Deposit"
                                 ScrupleTxKind.WITHDRAW -> "L1 Withdraw"
-                                ScrupleTxKind.SENT -> "Sent Token"
+                                ScrupleTxKind.SENT -> "Bearer Token Created"
                                 ScrupleTxKind.RECEIVED -> "Received Token"
                                 ScrupleTxKind.TIP_SENT -> counterpartyName ?: "Tip sent"
                                 ScrupleTxKind.TIP_RECEIVED -> counterpartyName ?: "Tip received"
@@ -751,7 +846,7 @@ fun ScrupleWalletTabContent(
                                 ScrupleTxKind.TIP_RECEIVED -> "Tip received"
                                 ScrupleTxKind.DEPOSIT -> "L1 deposit"
                                 ScrupleTxKind.WITHDRAW -> "Withdrawal"
-                                ScrupleTxKind.SENT -> "Bearer token sent"
+                                ScrupleTxKind.SENT -> "Carved into scashA… token"
                                 ScrupleTxKind.RECEIVED -> "Bearer token claimed"
                                 ScrupleTxKind.RESTORED -> tx.memo.ifBlank { "Restored from mint" }
                             }
@@ -918,7 +1013,7 @@ fun ScrupleWalletTabContent(
     }
 
     if (showWithdrawDialog) {
-        var address by remember { mutableStateOf("") }
+        var address by remember(prefillWithdrawAddress) { mutableStateOf(prefillWithdrawAddress) }
         var amountStr by remember { mutableStateOf("") }
         var isWithdrawing by remember { mutableStateOf(false) }
         var withdrawError by remember { mutableStateOf<String?>(null) }
@@ -926,7 +1021,12 @@ fun ScrupleWalletTabContent(
         val amt = amountStr.toLongOrNull() ?: 0L
         val exceedsBalance = amt > totalGrains
         AlertDialog(
-            onDismissRequest = { if (!isWithdrawing) showWithdrawDialog = false },
+            onDismissRequest = {
+                if (!isWithdrawing) {
+                    prefillWithdrawAddress = ""
+                    showWithdrawDialog = false
+                }
+            },
             title = { Text("Withdraw eCash → L1 XSL") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1009,6 +1109,7 @@ fun ScrupleWalletTabContent(
                             amountGrains = amt,
                             onSuccess = {
                                 isWithdrawing = false
+                                prefillWithdrawAddress = ""
                                 showWithdrawDialog = false
                             },
                             onError = { err ->
@@ -1022,7 +1123,10 @@ fun ScrupleWalletTabContent(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showWithdrawDialog = false },
+                    onClick = {
+                        prefillWithdrawAddress = ""
+                        showWithdrawDialog = false
+                    },
                     enabled = !isWithdrawing
                 ) { Text("Cancel") }
             }
@@ -1079,6 +1183,7 @@ fun ScrupleWalletTabContent(
         var memo by remember { mutableStateOf("") }
         var isSending by remember { mutableStateOf(false) }
         var sendError by remember { mutableStateOf<String?>(null) }
+        var showSendQrScanner by remember { mutableStateOf(false) }
         val amt = amountStr.toLongOrNull() ?: 0L
         val exceedsBalance = amt > totalGrains
         AlertDialog(
@@ -1091,6 +1196,19 @@ fun ScrupleWalletTabContent(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    OutlinedButton(
+                        onClick = { showSendQrScanner = true },
+                        enabled = !isSending,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCodeScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Scan QR (npub tip / xsl1… withdraw)")
+                    }
                     OutlinedTextField(
                         value = amountStr,
                         onValueChange = {
@@ -1129,7 +1247,7 @@ fun ScrupleWalletTabContent(
                                 color = ScrupleAccent
                             )
                             Text(
-                                text = "Creating bearer token…",
+                                text = "Signing & swapping with federation (can take up to 60s)…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1168,10 +1286,76 @@ fun ScrupleWalletTabContent(
                 ) { Text("Cancel") }
             }
         )
+
+        if (showSendQrScanner) {
+            Dialog(onDismissRequest = { showSendQrScanner = false }) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Scan QR to Send or Claim",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        QrScanner(
+                            onResult = { raw ->
+                                showSendQrScanner = false
+                                val trimmed = raw.trim()
+                                val token = scrupleRepo.extractToken(trimmed)
+                                    ?: trimmed.takeIf { it.startsWith("scashA") }
+                                val l1Candidate = trimmed
+                                    .removePrefix("scruple:")
+                                    .removePrefix("SCRUPLE:")
+                                    .removePrefix("xsl:")
+                                    .removePrefix("XSL:")
+                                    .substringBefore("?")
+                                    .trim()
+                                val recipient = extractNostrRecipientFromQr(trimmed)
+                                when {
+                                    token != null -> {
+                                        prefillReceiveToken = token
+                                        showSendDialog = false
+                                        showReceiveDialog = true
+                                    }
+                                    scrupleRepo.isValidL1Address(l1Candidate) -> {
+                                        prefillWithdrawAddress = l1Candidate
+                                        showSendDialog = false
+                                        showWithdrawDialog = true
+                                    }
+                                    recipient != null -> {
+                                        prefillTipRecipient = recipient
+                                        showSendDialog = false
+                                        showTipDialog = true
+                                    }
+                                    else -> {
+                                        sendError = "Scanned QR is not a Nostr npub, xsl1… L1 address, or scashA… token."
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(320.dp),
+                            promptText = "Scan a Nostr npub, xsl1… address, or scashA… token"
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { showSendQrScanner = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showReceiveDialog) {
-        var tokenText by remember { mutableStateOf("") }
+        var tokenText by remember(prefillReceiveToken) { mutableStateOf(prefillReceiveToken) }
         var isClaiming by remember { mutableStateOf(false) }
         var claimError by remember { mutableStateOf<String?>(null) }
         var showQrScanner by remember { mutableStateOf(false) }
@@ -1226,7 +1410,12 @@ fun ScrupleWalletTabContent(
             if (extracted.startsWith("scashA")) scrupleRepo.inspectToken(extracted) else null
         }
         AlertDialog(
-            onDismissRequest = { if (!isClaiming) showReceiveDialog = false },
+            onDismissRequest = {
+                if (!isClaiming) {
+                    prefillReceiveToken = ""
+                    showReceiveDialog = false
+                }
+            },
             title = { Text("Receive Bearer Token") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1330,6 +1519,7 @@ fun ScrupleWalletTabContent(
                             rawText = tokenText,
                             onSuccess = {
                                 isClaiming = false
+                                prefillReceiveToken = ""
                                 showReceiveDialog = false
                             },
                             onError = { err ->
@@ -1345,7 +1535,10 @@ fun ScrupleWalletTabContent(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showReceiveDialog = false },
+                    onClick = {
+                        prefillReceiveToken = ""
+                        showReceiveDialog = false
+                    },
                     enabled = !isClaiming
                 ) { Text("Cancel") }
             }
@@ -1389,15 +1582,21 @@ fun ScrupleWalletTabContent(
     }
 
     if (showTipDialog) {
-        var recipientInput by remember { mutableStateOf("") }
+        var recipientInput by remember(prefillTipRecipient) { mutableStateOf(prefillTipRecipient) }
         var amountStr by remember { mutableStateOf("100") }
         var message by remember { mutableStateOf("") }
         var isSendingTip by remember { mutableStateOf(false) }
         var tipError by remember { mutableStateOf<String?>(null) }
+        var showTipQrScanner by remember { mutableStateOf(false) }
         val amt = amountStr.toLongOrNull() ?: 0L
         val exceedsBalance = amt > totalGrains
         AlertDialog(
-            onDismissRequest = { if (!isSendingTip) showTipDialog = false },
+            onDismissRequest = {
+                if (!isSendingTip) {
+                    prefillTipRecipient = ""
+                    showTipDialog = false
+                }
+            },
             title = { Text("Send Scruple Tip (kind:9322)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1411,6 +1610,18 @@ fun ScrupleWalletTabContent(
                         onValueChange = { recipientInput = it; tipError = null },
                         enabled = !isSendingTip,
                         label = { Text("Recipient npub or hex pubkey") },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showTipQrScanner = true },
+                                enabled = !isSendingTip
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCodeScanner,
+                                    contentDescription = "Scan recipient QR",
+                                    tint = ScrupleAccent
+                                )
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1461,15 +1672,9 @@ fun ScrupleWalletTabContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        val trimmed = recipientInput.trim()
-                        val pubkeyHex = when {
-                            trimmed.startsWith("npub1", ignoreCase = true) ->
-                                (com.wisp.app.nostr.Nip19.decodeNostrUri("nostr:$trimmed") as? com.wisp.app.nostr.NostrUriData.ProfileRef)?.pubkey
-                            Regex("^[0-9a-fA-F]{64}$").matches(trimmed) -> trimmed.lowercase()
-                            else -> null
-                        }
+                        val pubkeyHex = extractNostrRecipientFromQr(recipientInput)
                         if (pubkeyHex == null) {
-                            tipError = "Enter a valid npub1… or 64-char hex pubkey."
+                            tipError = "Enter a valid npub1…, nprofile1…, or 64-char hex pubkey."
                         } else if (amt <= 0L) {
                             tipError = "Enter a positive grain amount."
                         } else if (exceedsBalance) {
@@ -1484,6 +1689,7 @@ fun ScrupleWalletTabContent(
                             ) { ok, err ->
                                 isSendingTip = false
                                 if (ok) {
+                                    prefillTipRecipient = ""
                                     showTipDialog = false
                                     Toast.makeText(context, "Sent ${formatGrains(amt)} tip!", Toast.LENGTH_SHORT).show()
                                 } else {
@@ -1497,11 +1703,56 @@ fun ScrupleWalletTabContent(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showTipDialog = false },
+                    onClick = {
+                        prefillTipRecipient = ""
+                        showTipDialog = false
+                    },
                     enabled = !isSendingTip
                 ) { Text("Cancel") }
             }
         )
+
+        if (showTipQrScanner) {
+            Dialog(onDismissRequest = { showTipQrScanner = false }) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Scan Recipient Nostr QR",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        QrScanner(
+                            onResult = { raw ->
+                                showTipQrScanner = false
+                                val parsed = extractNostrRecipientFromQr(raw)
+                                if (parsed != null) {
+                                    recipientInput = raw.trim().removePrefix("nostr:").removePrefix("NOSTR:")
+                                    tipError = null
+                                } else {
+                                    tipError = "Scanned QR is not a valid npub1… / nprofile1… / hex pubkey."
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(320.dp),
+                            promptText = "Point camera at a Nostr profile QR code"
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { showTipQrScanner = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showAddFedDialog) {
@@ -1699,6 +1950,21 @@ private fun ScrupleActionTile(
                 maxLines = 1
             )
         }
+    }
+}
+
+private fun extractNostrRecipientFromQr(raw: String): String? {
+    val trimmed = raw.trim()
+    val stripped = when {
+        trimmed.startsWith("nostr:", ignoreCase = true) -> trimmed.substring(6).trim()
+        else -> trimmed
+    }
+    return when {
+        stripped.startsWith("npub1", ignoreCase = true) ||
+            stripped.startsWith("nprofile1", ignoreCase = true) ->
+            (com.wisp.app.nostr.Nip19.decodeNostrUri("nostr:$stripped") as? com.wisp.app.nostr.NostrUriData.ProfileRef)?.pubkey
+        Regex("^[0-9a-fA-F]{64}$").matches(stripped) -> stripped.lowercase()
+        else -> null
     }
 }
 

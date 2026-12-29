@@ -1,6 +1,8 @@
 package com.wisp.app.viewmodel
 
 import android.util.Log
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import com.wisp.app.nostr.Blossom
 import com.wisp.app.nostr.ClientMessage
 import com.wisp.app.nostr.DmMessage
@@ -94,6 +96,33 @@ class EventRouter(
     // Track newest created_at per (pubkey, kind) to prevent stale overwrites
     // when the same self-data event arrives from multiple relays.
     private val selfDataTimestamps = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Remote signers (NIP-46 bunker / NIP-55) can take 45s+ to answer or never answer at all.
+     * Decrypting self-data (mute list, follow sets, bookmark sets) inline would stall the single
+     * relay-event collector and freeze the whole feed, so remote-signer work runs off the loop.
+     */
+    private val signerScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
+    )
+    private val signerWorkGate = kotlinx.coroutines.sync.Semaphore(2)
+
+    private fun isRemoteSigning(): Boolean {
+        val mode = keyRepo.getSigningMode()
+        return mode == SigningMode.REMOTE || mode == SigningMode.BUNKER
+    }
+
+    private fun launchSignerWork(label: String, block: suspend () -> Unit) {
+        signerScope.launch {
+            try {
+                signerWorkGate.withPermit { block() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("EventRouter", "Remote-signer work '$label' failed: ${e.message}")
+            }
+        }
+    }
 
     private fun isNewestSelfData(event: NostrEvent): Boolean {
         val key = "${event.pubkey}:${event.kind}"
@@ -541,10 +570,18 @@ class EventRouter(
                 val myPubkey = getUserPubkey()
                 val s = getSigner()
                 if (myPubkey != null && event.pubkey == myPubkey) {
-                    if (s != null) muteRepo.loadFromEvent(event, s)
-                    else muteRepo.loadFromEvent(event)
-                    eventRepo.purgeAllMuted()
-                    notifRepo.purgeMuted()
+                    if (s != null && isRemoteSigning()) {
+                        launchSignerWork("mute-list") {
+                            muteRepo.loadFromEvent(event, s)
+                            eventRepo.purgeAllMuted()
+                            notifRepo.purgeMuted()
+                        }
+                    } else {
+                        if (s != null) muteRepo.loadFromEvent(event, s)
+                        else muteRepo.loadFromEvent(event)
+                        eventRepo.purgeAllMuted()
+                        notifRepo.purgeMuted()
+                    }
                 }
             }
             if (event.kind == Nip51.KIND_BOOKMARK_LIST) {
@@ -568,10 +605,19 @@ class EventRouter(
             if (event.kind == Nip51.KIND_FOLLOW_SET) {
                 val myPubkey = getUserPubkey()
                 val s = getSigner()
-                val decrypted = if (myPubkey != null && s != null && event.pubkey == myPubkey && event.content.isNotBlank()) {
-                    try { s.nip44Decrypt(event.content, myPubkey) } catch (_: Exception) { null }
-                } else null
-                listRepo.updateFromEvent(event, decrypted)
+                if (myPubkey != null && s != null && event.pubkey == myPubkey &&
+                    event.content.isNotBlank() && isRemoteSigning()
+                ) {
+                    launchSignerWork("follow-set") {
+                        val decrypted = try { s.nip44Decrypt(event.content, myPubkey) } catch (_: Exception) { null }
+                        listRepo.updateFromEvent(event, decrypted)
+                    }
+                } else {
+                    val decrypted = if (myPubkey != null && s != null && event.pubkey == myPubkey && event.content.isNotBlank()) {
+                        try { s.nip44Decrypt(event.content, myPubkey) } catch (_: Exception) { null }
+                    } else null
+                    listRepo.updateFromEvent(event, decrypted)
+                }
             }
             if (event.kind == Nip51.KIND_INTEREST_SET || event.kind == Nip51.KIND_INTERESTS) {
                 val myPubkey = getUserPubkey()
@@ -599,10 +645,19 @@ class EventRouter(
             if (event.kind == Nip51.KIND_BOOKMARK_SET) {
                 val myPubkey = getUserPubkey()
                 val s = getSigner()
-                val decrypted = if (myPubkey != null && s != null && event.pubkey == myPubkey && event.content.isNotBlank()) {
-                    try { s.nip44Decrypt(event.content, myPubkey) } catch (_: Exception) { null }
-                } else null
-                bookmarkSetRepo.updateFromEvent(event, decrypted)
+                if (myPubkey != null && s != null && event.pubkey == myPubkey &&
+                    event.content.isNotBlank() && isRemoteSigning()
+                ) {
+                    launchSignerWork("bookmark-set") {
+                        val decrypted = try { s.nip44Decrypt(event.content, myPubkey) } catch (_: Exception) { null }
+                        bookmarkSetRepo.updateFromEvent(event, decrypted)
+                    }
+                } else {
+                    val decrypted = if (myPubkey != null && s != null && event.pubkey == myPubkey && event.content.isNotBlank()) {
+                        try { s.nip44Decrypt(event.content, myPubkey) } catch (_: Exception) { null }
+                    } else null
+                    bookmarkSetRepo.updateFromEvent(event, decrypted)
+                }
             }
             if (event.kind == Nip51.KIND_RELAY_SET) {
                 relaySetRepo.updateRelaySetFromEvent(event)

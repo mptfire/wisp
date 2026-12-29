@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,6 +27,38 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "Nip46Signer"
+
+/**
+ * Sliding-window budget for outbound NIP-46 request events. Public bunker relays commonly
+ * cap publishes per IP (observed: 120 events / 60 s); once exceeded they reject requests,
+ * which surfaces as sign_event timeouts and failed NIP-42 AUTH on content relays.
+ */
+internal class Nip46RpcBudget(private val windowMs: Long = 60_000L) {
+    private val sentAtMs = java.util.ArrayDeque<Long>()
+
+    /** Returns 0 and reserves a slot when under [limit]; otherwise the ms to wait before retrying. */
+    @Synchronized
+    fun reserveOrWaitMs(limit: Int, nowMs: Long): Long {
+        while (sentAtMs.isNotEmpty() && nowMs - sentAtMs.peekFirst() >= windowMs) sentAtMs.pollFirst()
+        if (sentAtMs.size < limit) {
+            sentAtMs.addLast(nowMs)
+            return 0L
+        }
+        return (windowMs - (nowMs - sentAtMs.peekFirst())).coerceAtLeast(50L)
+    }
+
+    companion object {
+        /** Decrypt / encrypt traffic leaves headroom so AUTH and signing never starve. */
+        const val LOW_PRIORITY_LIMIT = 70
+        /** Signing / handshake traffic may use the full budget, still under the 120/60s relay cap. */
+        const val HIGH_PRIORITY_LIMIT = 100
+
+        fun limitFor(method: String): Int = when (method) {
+            "nip44_decrypt", "nip04_decrypt", "nip44_encrypt", "nip04_encrypt" -> LOW_PRIORITY_LIMIT
+            else -> HIGH_PRIORITY_LIMIT
+        }
+    }
+}
 
 /**
  * Bridges NIP-46 `auth_url` approval challenges from the domain layer to Compose UI
@@ -85,6 +119,9 @@ class Nip46Signer(
     private val inFlightPayloads = ConcurrentHashMap<String, String>()
     private val authTriggeredIds = ConcurrentHashMap.newKeySet<String>()
     private val lastResubscribeAtMs = ConcurrentHashMap<String, Long>()
+    /** Bounds concurrent NIP-46 decrypt RPCs so initial DM sync does not burst bunker relay rate limits. */
+    private val decryptSemaphore = Semaphore(4)
+    private val rpcBudget = Nip46RpcBudget()
     private val subId: String by lazy { "nip46-${clientPubkeyHex.take(8)}" }
 
     @Volatile private var started = false
@@ -321,6 +358,13 @@ class Nip46Signer(
         timeoutMs: Long = defaultRpcTimeoutMs()
     ): String {
         if (disposed) throw BunkerSignerException("Bunker signer has been disconnected")
+        val budgetLimit = Nip46RpcBudget.limitFor(method)
+        while (true) {
+            val waitMs = rpcBudget.reserveOrWaitMs(budgetLimit, System.currentTimeMillis())
+            if (waitMs == 0L) break
+            delay(waitMs)
+            if (disposed) throw BunkerSignerException("Bunker signer has been disconnected")
+        }
         if (!awaitAnyConnected()) {
             throw BunkerSignerException("Could not reach bunker relays")
         }
@@ -411,7 +455,18 @@ class Nip46Signer(
         val unsignedJson = withContext(Dispatchers.Default) {
             Nip46.buildUnsignedEventJson(kind, content, tags, createdAt)
         }
-        val signedJson = sendRpc("sign_event", listOf(unsignedJson))
+        val signedJson = try {
+            sendRpc("sign_event", listOf(unsignedJson))
+        } catch (e: BunkerSignerException) {
+            val msg = e.message.orEmpty()
+            if (kind == 3 && ("Payload too large" in msg || "65535" in msg)) {
+                val followCount = tags.count { it.firstOrNull() == "p" }
+                throw BunkerSignerException(
+                    "Follow list ($followCount follows) exceeds NIP-44's 65 KB limit for NIP-46 bunker signing. Use a local Android NIP-55 signer to edit large follow lists."
+                )
+            }
+            throw e
+        }
         val signed = withContext(Dispatchers.Default) {
             NostrEvent.fromJson(signedJson)
         }
@@ -434,13 +489,16 @@ class Nip46Signer(
         return sendRpc("nip44_encrypt", listOf(peerPubkeyHex.lowercase(), plaintext))
     }
 
-    override suspend fun nip44Decrypt(ciphertext: String, peerPubkeyHex: String): String {
-        return sendRpc("nip44_decrypt", listOf(peerPubkeyHex.lowercase(), ciphertext))
-    }
+    override suspend fun nip44Decrypt(ciphertext: String, peerPubkeyHex: String): String =
+        decryptSemaphore.withPermit {
+            sendRpc("nip44_decrypt", listOf(peerPubkeyHex.lowercase(), ciphertext))
+        }
 
     override suspend fun nip04Decrypt(ciphertext: String, peerPubkeyHex: String): String? {
         return try {
-            sendRpc("nip04_decrypt", listOf(peerPubkeyHex.lowercase(), ciphertext))
+            decryptSemaphore.withPermit {
+                sendRpc("nip04_decrypt", listOf(peerPubkeyHex.lowercase(), ciphertext))
+            }
         } catch (_: Exception) {
             null
         }

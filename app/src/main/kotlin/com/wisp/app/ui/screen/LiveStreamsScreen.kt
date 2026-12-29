@@ -136,7 +136,15 @@ fun LiveStreamsScreen(
     LaunchedEffect(pendingScrollToTop) {
         if (pendingScrollToTop) {
             onScrollToTopConsumed()
-            listState.animateScrollToItem(0)
+            // Launch on the screen's coroutine scope so resetting pendingScrollToTop=false
+            // on the next frame does not cancel animateScrollToItem mid-flight.
+            scope.launch {
+                if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                    onRefresh()
+                } else {
+                    listState.animateScrollToItem(0)
+                }
+            }
         }
     }
 
