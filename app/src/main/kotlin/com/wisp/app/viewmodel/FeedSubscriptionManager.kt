@@ -453,7 +453,11 @@ class FeedSubscriptionManager(
         refreshJob?.cancel()
         refreshJob = scope.launch {
             val startedAt = System.currentTimeMillis()
-            val targetEose = maxOf(1, (relayPool.connectedCount.value * 0.25).toInt())
+            val targetEose = if (isFollowFeed || _feedType.value == FeedType.LIST) {
+                maxOf(1, (relayPool.connectedCount.value * 0.25).toInt())
+            } else {
+                1
+            }
             subManager.awaitEoseCount(activeSubId, targetEose, timeoutMs = 4_000L)
             val elapsed = System.currentTimeMillis() - startedAt
             if (elapsed < 300L) delay(300L - elapsed)

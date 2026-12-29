@@ -874,10 +874,10 @@ private fun PinnedOwnPollCard(
     val totalVotes = remember(poll.id, voteVersion) {
         if (!isZapPoll) eventRepo?.getPollTotalVotes(poll.id) ?: 0 else 0
     }
-    val zapCounts = remember(poll.id, zapVersion) {
+    val zapCounts = remember(poll.id, voteVersion, zapVersion) {
         if (isZapPoll) eventRepo?.getZapPollSatsCounts(poll.id).orEmpty() else emptyMap()
     }
-    val totalSats = remember(poll.id, zapVersion) {
+    val totalSats = remember(poll.id, voteVersion, zapVersion) {
         if (isZapPoll) eventRepo?.getZapPollTotalSats(poll.id) ?: 0L else 0L
     }
 

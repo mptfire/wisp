@@ -154,7 +154,8 @@ fun GalleryCard(
     onDelete: () -> Unit = {},
     quoteDepth: Int = 0,
     modifier: Modifier = Modifier,
-    showDivider: Boolean = true
+    showDivider: Boolean = true,
+    bypassContentFilterShield: Boolean = false
 ) {
     val title = remember(event.id) {
         Nip68.getTitle(event) ?: Nip71.getTitle(event)
@@ -223,7 +224,8 @@ fun GalleryCard(
             onDelete = onDelete,
             quoteDepth = quoteDepth,
             modifier = modifier,
-            showDivider = showDivider
+            showDivider = showDivider,
+            bypassContentFilterShield = bypassContentFilterShield
         )
         return
     }
@@ -488,6 +490,20 @@ fun GalleryCard(
             }
         }
 
+        val filterStateVer by eventRepo?.filterStateVersion?.collectAsState()
+            ?: remember { mutableIntStateOf(0) }
+        val filterReason = remember(event.id, event.pubkey, eventRepo, filterStateVer, bypassContentFilterShield) {
+            if (bypassContentFilterShield) null else eventRepo?.getContentFilterReason(event)
+        }
+        var filteredRevealed by remember(event.id) { mutableStateOf(false) }
+
+        if (filterReason != null && !filteredRevealed) {
+            Spacer(Modifier.height(8.dp))
+            FilteredNotePlaceholder(
+                reason = filterReason,
+                onReveal = { filteredRevealed = true }
+            )
+        } else {
         // Title
         if (!title.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
@@ -661,6 +677,7 @@ fun GalleryCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             )
+        }
         }
 
         // Top zapper banner

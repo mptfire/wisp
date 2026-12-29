@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ProfileSortMode(val labelResId: Int) {
@@ -200,7 +201,12 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
     private var localPublicationJob: Job? = null
     private var relayEventsJob: Job? = null
     private var feedRebuildJob: Job? = null
+    private var discoveryObserverJob: Job? = null
+    private var userPostsEoseJob: Job? = null
+    private var userGroupsEoseJob: Job? = null
     private var refreshJob: Job? = null
+    private val followMutationMutex = kotlinx.coroutines.sync.Mutex()
+    private val followSyncNonce = java.util.concurrent.atomic.AtomicLong(0L)
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing
     private var relayPoolRef: RelayPool? = null
@@ -384,9 +390,12 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             }
         } else null
 
+        // Close any prior subs (e.g. re-subscribe after relay list discovery)
+        closeAllSubs(relayPool)
+
         // If social graph is still being computed, re-query when discovery completes
         if (_followedBy.value.isEmpty() && extendedNetworkRepo != null) {
-            viewModelScope.launch {
+            discoveryObserverJob = viewModelScope.launch {
                 extendedNetworkRepo.discoveryState.first { it is DiscoveryState.Complete || it is DiscoveryState.Failed }
                 val result = extendedNetworkRepo.getFollowedBy(pubkey).toList()
                 Log.d("UserProfileVM", "Discovery finished, followedBy=${result.size} for $pubkey")
@@ -394,9 +403,6 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 refreshWotMetrics(pubkey, result.size)
             }
         }
-
-        // Close any prior subs (e.g. re-subscribe after relay list discovery)
-        closeAllSubs(relayPool)
 
         // Request relay list for this user
         outboxRouter?.requestMissingRelayLists(listOf(pubkey))
@@ -461,7 +467,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
 
         // After posts EOSE, subscribe for engagement data
         if (subManager != null) {
-            viewModelScope.launch {
+            userPostsEoseJob = viewModelScope.launch {
                 withTimeoutOrNull(15_000) {
                     relayPool.eoseSignals.first { it == "userposts" }
                 }
@@ -470,7 +476,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         // Stop groups loading after EOSE or timeout
-        viewModelScope.launch {
+        userGroupsEoseJob = viewModelScope.launch {
             withTimeoutOrNull(8_000) {
                 relayPool.eoseSignals.first { it == "usergroups" }
             }
@@ -818,6 +824,12 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         relayEventsJob = null
         feedRebuildJob?.cancel()
         feedRebuildJob = null
+        discoveryObserverJob?.cancel()
+        discoveryObserverJob = null
+        userPostsEoseJob?.cancel()
+        userPostsEoseJob = null
+        userGroupsEoseJob?.cancel()
+        userGroupsEoseJob = null
     }
 
     /** Rebuild profile feed entries on tracked collector without leaking duplicate jobs. */
@@ -831,6 +843,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         val eventRepo = eventRepoRef ?: return
         val contactRepo = contactRepoRef ?: return
         val relayPool = relayPoolRef ?: return
+        val shouldReloadReactions = reactionsRequestedForPubkey == pk
         _isRefreshing.value = true
         loadProfile(
             pubkey = pk,
@@ -844,6 +857,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             relayHintStore = relayHintStoreRef,
             extendedNetworkRepo = extendedNetworkRepoRef
         )
+        if (shouldReloadReactions) loadFeedReactions()
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val started = System.currentTimeMillis()
@@ -1178,6 +1192,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
         val baselineBefore = contactRepo.getFollowList().size
 
         viewModelScope.launch {
+            followMutationMutex.withLock {
             try {
                 val myPubkey = s.pubkeyHex
                 val configured = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls()).distinct()
@@ -1194,7 +1209,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         val queryResult = relayPool.queryRelays(
                             urls = urls,
-                            subId = "sync-pfl-${myPubkey.take(8)}",
+                            subId = "sync-pfl-${myPubkey.take(8)}-${followSyncNonce.incrementAndGet()}",
                             filters = listOf(Filter(kinds = listOf(3), authors = listOf(myPubkey), limit = 3)),
                             timeoutMs = 2_500L
                         ) { re ->
@@ -1218,13 +1233,13 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (urls.isNotEmpty() && eoseCount == 0 && bestRemote == null) {
                     _actionError.tryEmit("Relays did not respond in time to verify your follow list. Please retry.")
-                    return@launch
+                    return@withLock
                 }
 
                 val currentList = contactRepo.getFollowList()
                 if (contactRepo.isFollowing(targetPk) == wantFollow) {
                     _isFollowing.value = contactRepo.isFollowing(targetPk)
-                    return@launch
+                    return@withLock
                 }
                 val newList = if (wantFollow) {
                     Nip02.addFollow(currentList, targetPk)
@@ -1234,7 +1249,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 val baseline = maxOf(baselineBefore, currentList.size)
                 if (com.wisp.app.repo.FollowSyncGuard.isUnsafeShrink(baseline, newList.size)) {
                     _actionError.tryEmit("Blocked unsafe follow-list shrink ($baseline -> ${newList.size}). Refresh and retry.")
-                    return@launch
+                    return@withLock
                 }
 
                 val tags = Nip02.buildFollowTags(newList)
@@ -1246,8 +1261,10 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 val msg = ClientMessage.event(event)
                 relayPool.sendToWriteRelays(msg)
-                for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
-                    relayPool.sendToRelayOrEphemeral(url, msg, write = true)
+                if (configured.isNotEmpty()) {
+                    for (url in RelayConfig.DEFAULT_INDEXER_RELAYS) {
+                        relayPool.sendToRelayOrEphemeral(url, msg, write = true)
+                    }
                 }
                 contactRepo.updateFromEvent(event)
                 _isFollowing.value = contactRepo.isFollowing(targetPk)
@@ -1256,6 +1273,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 _actionError.tryEmit(com.wisp.app.nostr.formatSigningError("Follow update", e))
+            }
             }
         }
     }

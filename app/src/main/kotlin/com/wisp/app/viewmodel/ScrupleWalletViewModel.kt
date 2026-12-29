@@ -758,9 +758,8 @@ class ScrupleWalletController(
     fun probeRelayBackupAvailability(signer: NostrSigner?) {
         val pubkey = signer?.pubkeyHex ?: getUserPubkey() ?: return
         if (repo.hasWallet() || probedBackupForPubkey.equals(pubkey, ignoreCase = true)) return
-        probedBackupForPubkey = pubkey
         scope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(relayBackupProbeRunning = true) }
+            _uiState.update { it.copy(relayBackupProbeRunning = true, relayBackupFoundAtSec = null) }
             try {
                 relayPool.ensureWriteRelaysConnected()
                 val relays = (relayPool.getReadRelayUrls() + relayPool.getWriteRelayUrls()).distinct().take(10)
@@ -792,6 +791,7 @@ class ScrupleWalletController(
                         synchronized(collected) { collected.add(ev) }
                     }
                 }
+                probedBackupForPubkey = pubkey
                 val newest = collected.maxByOrNull { it.created_at }
                 _uiState.update {
                     it.copy(
@@ -921,6 +921,8 @@ class ScrupleWalletController(
 
     fun deleteWallet() {
         watchQuoteJob?.cancel()
+        probedBackupForPubkey = null
+        syncedTipHistoryForPubkey = null
         scope.launch {
             _uiState.update { it.copy(busy = true, error = null, statusMessage = null) }
             repo.beginClosing(delete = true)

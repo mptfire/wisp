@@ -648,12 +648,14 @@ class ExtendedNetworkRepository(
         discoveryTotal = 0
     }
 
+    @Synchronized
     fun reload(pubkeyHex: String?) {
         clear()
         this.pubkeyHex = pubkeyHex
         prefs = context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
         socialGraphDb.reload(pubkeyHex)
         loadFromPrefs()
+        loaded = true
     }
 
     private fun saveCache(cache: ExtendedNetworkCache, vouchCounts: Map<String, Int>) {

@@ -333,9 +333,14 @@ class FeedViewModel(
         notifRepo.safetyPrefs = safetyPrefs
         notifRepo.contactRepo = contactRepo
         notifRepo.extendedNetworkRepo = extendedNetworkRepo
-        // Load persisted WoT cache off Main so cold-start ViewModel init stays snappy.
+        // Load persisted WoT cache off Main so cold-start ViewModel init stays snappy, then
+        // apply WoT filtering once loaded so early-ingested notifications/notes aren't missed.
         viewModelScope.launch(Dispatchers.IO) {
             extendedNetworkRepo.ensureLoaded()
+            if (extendedNetworkRepo.hasCachedNetwork()) {
+                notifRepo.refilterWot()
+                eventRepo.refilterSafety()
+            }
         }
         // Re-apply the web of trust / spam filters to notifications and feeds only on actual
         // toggles or cache arrivals — drop(1) avoids 4 redundant startup refilterSafety() passes.

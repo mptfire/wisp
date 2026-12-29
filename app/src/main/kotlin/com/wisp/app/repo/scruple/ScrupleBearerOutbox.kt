@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKeys
+import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +26,10 @@ data class ScrupleOutboxToken(
  * (`scashA...`). Keeps created tokens recoverable for Copy, Share, QR display, or 1-tap Reclaim
  * even if the user closes the token card or restarts the app before handing them off.
  */
-class ScrupleBearerOutbox(private val context: Context) {
+class ScrupleBearerOutbox(
+    private val context: Context,
+    private val prefsProvider: ((String) -> SharedPreferences?)? = null,
+) {
 
     companion object {
         private const val TAG = "ScrupleBearerOutbox"
@@ -98,19 +101,22 @@ class ScrupleBearerOutbox(private val context: Context) {
     }
 
     private fun openPrefs(name: String): SharedPreferences? {
+        prefsProvider?.let { return it(name) }
         return try {
-            val masterKey = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+            val masterKey = MasterKey.Builder(context.applicationContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
             EncryptedSharedPreferences.create(
+                context.applicationContext,
                 name,
                 masterKey,
-                context.applicationContext,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
             )
         } catch (e: Exception) {
-            // Robolectric / headless JVM tests have no AndroidKeyStore; fall back safely in tests.
-            Log.w(TAG, "EncryptedSharedPreferences unavailable ($name): ${e.message}")
-            runCatching { context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE) }.getOrNull()
+            // Fail closed on real devices: never persist spendable scashA... bearer tokens in plaintext.
+            Log.w(TAG, "EncryptedSharedPreferences unavailable ($name); keeping outbox in memory only: ${e.message}")
+            null
         }
     }
 

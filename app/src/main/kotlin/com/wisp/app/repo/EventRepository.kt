@@ -236,6 +236,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     private val _eventCacheVersion = MutableStateFlow(0)
     val eventCacheVersion: StateFlow<Int> = _eventCacheVersion
 
+    /** Bumped whenever mute/block/WoT/spam filter rules change so shielded cards re-evaluate. */
+    private val _filterStateVersion = MutableStateFlow(0)
+    val filterStateVersion: StateFlow<Int> = _filterStateVersion
+
     // Reply count tracking
     private val replyCounts = LruCache<String, Int>(15000)
     private val _replyCountVersion = MutableStateFlow(0)
@@ -725,6 +729,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                             trackIncoming(inner)
                         }
                         if (!isReply) {
+                            val wasVisibleInFiltered = synchronized(feedList) { inner.id in filteredFeedIds }
                             val alreadyInFeed = synchronized(feedList) { inner.id in feedIds }
                             if (reposterIsTrusted) {
                                 val previousSortTime = feedSortTime.get(inner.id) ?: inner.created_at
@@ -737,11 +742,16 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                                             if (filteredFeedIds.remove(inner.id)) {
                                                 filteredFeed.removeAll { it.id == inner.id }
                                             }
+                                            if (pendingFeedIds.remove(inner.id)) {
+                                                pendingFeedList.removeAll { it.id == inner.id }
+                                                _newNoteCount.value = pendingFeedList.size
+                                            }
                                         }
                                     }
                                     eventCache[inner.id] = inner
                                     tagForYouSource(inner.id, ForYouSource.REPOSTS)
-                                    binaryInsert(inner, sortTime = event.created_at, fromFeed = true)
+                                    // Keep already-visible notes in place instead of hiding behind the New Notes pill.
+                                    binaryInsert(inner, sortTime = event.created_at, fromFeed = !wasVisibleInFiltered)
                                 }
                             } else if (innerWasNew && filter != null && getContentFilterReason(inner) == null) {
                                 binaryInsert(inner, sortTime = inner.created_at, fromFeed = true)
@@ -780,6 +790,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                     tagForYouSource(event.id, ForYouSource.FOLLOWS)
                 }
                 binaryInsert(event, fromFeed = true)
+                _quotedEventVersion.value++
             }
             Nip88.KIND_POLL_RESPONSE -> addPollVote(event)
             7 -> addReaction(event)
@@ -1229,6 +1240,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         }
         feedDirty.trySend(Unit)
         _removedEvents.tryEmit(eventId)
+        if (removed?.kind == Nip88.KIND_POLL || removed?.kind == Nip69.KIND_ZAP_POLL) {
+            _quotedEventVersion.value++
+        }
         var dirty = false
         synchronized(this) {
             if (eventObservations.hasCollectors(eventId)) {
@@ -1323,53 +1337,55 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     private fun processVerifiedZapReceipt(event: NostrEvent, expected: String) {
         if (closed) return
-        val (zapperPk, zapMessage) = resolveZapSenderWithExpected(event, expected)
-        if (zapperPk != null && isWotFiltered(zapperPk, 9735)) return
-        val targetId = Nip57.getZappedEventId(event)
-            ?: resolveAddressableTarget(event)
-            ?: return
-        val dedupSet = synchronized(countedZapIds) {
-            countedZapIds.get(targetId)
-                ?: mutableSetOf<String>().also { countedZapIds.put(targetId, it) }
-        }
-        synchronized(dedupSet) { if (!dedupSet.add(event.id)) return }
         val sats = Nip57.getZapAmountSats(event, expected, requireDescriptionHash = false)
-        if (sats > 0) {
-            val isOwnOptimistic = zapperPk == currentUserPubkey && optimisticZaps.remove(targetId)
-            if (!isOwnOptimistic) {
-                addZapSats(targetId, sats)
-                if (zapperPk != null) {
-                    val isPrivateZap = Nip57.isPrivateZap(event, expected, requireDescriptionHash = false)
-                    val zaps = zapDetails.get(targetId)
-                        ?: java.util.Collections.synchronizedList(mutableListOf<ZapDetail>()).also {
-                            zapDetails.put(targetId, it)
-                        }
-                    zaps.add(
-                        ZapDetail(
-                            pubkey = zapperPk,
-                            sats = sats,
-                            message = zapMessage,
-                            isPrivate = isPrivateZap,
-                            receiptEventId = event.id,
-                            blockHeight = Nip57.getZapBlockHeight(event)
+        if (sats <= 0) return
+        val (zapperPk, zapMessage) = resolveZapSenderWithExpected(event, expected)
+        val targetId = Nip57.getZappedEventId(event) ?: resolveAddressableTarget(event)
+        // Aggregate per-note zap counters when the zap targets an event and passes feed WoT.
+        if (targetId != null && (zapperPk == null || !isWotFiltered(zapperPk, 9735))) {
+            val dedupSet = synchronized(countedZapIds) {
+                countedZapIds.get(targetId)
+                    ?: mutableSetOf<String>().also { countedZapIds.put(targetId, it) }
+            }
+            if (synchronized(dedupSet) { dedupSet.add(event.id) }) {
+                val isOwnOptimistic = zapperPk == currentUserPubkey && optimisticZaps.remove(targetId)
+                if (!isOwnOptimistic) {
+                    addZapSats(targetId, sats)
+                    if (zapperPk != null) {
+                        val isPrivateZap = Nip57.isPrivateZap(event, expected, requireDescriptionHash = false)
+                        val zaps = zapDetails.get(targetId)
+                            ?: java.util.Collections.synchronizedList(mutableListOf<ZapDetail>()).also {
+                                zapDetails.put(targetId, it)
+                            }
+                        zaps.add(
+                            ZapDetail(
+                                pubkey = zapperPk,
+                                sats = sats,
+                                message = zapMessage,
+                                isPrivate = isPrivateZap,
+                                receiptEventId = event.id,
+                                blockHeight = Nip57.getZapBlockHeight(event)
+                            )
                         )
-                    )
+                    }
+                }
+                if (zapperPk == currentUserPubkey) {
+                    userZaps.put(targetId, true)
+                }
+                val targetEvent = eventCache[targetId]
+                if (targetEvent?.kind == Nip69.KIND_ZAP_POLL) {
+                    addZapPollVote(event, targetId, sats, zapperPk)
+                }
+                if (zapperPk != null && (zapperPk == currentUserPubkey || contactRepo?.isFollowing(zapperPk) == true ||
+                        extendedNetworkRepo?.let { it.hasCachedNetwork() && it.isInQualifiedNetwork(zapperPk) } == true)
+                ) {
+                    tagForYouSource(targetId, ForYouSource.WOT_ZAPPED)
                 }
             }
-            if (zapperPk == currentUserPubkey) {
-                userZaps.put(targetId, true)
-            }
-            val targetEvent = eventCache[targetId]
-            if (targetEvent?.kind == Nip69.KIND_ZAP_POLL) {
-                addZapPollVote(event, targetId, sats, zapperPk)
-            }
-            if (zapperPk != null && (zapperPk == currentUserPubkey || contactRepo?.isFollowing(zapperPk) == true ||
-                    extendedNetworkRepo?.let { it.hasCachedNetwork() && it.isInQualifiedNetwork(zapperPk) } == true)
-            ) {
-                tagForYouSource(targetId, ForYouSource.WOT_ZAPPED)
-            }
-            onVerifiedZapReceipt?.invoke(event, zapperPk)
         }
+        // Always notify downstream callbacks (NotificationRepository applies its own WoT + dedup;
+        // profile zaps have targetId == null and still need notification delivery).
+        onVerifiedZapReceipt?.invoke(event, zapperPk)
     }
 
     fun resolveZapSender(receipt: NostrEvent): Pair<String?, String> {
@@ -1921,6 +1937,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 feedList.removeAll { it.id == targetId }
                 feedIds.remove(targetId)
                 if (filteredFeedIds.remove(targetId)) filteredFeed.removeAll { it.id == targetId }
+                if (pendingFeedIds.remove(targetId)) {
+                    pendingFeedList.removeAll { it.id == targetId }
+                    _newNoteCount.value = pendingFeedList.size
+                }
             }
             binaryInsert(
                 target,
@@ -2039,18 +2059,30 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
      * already sorted, so the rebuilt filteredFeed is a correctly-ordered subsequence.
      */
     private fun rebuildFilteredFeed() {
-        val rebuilt = synchronized(feedList) {
+        val (rebuilt, pendingCount) = synchronized(feedList) {
+            // Prune buffered pending notes against the new filter instead of dumping them into the feed.
+            if (pendingFeedList.isNotEmpty()) {
+                val pIter = pendingFeedList.iterator()
+                while (pIter.hasNext()) {
+                    val ev = pIter.next()
+                    if (!passesFilter(ev)) {
+                        pendingFeedIds.remove(ev.id)
+                        pIter.remove()
+                    }
+                }
+            }
             filteredFeed.clear()
             filteredFeedIds.clear()
             for (event in feedList) {
-                if (passesFilter(event)) {
+                if (event.id !in pendingFeedIds && passesFilter(event)) {
                     filteredFeed.add(event)
                     filteredFeedIds.add(event.id)
                 }
             }
-            ArrayList(filteredFeed)
+            ArrayList(filteredFeed) to pendingFeedList.size
         }
-        Log.d("GALLERY", "[EventRepo] rebuildFilteredFeed: filtered=${rebuilt.size} authorFilter=${_authorFilter.value?.size}")
+        Log.d("GALLERY", "[EventRepo] rebuildFilteredFeed: filtered=${rebuilt.size} pending=$pendingCount authorFilter=${_authorFilter.value?.size}")
+        _newNoteCount.value = pendingCount
         _feed.value = rebuilt
     }
 
@@ -2137,6 +2169,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             }
         }
         republishAvailability()
+        _filterStateVersion.value++
         feedDirty.trySend(Unit)
     }
 
@@ -2375,6 +2408,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 _relayFeed.value = relayFeedList.toList()
             }
         }
+        _filterStateVersion.value++
     }
 
     private fun isEventHiddenByMute(e: NostrEvent, repo: MuteRepository): Boolean {
@@ -2413,6 +2447,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 feedIds.removeAll(removedSet)
                 filteredFeedIds.removeAll(removedSet)
                 filteredFeed.removeAll { it.id in removedSet }
+                if (pendingFeedIds.removeAll(removedSet)) {
+                    pendingFeedList.removeAll { it.id in removedSet }
+                    _newNoteCount.value = pendingFeedList.size
+                }
             }
         }
         synchronized(relayFeedList) {
@@ -2430,6 +2468,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             }
         }
         if (removed.isNotEmpty()) feedDirty.trySend(Unit)
+        _filterStateVersion.value++
     }
 
     /**

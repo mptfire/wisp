@@ -268,7 +268,21 @@ class V1320Wave3UxAndShieldsTest {
         repo.addMessage(replayOld, conv2)
         assertEquals(1, repo.conversationList.value.size)
 
-        // Brand-new message arriving AFTER dismissal re-opens conv2 as unread
+        // Own newly sent message in the same second re-opens dismissed conversation cleanly
+        val ownFresh = DmMessage(
+            id = "m2-own", senderPubkey = me, content = "Hey again",
+            createdAt = now, giftWrapId = "gw2-own", participants = listOf(peer2), rumorId = "rumor-own-1"
+        )
+        repo.addMessage(ownFresh, conv2)
+        assertTrue("Own message must re-open dismissed thread", repo.conversationList.value.any { it.conversationKey == conv2 })
+        repo.addReaction(conv2, "rumor-own-1", com.wisp.app.nostr.DmReaction(peer2, "🔥", now + 1L))
+        assertTrue(repo.dmNotifications.value.any { it.referencedEventId == "rumor-own-1" })
+
+        // Dismissing again must prune DM_REACTION notifications keyed by rumorId too
+        repo.dismissConversation(conv2)
+        assertFalse(repo.dmNotifications.value.any { it.referencedEventId == "rumor-own-1" })
+
+        // Brand-new incoming message arriving AFTER dismissal re-opens conv2 as unread
         val freshAfterDismiss = DmMessage(
             id = "m2-new", senderPubkey = peer2, content = "Fresh ping",
             createdAt = now + 60L, giftWrapId = "gw2-new", participants = listOf(peer2)

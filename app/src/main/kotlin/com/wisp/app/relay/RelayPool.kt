@@ -228,9 +228,12 @@ class RelayPool(
     /** Last REQ message per subscription ID per relay URL, for re-sync on reconnect. */
     private val activeSubscriptions = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, String>>()
 
+    /** Subscription IDs closed server-side per relay URL (cleared when re-sent or locally closed). */
+    private val serverClosedSubscriptions = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+
     /** Subscription prefixes that bypass event deduplication. */
     private val dedupBypassPrefixes = java.util.concurrent.CopyOnWriteArrayList(
-        listOf("thread-", "user", "quote-", "editprofile", "notif", "dms", "search-", "hashtag-", "mention-", "live-", "sync-fl-", "sync-pfl-")
+        listOf("thread-", "user", "quote-", "editprofile", "notif", "dms", "search-", "hashtag-", "mention-", "live-", "sync-fl-", "sync-pfl-", "scruple-backup-")
     )
 
     private val authLock = Any()
@@ -658,6 +661,9 @@ class RelayPool(
                         if (appIsActive && isRateLimitMessage(msg.message)) {
                             healthTracker?.onRateLimitHit(relay.config.url)
                         }
+                        serverClosedSubscriptions.getOrPut(relay.config.url) {
+                            java.util.concurrent.ConcurrentHashMap.newKeySet()
+                        }.add(msg.subscriptionId)
                         _subscriptionClosed.tryEmit(Triple(relay.config.url, msg.subscriptionId, msg.message))
                         if (msg.subscriptionId.startsWith("grp-")) {
                             scope.launch {
@@ -1019,6 +1025,7 @@ class RelayPool(
 
     /** Track a REQ message for a relay so it can be re-sent on reconnect. */
     private fun trackSubscription(relayUrl: String, subId: String, message: String) {
+        serverClosedSubscriptions[relayUrl]?.remove(subId)
         activeSubscriptions.getOrPut(relayUrl) {
             java.util.concurrent.ConcurrentHashMap()
         }[subId] = message
@@ -1026,6 +1033,7 @@ class RelayPool(
 
     /** Remove a tracked subscription for a relay. */
     private fun untrackSubscription(relayUrl: String, subId: String) {
+        serverClosedSubscriptions[relayUrl]?.remove(subId)
         activeSubscriptions[relayUrl]?.remove(subId)
     }
 
@@ -1197,7 +1205,12 @@ class RelayPool(
                                     relay.config.url !in pinnedRelayUrls)
                             ) ->
                             healthTracker?.onServerError(relay.config.url, failure.httpCode)
-                        failure.httpCode == null && relay.config.url !in pinnedRelayUrls ->
+                        failure.httpCode == null &&
+                            !isReconnecting &&
+                            connectedCount.value > 0 &&
+                            Relay.isNetworkAvailable &&
+                            relay in relays &&
+                            relay.config.url !in pinnedRelayUrls ->
                             healthTracker?.onConnectionFailure(relay.config.url, failure.message)
                     }
                 }
@@ -1243,6 +1256,7 @@ class RelayPool(
         if (DiagnosticLogger.isEnabled) {
             DiagnosticLogger.log("RESYNC", "relay=${relay.config.url} subs=${snapshot.map { it.key }}")
         }
+        serverClosedSubscriptions.remove(relay.config.url)
         for ((_, message) in snapshot) {
             relay.send(message)
         }
@@ -1260,16 +1274,20 @@ class RelayPool(
         var sent = 0
         for ((subId, message) in snapshot) {
             if (predicate(subId) && relay.send(message, queueIfDisconnected = false)) {
+                serverClosedSubscriptions[relayUrl]?.remove(subId)
                 sent++
             }
         }
         return sent
     }
 
-    /** Returns true if [subId] is currently tracked on at least one connected relay. */
+    /** Returns true if [subId] is currently tracked and not server-closed on at least one connected relay. */
     fun hasConnectedSubscription(subId: String): Boolean {
         for ((url, subs) in activeSubscriptions) {
-            if (subs.containsKey(subId) && relayIndex[url]?.isConnected == true) return true
+            if (subs.containsKey(subId) &&
+                serverClosedSubscriptions[url]?.contains(subId) != true &&
+                relayIndex[url]?.isConnected == true
+            ) return true
         }
         return false
     }
@@ -2014,6 +2032,7 @@ class RelayPool(
         relayJobs.clear()
         subscriptionTracker.clear()
         activeSubscriptions.clear()
+        serverClosedSubscriptions.clear()
         unsupportedCounts.clear()
         _connectedCount.value = 0
     }

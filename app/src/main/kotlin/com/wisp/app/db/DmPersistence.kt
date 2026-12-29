@@ -23,9 +23,16 @@ import kotlinx.serialization.json.Json
  * Critical for remote signer (Amber) mode where each unwrap requires two IPC round-trips.
  */
 class DmPersistence {
+    private sealed interface PersistenceOp {
+        data class Upsert(val ownerPubkey: String, val msg: DmMessage) : PersistenceOp
+        data class DeleteAllForOwner(val ownerPubkey: String) : PersistenceOp
+        data class DeleteConversationsWithPubkey(val ownerPubkey: String, val pubkey: String) : PersistenceOp
+        data class DeleteConversation(val ownerPubkey: String, val convKey: String) : PersistenceOp
+    }
+
     private val box: Box<DmMessageEntity> = WispObjectBox.store.boxFor(DmMessageEntity::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writeChannel = Channel<Pair<String, DmMessage>>(Channel.BUFFERED)
+    private val opChannel = Channel<PersistenceOp>(Channel.UNLIMITED)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Serializable
@@ -50,24 +57,12 @@ class DmPersistence {
     )
 
     init {
-        // Batched write-behind: collect over a short window then bulk-put
+        // Serialized write-behind + delete queue so deletes always execute AFTER prior queued writes.
         scope.launch {
             val batch = mutableListOf<DmMessageEntity>()
-            for (item in writeChannel) {
-                batch.add(toEntity(item.first, item.second))
-                while (true) {
-                    val next = writeChannel.tryReceive().getOrNull() ?: break
-                    batch.add(toEntity(next.first, next.second))
-                }
-                if (batch.size < 50) {
-                    delay(200)
-                    while (true) {
-                        val next = writeChannel.tryReceive().getOrNull() ?: break
-                        batch.add(toEntity(next.first, next.second))
-                    }
-                }
+            fun flushBatch() {
+                if (batch.isEmpty()) return
                 try {
-                    // Resolve existing dbIds so puts are upserts (preserve identity per ownerPlusGiftWrap)
                     val resolved = batch.map { entity ->
                         val existingId = box.query(DmMessageEntity_.ownerPlusGiftWrap.equal(entity.ownerPlusGiftWrap))
                             .build().use { it.findFirst()?.dbId ?: 0L }
@@ -79,13 +74,70 @@ class DmPersistence {
                 }
                 batch.clear()
             }
+            fun runDelete(op: PersistenceOp) {
+                flushBatch()
+                try {
+                    when (op) {
+                        is PersistenceOp.DeleteAllForOwner -> {
+                            box.query(DmMessageEntity_.ownerPubkey.equal(op.ownerPubkey))
+                                .build().use { it.remove() }
+                        }
+                        is PersistenceOp.DeleteConversationsWithPubkey -> {
+                            val entities = box.query(DmMessageEntity_.ownerPubkey.equal(op.ownerPubkey))
+                                .build().use { it.find() }
+                            val toRemove = entities.filter { it.conversationKey.split(",").contains(op.pubkey) }
+                            if (toRemove.isNotEmpty()) box.remove(toRemove)
+                        }
+                        is PersistenceOp.DeleteConversation -> {
+                            val entities = box.query(DmMessageEntity_.ownerPubkey.equal(op.ownerPubkey))
+                                .build().use { it.find() }
+                            val toRemove = entities.filter { it.conversationKey == op.convKey }
+                            if (toRemove.isNotEmpty()) box.remove(toRemove)
+                        }
+                        is PersistenceOp.Upsert -> Unit
+                    }
+                } catch (e: Exception) {
+                    Log.w("DmPersistence", "Delete op failed: ${e.message}")
+                }
+            }
+            for (op in opChannel) {
+                if (op !is PersistenceOp.Upsert) {
+                    runDelete(op)
+                    continue
+                }
+                batch.add(toEntity(op.ownerPubkey, op.msg))
+                var pendingDelete: PersistenceOp? = null
+                while (batch.size < 50) {
+                    val next = opChannel.tryReceive().getOrNull() ?: break
+                    if (next is PersistenceOp.Upsert) {
+                        batch.add(toEntity(next.ownerPubkey, next.msg))
+                    } else {
+                        pendingDelete = next
+                        break
+                    }
+                }
+                if (pendingDelete == null && batch.size < 50) {
+                    delay(200)
+                    while (batch.size < 50) {
+                        val next = opChannel.tryReceive().getOrNull() ?: break
+                        if (next is PersistenceOp.Upsert) {
+                            batch.add(toEntity(next.ownerPubkey, next.msg))
+                        } else {
+                            pendingDelete = next
+                            break
+                        }
+                    }
+                }
+                flushBatch()
+                if (pendingDelete != null) runDelete(pendingDelete)
+            }
         }
     }
 
     /** Queue an upsert. Safe to call repeatedly — coalesced under a 200ms window. */
     fun queueMessage(ownerPubkey: String, msg: DmMessage) {
         if (ownerPubkey.isBlank() || msg.giftWrapId.isBlank()) return
-        writeChannel.trySend(ownerPubkey to msg)
+        opChannel.trySend(PersistenceOp.Upsert(ownerPubkey, msg))
     }
 
     /** Load every persisted DM for an account. Caller groups by conversation. */
@@ -104,44 +156,19 @@ class DmPersistence {
     /** Wipe a single account's DMs (e.g. on logout / [DmRepository.clear]). */
     fun deleteAllForOwner(ownerPubkey: String) {
         if (ownerPubkey.isBlank()) return
-        scope.launch {
-            try {
-                box.query(DmMessageEntity_.ownerPubkey.equal(ownerPubkey))
-                    .build().use { it.remove() }
-            } catch (e: Exception) {
-                Log.w("DmPersistence", "deleteAllForOwner failed: ${e.message}")
-            }
-        }
+        opChannel.trySend(PersistenceOp.DeleteAllForOwner(ownerPubkey))
     }
 
     /** Remove every conversation involving [pubkey] (mute / block flow). */
     fun deleteConversationsWithPubkey(ownerPubkey: String, pubkey: String) {
         if (ownerPubkey.isBlank() || pubkey.isBlank()) return
-        scope.launch {
-            try {
-                val entities = box.query(DmMessageEntity_.ownerPubkey.equal(ownerPubkey))
-                    .build().use { it.find() }
-                val toRemove = entities.filter { it.conversationKey.split(",").contains(pubkey) }
-                if (toRemove.isNotEmpty()) box.remove(toRemove)
-            } catch (e: Exception) {
-                Log.w("DmPersistence", "deleteConversationsWithPubkey failed: ${e.message}")
-            }
-        }
+        opChannel.trySend(PersistenceOp.DeleteConversationsWithPubkey(ownerPubkey, pubkey))
     }
 
     /** Remove all persisted messages for a single dismissed conversation. */
     fun deleteConversation(ownerPubkey: String, convKey: String) {
         if (ownerPubkey.isBlank() || convKey.isBlank()) return
-        scope.launch {
-            try {
-                val entities = box.query(DmMessageEntity_.ownerPubkey.equal(ownerPubkey))
-                    .build().use { it.find() }
-                val toRemove = entities.filter { it.conversationKey == convKey }
-                if (toRemove.isNotEmpty()) box.remove(toRemove)
-            } catch (e: Exception) {
-                Log.w("DmPersistence", "deleteConversation failed: ${e.message}")
-            }
-        }
+        opChannel.trySend(PersistenceOp.DeleteConversation(ownerPubkey, convKey))
     }
 
     private fun toEntity(ownerPubkey: String, msg: DmMessage): DmMessageEntity {

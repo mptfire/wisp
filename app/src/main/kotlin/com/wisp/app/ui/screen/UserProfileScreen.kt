@@ -946,6 +946,7 @@ fun UserProfileScreen(
                                 isPinned = true,
                                 onDelete = { onDeleteEvent(event.id, event.kind) },
                                 isOwnEvent = event.pubkey == userPubkey,
+                                bypassContentFilterShield = true,
                                 translationState = pinnedTranslationState,
                                 onTranslate = { translationRepo?.translate(event.id, event.content) },
                                 autoTranslate = autoTranslate,
@@ -1388,6 +1389,7 @@ fun UserProfileScreen(
                                 onBlockAuthor = { onBlockUser?.invoke() },
                                 isFollowingAuthor = contactRepo.isFollowing(event.pubkey),
                                 isOwnEvent = event.pubkey == userPubkey,
+                                bypassContentFilterShield = true,
                                 nip05Repo = nip05Repo,
                                 onAddToList = { onAddNoteToList(event.id) },
                                 isInList = event.id in listedIds,
@@ -1473,6 +1475,7 @@ fun UserProfileScreen(
                                 isZapInProgress = event.id in zapInProgressIds,
                                 eventRepo = eventRepo,
                                 isOwnEvent = event.pubkey == userPubkey,
+                                bypassContentFilterShield = true,
                                 nip05Repo = nip05Repo,
                                 translationState = convTranslationState,
                                 onTranslate = { translationRepo?.translate(event.id, event.content) },
@@ -2881,13 +2884,15 @@ private fun ProfilePostRow(
             resolvedEmojis = resolvedEmojis,
             unicodeEmojis = unicodeEmojis,
             onOpenEmojiLibrary = onOpenEmojiLibrary,
-            noteActions = invoiceNoteActions
+            noteActions = invoiceNoteActions,
+            bypassContentFilterShield = true
         )
         return
     }
     PostCard(
         event = event,
         profile = if (repostPubkey != null) eventRepo?.getProfileData(event.pubkey) else profile,
+        bypassContentFilterShield = true,
         onReply = { onReply(event) },
         onProfileClick = { onNavigateToProfile?.invoke(event.pubkey) },
         onNavigateToProfile = onNavigateToProfile,

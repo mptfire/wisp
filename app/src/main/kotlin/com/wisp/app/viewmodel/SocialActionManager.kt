@@ -125,9 +125,11 @@ class SocialActionManager(
     private fun publishFollowEvent(event: NostrEvent) {
         val msg = ClientMessage.event(event)
         relayPool.sendToWriteRelays(msg)
-        // Also fan out kind:3 to default indexers so cross-client discovery stays immediately in sync.
-        for (url in com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS) {
-            relayPool.sendToRelayOrEphemeral(url, msg, write = true)
+        // Fan out kind:3 to default indexers only when write relays are configured (sync ran).
+        if (relayPool.getWriteRelayUrls().isNotEmpty()) {
+            for (url in com.wisp.app.relay.RelayConfig.DEFAULT_INDEXER_RELAYS) {
+                relayPool.sendToRelayOrEphemeral(url, msg, write = true)
+            }
         }
     }
 

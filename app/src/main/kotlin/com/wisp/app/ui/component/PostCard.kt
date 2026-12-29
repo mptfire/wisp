@@ -201,7 +201,8 @@ fun PostCard(
     modifier: Modifier = Modifier,
     showDivider: Boolean = true,
     startExpanded: Boolean = false,
-    selectable: Boolean = false
+    selectable: Boolean = false,
+    bypassContentFilterShield: Boolean = false
 ) {
     val displayName = remember(event.pubkey, profile?.displayString) {
         profile?.displayString
@@ -746,8 +747,10 @@ fun PostCard(
         }
         Spacer(Modifier.height(6.dp))
 
-        val filterReason = remember(event.id, event.pubkey) {
-            eventRepo?.getContentFilterReason(event)
+        val filterStateVer by eventRepo?.filterStateVersion?.collectAsState()
+            ?: remember { mutableIntStateOf(0) }
+        val filterReason = remember(event.id, event.pubkey, eventRepo, filterStateVer, bypassContentFilterShield) {
+            if (bypassContentFilterShield) null else eventRepo?.getContentFilterReason(event)
         }
         var filteredRevealed by remember(event.id) { mutableStateOf(false) }
 

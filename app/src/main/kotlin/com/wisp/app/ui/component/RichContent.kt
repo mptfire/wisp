@@ -1133,10 +1133,11 @@ fun QuotedNote(
 ) {
     val visibleEvent = rememberObservedEvent(eventRepo, eventId)
     val quotedVer by eventRepo.quotedEventVersion.collectAsState()
+    val filterStateVer by eventRepo.filterStateVersion.collectAsState()
     val rawEvent = remember(eventRepo, eventId, visibleEvent, quotedVer) {
         visibleEvent ?: eventRepo.peekRawEvent(eventId)
     }
-    val filterReason = remember(rawEvent?.id, rawEvent?.pubkey) {
+    val filterReason = remember(rawEvent?.id, rawEvent?.pubkey, eventRepo, filterStateVer) {
         rawEvent?.let { eventRepo.getContentFilterReason(it) }
     }
     var filteredQuoteRevealed by remember(eventId) { mutableStateOf(false) }
@@ -1269,7 +1270,8 @@ fun QuotedNote(
                     unicodeEmojis = effectiveActions.unicodeEmojisProvider(),
                     onOpenEmojiLibrary = effectiveActions.onOpenEmojiLibrary,
                     showDivider = false,
-                    quoteDepth = quoteDepth + 1
+                    quoteDepth = quoteDepth + 1,
+                    bypassContentFilterShield = true
                 )
             } else {
                 PostCard(
@@ -1316,7 +1318,8 @@ fun QuotedNote(
                     unicodeEmojis = effectiveActions.unicodeEmojisProvider(),
                     onOpenEmojiLibrary = effectiveActions.onOpenEmojiLibrary,
                     showDivider = false,
-                    quoteDepth = quoteDepth + 1
+                    quoteDepth = quoteDepth + 1,
+                    bypassContentFilterShield = true
                 )
             }
         }
@@ -1336,7 +1339,8 @@ fun QuotedNote(
                 onNoteClick = { effectiveNoteClick?.invoke(eventId) },
                 onProfileClick = {},
                 eventRepo = eventRepo,
-                showDivider = false
+                showDivider = false,
+                bypassContentFilterShield = true
             )
         }
     } else if (event != null) {
@@ -3007,11 +3011,14 @@ internal fun InlineVideoPlayerWithFullscreen(
                         }
                     }
                 } else if (visibleFraction <= 0f) {
-                    // Fully off-screen: release the player, keep the position.
+                    // Fully off-screen: release the player, reset inline mute so future autoplay is muted.
                     // Only clear userPaused when the user actually scrolled away, not during
                     // a feed refresh layout shift.
                     isNearViewport = false
-                    if (playerWanted) playerWanted = false
+                    if (playerWanted) {
+                        playerWanted = false
+                        isMuted = true
+                    }
                     if (!latestIsFeedScrolling) {
                         userPaused = false
                     }
@@ -3074,12 +3081,13 @@ internal fun InlineVideoPlayerWithFullscreen(
         val inFullScreen = activeFullScreen?.existingPlayer === player
         var wasInFullScreen by remember(url) { mutableStateOf(false) }
 
-        // Force PlayerView surface rebind when returning from fullscreen (same player reference no-ops in Media3).
+        // Force PlayerView surface rebind and sync mute state when returning from fullscreen.
         LaunchedEffect(inFullScreen, player, inlinePlayerView) {
             if (inFullScreen) {
                 wasInFullScreen = true
             } else if (wasInFullScreen) {
                 wasInFullScreen = false
+                isMuted = PipController.globalMuted.value
                 inlinePlayerView?.let { pv ->
                     pv.player = null
                     pv.player = player
@@ -3146,7 +3154,10 @@ internal fun InlineVideoPlayerWithFullscreen(
                 isMuted = nextMuted
                 PipController.setGlobalMuted(context, nextMuted)
             },
-            onVolumeChange = { PipController.setGlobalVolume(context, it) },
+            onVolumeChange = { vol ->
+                isMuted = vol <= 0.01f
+                PipController.setGlobalVolume(context, vol)
+            },
             onCycleSpeed = {
                 val next = VideoPlaybackSpeed.nextSpeed(playbackSpeed)
                 playbackSpeed = next
@@ -3180,6 +3191,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                 scope.launch { MediaDownloader.downloadMedia(context, url) }
             },
             onEnterPip = {
+                PipController.setGlobalMuted(context, isMuted)
                 PipController.enterPip(
                     url = url,
                     player = player,
@@ -3191,6 +3203,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                 )
             },
             onToggleFullScreen = {
+                PipController.setGlobalMuted(context, isMuted)
                 if (onFullScreen != null) {
                     val position = player.currentPosition
                     player.pause()

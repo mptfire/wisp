@@ -407,7 +407,22 @@ class V1320ScrupleDiscoveryAndNotifTest {
         val acctA = hex(71)
         val acctB = hex(72)
 
-        val outbox = ScrupleBearerOutbox(app)
+        // Production default (no AndroidKeyStore in Robolectric) must fail closed without writing plaintext XML.
+        val failClosedOutbox = ScrupleBearerOutbox(app)
+        failClosedOutbox.reload(acctA)
+        failClosedOutbox.record("scashAAQ_mem_only", 100L, "mem")
+        assertEquals(1, failClosedOutbox.entries.value.size)
+        assertEquals(
+            "Production fallback must never write plaintext tokens to SharedPreferences",
+            null,
+            app.getSharedPreferences("wisp_scruple_bearer_outbox_$acctA", android.content.Context.MODE_PRIVATE)
+                .getString("tokens_v1", null)
+        )
+
+        // With injected encrypted prefs stub, persistence + per-account isolation + token removal all work.
+        val outbox = ScrupleBearerOutbox(app) { name ->
+            app.getSharedPreferences("stub_enc_$name", android.content.Context.MODE_PRIVATE)
+        }
         outbox.reload(acctA)
         outbox.clear()
 

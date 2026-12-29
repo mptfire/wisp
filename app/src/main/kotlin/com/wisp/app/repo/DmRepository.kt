@@ -261,11 +261,13 @@ class DmRepository(
                 return
             }
             seenGiftWraps.put(msg.giftWrapId, msg.id)
-            // Honor dismissed conversations: old/replayed gift wraps stay suppressed while
-            // seenGiftWraps remembers their wrap ID; genuinely newer messages re-open the thread.
+            // Honor dismissed conversations: old/replayed incoming gift wraps stay suppressed while
+            // seenGiftWraps remembers their wrap ID; own newly sent messages or genuinely newer
+            // incoming messages re-open the thread cleanly.
             val dismissedAt = dismissedConversations[convKey]
             if (dismissedAt != null) {
-                if (msg.createdAt <= dismissedAt) {
+                val isOwnSent = myPubkey != null && msg.senderPubkey == myPubkey
+                if (!isOwnSent && msg.createdAt <= dismissedAt) {
                     return
                 } else {
                     dismissedConversations.remove(convKey)
@@ -422,6 +424,9 @@ class DmRepository(
      */
     fun initConversation(convKey: String, participants: List<String>) {
         synchronized(lock) {
+            if (dismissedConversations.remove(convKey) != null) {
+                persistConversationMaps()
+            }
             conversations.getOrPut(convKey) { mutableListOf() }
             conversationParticipants[convKey] = participants
         }
@@ -479,21 +484,27 @@ class DmRepository(
     fun dismissConversation(convKey: String) {
         val owner = myPubkey
         synchronized(lock) {
+            val nowSec = System.currentTimeMillis() / 1000L
             val latest = conversations[convKey]?.maxOfOrNull { it.createdAt } ?: 0L
-            val dismissedAt = maxOf(latest, System.currentTimeMillis() / 1000L)
+            // Clamp against excessive future clock skew on peer messages while covering normal messages.
+            val dismissedAt = maxOf(minOf(latest, nowSec + 5L), nowSec)
             dismissedConversations[convKey] = dismissedAt
             conversationLastReadAt[convKey] = dismissedAt
             persistConversationMaps()
 
             val removedMsgs = conversations.remove(convKey).orEmpty()
             conversationParticipants.remove(convKey)
-            val removedMsgIds = removedMsgs.mapTo(HashSet()) { it.id }
+            val removedRefIds = HashSet<String>(removedMsgs.size * 2)
             removedMsgs.forEach { msg ->
                 // Intentionally KEEP seenGiftWraps[msg.giftWrapId] so relay redelivery never re-decrypts!
-                if (msg.rumorId.isNotEmpty()) rumorIdIndex.remove(msg.rumorId)
+                removedRefIds.add(msg.id)
+                if (msg.rumorId.isNotEmpty()) {
+                    removedRefIds.add(msg.rumorId)
+                    rumorIdIndex.remove(msg.rumorId)
+                }
             }
-            if (removedMsgIds.isNotEmpty()) {
-                dmNotifItems.removeAll { it.referencedEventId in removedMsgIds }
+            if (removedRefIds.isNotEmpty()) {
+                dmNotifItems.removeAll { it.referencedEventId in removedRefIds }
                 dmNotifIds.clear()
                 dmNotifItems.forEach { dmNotifIds.add(it.id) }
                 val sorted = dmNotifItems.sortedByDescending { it.timestamp }

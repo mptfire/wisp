@@ -522,18 +522,24 @@ private fun DmListContent(
                     enableDismissFromStartToEnd = false,
                     enableDismissFromEndToStart = true,
                     backgroundContent = {
+                        val swiping = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.errorContainer)
+                                .background(
+                                    if (swiping) MaterialTheme.colorScheme.errorContainer
+                                    else Color.Transparent
+                                )
                                 .padding(horizontal = 20.dp),
                             contentAlignment = Alignment.CenterEnd
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Delete,
-                                contentDescription = "Remove conversation",
-                                tint = MaterialTheme.colorScheme.onErrorContainer
-                            )
+                            if (swiping) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Delete,
+                                    contentDescription = "Remove conversation",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
                         }
                     }
                 ) {
@@ -838,6 +844,14 @@ private fun ConversationRow(
     val lastMsg = convo.messages.lastOrNull()
     val rowBg = if (isUnread) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+            .let { tint ->
+                androidx.compose.ui.graphics.Color(
+                    red = tint.red * tint.alpha + MaterialTheme.colorScheme.background.red * (1f - tint.alpha),
+                    green = tint.green * tint.alpha + MaterialTheme.colorScheme.background.green * (1f - tint.alpha),
+                    blue = tint.blue * tint.alpha + MaterialTheme.colorScheme.background.blue * (1f - tint.alpha),
+                    alpha = 1f
+                )
+            }
     } else {
         MaterialTheme.colorScheme.background
     }
