@@ -1329,7 +1329,6 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 pendingAvailabilityIds.add(eventId)
                 dirty = true
             }
-            var wakeAddress = false
             val removedKey = synchronized(addressIndexLock) {
                 val k = addressIdIndex.remove(eventId)
                 if (k != null && addressIndex[k]?.id == eventId) {
@@ -1388,7 +1387,13 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     }
 
     fun getEvent(id: String): NostrEvent? {
-        val event = eventCache[id] ?: eventPersistence?.getEvent(id)?.also { eventCache[id] = it }
+        // trackIncoming on disk hydration so observeEvent/rememberObservedEvent collectors
+        // wake for ObjectBox-cached notes too — otherwise cold-boot notification previews
+        // that key off observeEvent hang forever (senior-dev follow-up to R3-2).
+        val event = eventCache[id] ?: eventPersistence?.getEvent(id)?.also {
+            eventCache[id] = it
+            trackIncoming(it)
+        }
         if (event != null && muteRepo?.isBlocked(event.pubkey) == true) return null
         return event
     }
@@ -2789,6 +2794,8 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         synchronized(addressIndexLock) {
             addressIndex.clear()
             addressIdIndex.clear()
+        }
+        synchronized(this) {
             pendingAvailabilityIds.clear()
             pendingAvailabilityAddresses.clear()
         }

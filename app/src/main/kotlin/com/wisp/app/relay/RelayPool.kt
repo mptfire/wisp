@@ -901,7 +901,7 @@ class RelayPool(
         val isEvent = message.startsWith("[\"EVENT\"")
         var sentCount = 0
         for (relay in relays) {
-            if (relay.config.write) {
+            if (relay.config.write && relay.config.url !in generalReadOnlyUrls) {
                 if (relay.send(message, queueIfDisconnected = queueIfDisconnected)) sentCount++
                 if (isEvent && appIsActive) healthTracker?.onEventSent(relay.config.url, message.length)
             }
@@ -928,7 +928,7 @@ class RelayPool(
      * write relays after the wait.
      */
     suspend fun ensureWriteRelaysConnected(timeoutMs: Long = 5000): Int {
-        val writeRelays = relays.filter { it.config.write }
+        val writeRelays = relays.filter { it.config.write && it.config.url !in generalReadOnlyUrls }
         val alreadyConnected = writeRelays.count { it.isConnected }
         if (alreadyConnected > 0) return alreadyConnected
 
