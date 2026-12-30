@@ -2,12 +2,18 @@ package com.wisp.app.repo
 
 import com.wisp.app.nostr.Nip05
 import com.wisp.app.nostr.Nip05Result
+import com.wisp.app.relay.HttpClientFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 enum class Nip05Status {
@@ -22,23 +28,50 @@ enum class Nip05Status {
 }
 
 class Nip05Repository {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val statusCache = ConcurrentHashMap<String, Nip05Status>()
     private val identifierCache = ConcurrentHashMap<String, String>()
+    private val clearnetSemaphore = Semaphore(8)
+    private val torSemaphore = Semaphore(3)
+    private val statusObservations = KeyedObservation<String, Nip05Status>(Any()) { pubkey ->
+        statusCache[pubkey] ?: Nip05Status.UNKNOWN
+    }
 
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version
 
+    init {
+        // Clear transient ERROR / stuck VERIFYING entries when Tor toggles so badges recover cleanly.
+        scope.launch {
+            HttpClientFactory.clientGeneration.drop(1).collect {
+                val clearedKeys = mutableListOf<String>()
+                statusCache.entries.removeIf { (pk, st) ->
+                    val drop = st == Nip05Status.ERROR || st == Nip05Status.VERIFYING
+                    if (drop) clearedKeys.add(pk)
+                    drop
+                }
+                if (clearedKeys.isNotEmpty()) {
+                    clearedKeys.forEach { statusObservations.publish(it) }
+                    _version.value++
+                }
+            }
+        }
+    }
+
     private val httpClient
-        get() = com.wisp.app.relay.HttpClientFactory.getNip05Client()
+        get() = HttpClientFactory.getNip05Client()
 
     fun clear() {
         statusCache.clear()
         identifierCache.clear()
+        statusObservations.publishAll()
         _version.value++
     }
 
     fun getStatus(pubkey: String): Nip05Status = statusCache[pubkey] ?: Nip05Status.UNKNOWN
+
+    /** Per-pubkey status stream to avoid global recomposition storms across feed cards. */
+    fun statusFlow(pubkey: String): Flow<Nip05Status> = statusObservations.observe(pubkey)
 
     /**
      * Called at render time. Returns cached result immediately or kicks off
@@ -65,16 +98,25 @@ class Nip05Repository {
     }
 
     private fun launchVerification(pubkey: String, nip05Identifier: String) {
+        if (statusCache.putIfAbsent(pubkey, Nip05Status.VERIFYING) == Nip05Status.VERIFYING) return
         statusCache[pubkey] = Nip05Status.VERIFYING
-        _version.value++
+        statusObservations.publish(pubkey)
 
         scope.launch {
-            val result = Nip05.verify(nip05Identifier, pubkey, httpClient)
+            val isTor = HttpClientFactory.isTorActive()
+            val sem = if (isTor) torSemaphore else clearnetSemaphore
+            val timeoutMs = if (isTor) 16_000L else 9_000L
+            val result = sem.withPermit {
+                withTimeoutOrNull(timeoutMs) {
+                    Nip05.verify(nip05Identifier, pubkey, httpClient)
+                } ?: Nip05Result.ERROR
+            }
             statusCache[pubkey] = when (result) {
                 Nip05Result.VERIFIED -> Nip05Status.VERIFIED
                 Nip05Result.MISMATCH -> Nip05Status.IMPERSONATOR
                 Nip05Result.ERROR -> Nip05Status.ERROR
             }
+            statusObservations.publish(pubkey)
             _version.value++
         }
     }

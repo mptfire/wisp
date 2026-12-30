@@ -431,8 +431,8 @@ class V1315ReleaseHardeningTest {
         val jsonBot = NostrEvent.create(kpBot.privkey, kpBot.pubkey, 1, """{"node":"x","status":"ok"}""", emptyList(), 1_700_000_002L)
         assertTrue(DeterministicSpamFilter.evaluate(jsonBot).isSpam)
 
-        // >5 stranger hashtags
-        val tagTags = (1..6).map { listOf("t", "tag$it") }
+        // 10+ stranger hashtags (aligned with Web threshold: 6-9 = +35, 10+ = +70)
+        val tagTags = (1..10).map { listOf("t", "tag$it") }
         val hashtagFlood = NostrEvent.create(kpBot.privkey, kpBot.pubkey, 1, "Check this out", tagTags, 1_700_000_003L)
         assertTrue(DeterministicSpamFilter.evaluate(hashtagFlood).isSpam)
 

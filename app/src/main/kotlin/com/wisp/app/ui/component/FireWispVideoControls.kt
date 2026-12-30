@@ -239,17 +239,25 @@ fun FireWispVideoOverlay(
     ) {
         // Gesture surface sits beneath visible controls so buttons consume clicks normally
         // and vertical feed flings in LazyColumn remain unintercepted.
+        // Live streams omit onDoubleTap so single taps toggle controls immediately without the 300ms double-tap delay.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(player, isLiveStream) {
-                    detectTapGestures(
-                        onTap = {
-                            showControls = !showControls
-                            interactionNonce++
-                        },
-                        onDoubleTap = { offset ->
-                            if (!isLiveStream) {
+                    if (isLiveStream) {
+                        detectTapGestures(
+                            onTap = {
+                                showControls = !showControls
+                                interactionNonce++
+                            }
+                        )
+                    } else {
+                        detectTapGestures(
+                            onTap = {
+                                showControls = !showControls
+                                interactionNonce++
+                            },
+                            onDoubleTap = { offset ->
                                 when (val zone = classifyTapSeekZone(offset.x, containerWidthPx)) {
                                     TapSeekZone.LEFT -> {
                                         val dur = player.duration.let {
@@ -287,37 +295,30 @@ fun FireWispVideoOverlay(
                                         interactionNonce++
                                     }
                                 }
-                            } else {
-                                latestOnTogglePlayPause()
-                                interactionNonce++
-                            }
-                        },
-                        onPress = {
-                            if (isLiveStream) {
-                                tryAwaitRelease()
-                                return@detectTapGestures
-                            }
-                            val savedSpeed = latestSpeed
-                            var triggered2x = false
-                            val holdJob = scope.launch {
-                                delay(380L)
-                                if (latestIsPlaying) {
-                                    triggered2x = true
-                                    hold2xActive = true
-                                    player.setPlaybackSpeed(2f)
+                            },
+                            onPress = {
+                                val savedSpeed = latestSpeed
+                                var triggered2x = false
+                                val holdJob = scope.launch {
+                                    delay(380L)
+                                    if (latestIsPlaying) {
+                                        triggered2x = true
+                                        hold2xActive = true
+                                        player.setPlaybackSpeed(2f)
+                                    }
+                                }
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    holdJob.cancel()
+                                    if (triggered2x) {
+                                        hold2xActive = false
+                                        player.setPlaybackSpeed(savedSpeed)
+                                    }
                                 }
                             }
-                            try {
-                                tryAwaitRelease()
-                            } finally {
-                                holdJob.cancel()
-                                if (triggered2x) {
-                                    hold2xActive = false
-                                    player.setPlaybackSpeed(savedSpeed)
-                                }
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
         )
 
@@ -407,9 +408,10 @@ fun FireWispVideoOverlay(
         }
 
         // Center transport row: [ Red Mini ] [ Big Yellow Play/Pause ] [ Fullscreen ]
-        // Applies uniformly to both Live Streams and inline videos in notes (replaces tiny corner icons).
-        val showCenterPlay = streamError == null && !isBuffering && (showInitialPlayButton || !isPlaying)
-        val showCenterRow = streamError == null && !isBuffering && (showControls || showCenterPlay)
+        // Keep tappable even during HLS buffering when controls are visible so taps aren't swallowed.
+        val wantsPlay = isPlaying || (isBuffering && player.playWhenReady)
+        val showCenterPlay = streamError == null && (showInitialPlayButton || !wantsPlay)
+        val showCenterRow = streamError == null && (showControls || (!isBuffering && showCenterPlay))
         if (showCenterRow) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

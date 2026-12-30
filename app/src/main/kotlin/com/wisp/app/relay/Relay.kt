@@ -221,6 +221,7 @@ class Relay(
                         isConnected = true
                         connectedAtMs = System.currentTimeMillis()
                         consecutiveDnsFailures.set(0)
+                        lastChallenge = null
                         onConnectionStateChanged?.invoke(true)
                         _connectionState.tryEmit(true)
                         drainPendingMessages(webSocket)
@@ -382,6 +383,7 @@ class Relay(
             Log.d("RLC", "[Relay] disconnect() ${config.url} | wasConnected=$wasConnected hasSocket=${ws != null}")
             isConnected = false
             webSocket = null
+            lastChallenge = null
             pendingReconnect?.cancel(false)
             pendingReconnect = null
             pendingReconnectJob?.cancel()
@@ -403,6 +405,7 @@ class Relay(
             val ws = webSocket
             isConnected = false
             webSocket = null
+            lastChallenge = null
             pendingReconnect?.cancel(false)
             pendingReconnect = null
             pendingReconnectJob?.cancel()

@@ -151,6 +151,8 @@ class DmListViewModel(app: Application) : AndroidViewModel(app) {
             if (repo.pendingDecryptCount.value == 0) return@launch
 
             repo.markDecryptingStart()
+            val retryCounts = mutableMapOf<String, Int>()
+            val deferredRetries = mutableListOf<DmRepository.PendingGiftWrap>()
             try {
                 while (true) {
                     val wrap = repo.takeNextPendingGiftWrap() ?: break
@@ -189,9 +191,17 @@ class DmListViewModel(app: Application) : AndroidViewModel(app) {
                             debugRumorJson = Nip17.rumorToJson(rumor)
                         )
                         repo.addMessage(msg, convKey)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (_: Exception) {
-                        // Individual wrap failed, continue with the rest
+                        // Re-queue transient remote-signer failures so wraps aren't lost for the session.
+                        val attempts = (retryCounts[wrap.event.id] ?: 0) + 1
+                        retryCounts[wrap.event.id] = attempts
+                        if (attempts <= 2) deferredRetries.add(wrap)
                     }
+                }
+                for (retryWrap in deferredRetries) {
+                    repo.addPendingGiftWrap(retryWrap.event, retryWrap.relayUrl)
                 }
             } finally {
                 repo.markDecryptingEnd()

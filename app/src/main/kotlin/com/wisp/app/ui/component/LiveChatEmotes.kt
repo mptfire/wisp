@@ -192,3 +192,68 @@ fun StandardLiveChatEmotePopup(
         }
     }
 }
+
+/**
+ * Non-blocking inline emote tray that renders below a composer toolbar/input bar
+ * instead of floating over the text field and obscuring what the user is typing.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun InlineEmotePickerTray(
+    onSelect: (String) -> Unit,
+    resolvedEmojis: Map<String, String> = emptyMap(),
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 2.dp,
+        modifier = modifier
+    ) {
+        FlowRow(
+            modifier = Modifier
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .heightIn(max = 180.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.Start,
+            verticalArrangement = Arrangement.Center
+        ) {
+            val orderedCustom = LinkedHashMap<String, String>()
+            com.wisp.app.repo.BuiltinEmotes.ANIMATED_PEPE_EMOTES.forEach { emote ->
+                orderedCustom[emote.shortcode] = resolvedEmojis[emote.shortcode] ?: emote.url
+            }
+            com.wisp.app.repo.BuiltinEmotes.FIREWISP_EMOTES.forEach { emote ->
+                orderedCustom.putIfAbsent(emote.shortcode, resolvedEmojis[emote.shortcode] ?: emote.url)
+            }
+            resolvedEmojis.entries.forEach { (shortcode, url) ->
+                orderedCustom.putIfAbsent(shortcode, url)
+            }
+            orderedCustom.entries.forEach { (shortcode, url) ->
+                if (url.startsWith("https://", ignoreCase = true)) {
+                    Box(
+                        modifier = Modifier
+                            .clickable { onSelect(":$shortcode:") }
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = url,
+                            contentDescription = ":$shortcode:",
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+            }
+            STANDARD_LIVE_CHAT_EMOTES.forEach { emoji ->
+                Box(
+                    modifier = Modifier
+                        .clickable { onSelect(emoji) }
+                        .padding(7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(text = emoji, fontSize = 21.sp)
+                }
+            }
+        }
+    }
+}

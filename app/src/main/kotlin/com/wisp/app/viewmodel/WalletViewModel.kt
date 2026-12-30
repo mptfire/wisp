@@ -427,9 +427,12 @@ class WalletViewModel(
                     result.fold(
                         onSuccess = { balanceMsats ->
                             _walletState.value = WalletState.Connected(balanceMsats)
+                            launch { loadTransactions() }
                         },
                         onFailure = { e ->
-                            _walletState.value = WalletState.Error(e.message ?: "Failed to fetch balance")
+                            if (_walletState.value !is WalletState.Connected) {
+                                _walletState.value = WalletState.Error(e.message ?: "Failed to fetch balance")
+                            }
                         }
                     )
                     launch { nwcRepo.fetchNodeInfo() }
@@ -465,7 +468,9 @@ class WalletViewModel(
                     _walletState.value = WalletState.Connected(balanceMsats)
                 },
                 onFailure = { e ->
-                    _walletState.value = WalletState.Error(e.message ?: "Failed to fetch balance")
+                    if (_walletState.value !is WalletState.Connected) {
+                        _walletState.value = WalletState.Error(e.message ?: "Failed to fetch balance")
+                    }
                 }
             )
         }

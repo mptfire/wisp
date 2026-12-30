@@ -1,6 +1,9 @@
 package com.wisp.app.repo
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,8 +149,14 @@ class InterfacePreferences(context: Context) {
     fun isDmLinkPreviewsEnabled(): Boolean = prefs.getBoolean("dm_link_previews_enabled", false)
     fun setDmLinkPreviewsEnabled(enabled: Boolean) = prefs.edit().putBoolean("dm_link_previews_enabled", enabled).apply()
 
-    fun isVideoAutoPlay(): Boolean = prefs.getBoolean("video_auto_play", true)
-    fun setVideoAutoPlay(enabled: Boolean) = prefs.edit().putBoolean("video_auto_play", enabled).apply()
+    fun isVideoAutoPlay(): Boolean = prefs.getBoolean("video_auto_load_v2", true)
+    fun setVideoAutoPlay(enabled: Boolean) = prefs.edit().putBoolean("video_auto_load_v2", enabled).apply()
+
+    fun isShowFeedReplies(): Boolean = prefs.getBoolean(KEY_SHOW_FEED_REPLIES, false)
+    fun setShowFeedReplies(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_FEED_REPLIES, enabled).apply()
+        getOrInitShowFeedRepliesFlow(prefs).value = enabled
+    }
 
     // Loop videos in the timeline and full-screen gallery. Not yet
     // round-tripped over NIP-78 to match iOS, which carries the same TODO.
@@ -161,10 +170,11 @@ class InterfacePreferences(context: Context) {
     fun setVideoVolume(volume: Float) =
         prefs.edit().putFloat("video_volume", volume.coerceIn(0f, 1f)).apply()
 
-    fun isMobileDataSaving(): Boolean = prefs.getBoolean("mobile_data_saving", false)
+    fun isMobileDataSaving(): Boolean = prefs.getBoolean(KEY_MOBILE_DATA_SAVING_AUTO, true)
     fun setMobileDataSaving(enabled: Boolean) {
-        prefs.edit().putBoolean("mobile_data_saving", enabled).apply()
+        prefs.edit().putBoolean(KEY_MOBILE_DATA_SAVING_AUTO, enabled).apply()
         getOrInitDataSavingFlow(prefs).value = enabled
+        recomputeEffectiveDataSaving()
     }
 
     fun isWalletInBottomBar(): Boolean = prefs.getBoolean("wallet_in_bottom_bar", false)
@@ -252,21 +262,94 @@ class InterfacePreferences(context: Context) {
          */
         const val KEY_NOTIFICATION_FEED_STYLE = "notification_feed_style"
         const val KEY_NOTIFICATIONS_GROUPED = "notifications_grouped"
+        const val KEY_MOBILE_DATA_SAVING_AUTO = "mobile_data_saving_auto_v2"
+        const val KEY_SHOW_FEED_REPLIES = "show_feed_replies"
 
         @Volatile
         private var _mobileDataSavingFlow: MutableStateFlow<Boolean>? = null
         @Volatile
         private var _mobileDataSavingReadOnlyFlow: StateFlow<Boolean>? = null
+        @Volatile
+        private var _meteredNetworkFlow: MutableStateFlow<Boolean>? = null
+        @Volatile
+        private var _effectiveDataSavingFlow: MutableStateFlow<Boolean>? = null
+        @Volatile
+        private var _effectiveDataSavingReadOnlyFlow: StateFlow<Boolean>? = null
+        @Volatile
+        private var _showFeedRepliesFlow: MutableStateFlow<Boolean>? = null
+        @Volatile
+        private var _showFeedRepliesReadOnlyFlow: StateFlow<Boolean>? = null
+
+        private fun getOrInitShowFeedRepliesFlow(prefs: android.content.SharedPreferences): MutableStateFlow<Boolean> {
+            return _showFeedRepliesFlow ?: synchronized(this) {
+                _showFeedRepliesFlow ?: MutableStateFlow(prefs.getBoolean(KEY_SHOW_FEED_REPLIES, false)).also {
+                    _showFeedRepliesFlow = it
+                    _showFeedRepliesReadOnlyFlow = it.asStateFlow()
+                }
+            }
+        }
+
+        fun showFeedRepliesFlow(context: Context): StateFlow<Boolean> {
+            _showFeedRepliesReadOnlyFlow?.let { return it }
+            val prefs = context.applicationContext.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
+            getOrInitShowFeedRepliesFlow(prefs)
+            return _showFeedRepliesReadOnlyFlow!!
+        }
 
         private fun getOrInitDataSavingFlow(prefs: android.content.SharedPreferences): MutableStateFlow<Boolean> {
             return _mobileDataSavingFlow ?: synchronized(this) {
-                _mobileDataSavingFlow ?: MutableStateFlow(prefs.getBoolean("mobile_data_saving", false)).also {
+                _mobileDataSavingFlow ?: MutableStateFlow(prefs.getBoolean(KEY_MOBILE_DATA_SAVING_AUTO, true)).also {
                     _mobileDataSavingFlow = it
                     _mobileDataSavingReadOnlyFlow = it.asStateFlow()
                 }
             }
         }
 
+        private fun ensureMeteredNetworkMonitor(context: Context): MutableStateFlow<Boolean> {
+            _meteredNetworkFlow?.let { return it }
+            return synchronized(this) {
+                _meteredNetworkFlow ?: run {
+                    val appCtx = context.applicationContext
+                    val cm = runCatching {
+                        appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    }.getOrNull()
+                    val initialMetered = runCatching { cm?.isActiveNetworkMetered == true }.getOrDefault(false)
+                    val flow = MutableStateFlow(initialMetered)
+                    _meteredNetworkFlow = flow
+                    if (cm != null) {
+                        runCatching {
+                            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                                override fun onAvailable(network: Network) {
+                                    val metered = runCatching { cm.isActiveNetworkMetered }.getOrDefault(false)
+                                    flow.value = metered
+                                    recomputeEffectiveDataSaving()
+                                }
+                                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                                    val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                                    flow.value = metered
+                                    recomputeEffectiveDataSaving()
+                                }
+                                override fun onLost(network: Network) {
+                                    val metered = runCatching { cm.isActiveNetworkMetered }.getOrDefault(false)
+                                    flow.value = metered
+                                    recomputeEffectiveDataSaving()
+                                }
+                            })
+                        }
+                    }
+                    flow
+                }
+            }
+        }
+
+        private fun recomputeEffectiveDataSaving() {
+            val eff = _effectiveDataSavingFlow ?: return
+            val prefEnabled = _mobileDataSavingFlow?.value ?: true
+            val isMetered = _meteredNetworkFlow?.value ?: false
+            eff.value = prefEnabled && isMetered
+        }
+
+        /** Setting preference flow (used in Settings UI). */
         fun mobileDataSavingFlow(context: Context): StateFlow<Boolean> {
             _mobileDataSavingReadOnlyFlow?.let { return it }
             val prefs = context.applicationContext.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
@@ -274,8 +357,32 @@ class InterfacePreferences(context: Context) {
             return _mobileDataSavingReadOnlyFlow!!
         }
 
-        /** Non-Context fast check for background coordinators (defaults false before flow init). */
-        fun isMobileDataSavingCached(): Boolean = _mobileDataSavingFlow?.value == true
+        /**
+         * Live effective Mobile Data Saving state: true ONLY when the Settings toggle is ON
+         * AND Android reports a metered network (mobile data / metered hotspot). Automatically
+         * switches off on unmetered Wi-Fi.
+         */
+        fun effectiveMobileDataSavingFlow(context: Context): StateFlow<Boolean> {
+            _effectiveDataSavingReadOnlyFlow?.let { return it }
+            return synchronized(this) {
+                _effectiveDataSavingReadOnlyFlow ?: run {
+                    val prefs = context.applicationContext.getSharedPreferences("wisp_settings", Context.MODE_PRIVATE)
+                    val prefFlow = getOrInitDataSavingFlow(prefs)
+                    val meteredFlow = ensureMeteredNetworkMonitor(context)
+                    val eff = MutableStateFlow(prefFlow.value && meteredFlow.value)
+                    _effectiveDataSavingFlow = eff
+                    _effectiveDataSavingReadOnlyFlow = eff.asStateFlow()
+                    _effectiveDataSavingReadOnlyFlow!!
+                }
+            }
+        }
+
+        /** Test/runtime helper for injecting metered state in unit tests. */
+        internal fun computeEffectiveDataSaving(prefEnabled: Boolean, isMeteredNetwork: Boolean): Boolean =
+            prefEnabled && isMeteredNetwork
+
+        /** Non-Context fast check for background coordinators (true only when actively saving on metered data). */
+        fun isMobileDataSavingCached(): Boolean = _effectiveDataSavingFlow?.value == true
 
         @Volatile
         private var _walletInBottomBarFlow: MutableStateFlow<Boolean>? = null
@@ -325,13 +432,18 @@ class InterfacePreferences(context: Context) {
             .remove("video_muted")
             .remove("video_volume")
             .remove("mobile_data_saving")
+            .remove(KEY_MOBILE_DATA_SAVING_AUTO)
+            .remove(KEY_SHOW_FEED_REPLIES)
+            .remove("video_auto_load_v2")
             .remove("wallet_in_bottom_bar")
             .remove("blockheight_tag_enabled")
             .remove("quick_zap_amount_fiat")
             .remove(KEY_NOTIFICATION_FEED_STYLE)
             .remove(KEY_NOTIFICATIONS_GROUPED)
             .apply()
-        getOrInitDataSavingFlow(prefs).value = false
+        getOrInitDataSavingFlow(prefs).value = true
+        recomputeEffectiveDataSaving()
+        getOrInitShowFeedRepliesFlow(prefs).value = false
         getOrInitWalletInBottomBarFlow(prefs).value = false
     }
 }

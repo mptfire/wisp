@@ -64,16 +64,16 @@ class VideoPlayerHelpersTest {
         prefs.reset()
 
         assertTrue(prefs.isVideoMutedByDefault())
-        assertFalse(prefs.isMobileDataSaving())
+        assertTrue(prefs.isMobileDataSaving())
 
         prefs.setVideoMutedByDefault(false)
-        prefs.setMobileDataSaving(true)
+        prefs.setMobileDataSaving(false)
         assertFalse(prefs.isVideoMutedByDefault())
-        assertTrue(prefs.isMobileDataSaving())
+        assertFalse(prefs.isMobileDataSaving())
 
         prefs.reset()
         assertTrue(prefs.isVideoMutedByDefault())
-        assertFalse(prefs.isMobileDataSaving())
+        assertTrue(prefs.isMobileDataSaving())
     }
 
     @Test

@@ -1132,11 +1132,11 @@ fun QuotedNote(
     quoteDepth: Int = 0
 ) {
     val visibleEvent = rememberObservedEvent(eventRepo, eventId)
-    val quotedVer by eventRepo.quotedEventVersion.collectAsState()
+    val observedRaw by remember(eventRepo, eventId) {
+        eventRepo.observeRawEvent(eventId)
+    }.collectAsState(initial = eventRepo.peekRawEvent(eventId))
     val filterStateVer by eventRepo.filterStateVersion.collectAsState()
-    val rawEvent = remember(eventRepo, eventId, visibleEvent, quotedVer) {
-        visibleEvent ?: eventRepo.peekRawEvent(eventId)
-    }
+    val rawEvent = visibleEvent ?: observedRaw
     val filterReason = remember(rawEvent?.id, rawEvent?.pubkey, eventRepo, filterStateVer) {
         rawEvent?.let { eventRepo.getContentFilterReason(it) }
     }
@@ -2741,8 +2741,12 @@ internal fun InlineVideoPlayerWithFullscreen(
     var videoAspectRatio by remember(url) { mutableFloatStateOf(parseAspectRatio(meta.dimension) ?: (16f / 9f)) }
     // Inline feed videos ALWAYS start muted on auto-load (regardless of whether the user
     // previously unmuted another video), unless reclaiming an active PiP session.
-    var isMuted by remember(url) {
-        mutableStateOf(if (PipController.hasPendingReclaim(url)) PipController.globalMuted.value else true)
+    // Deliberately opened live streams start UNMUTED so audio plays immediately.
+    var isMuted by remember(url, isLiveStream) {
+        mutableStateOf(
+            if (PipController.hasPendingReclaim(url)) PipController.globalMuted.value
+            else !isLiveStream
+        )
     }
     val videoVolume by PipController.globalVolume.collectAsState()
     var userPaused by remember(url) { mutableStateOf(false) }
@@ -2766,14 +2770,16 @@ internal fun InlineVideoPlayerWithFullscreen(
     // (or after an explicit tap); scrolling fully off-screen releases it
     // and remembers the position.
     var isNearViewport by remember(url) { mutableStateOf(false) }
-    var playerWanted by remember(url) { mutableStateOf(PipController.hasPendingReclaim(url)) }
-    var playOnCreate by remember(url) { mutableStateOf(false) }
+    var playerWanted by remember(url, isLiveStream) {
+        mutableStateOf(isLiveStream || PipController.hasPendingReclaim(url))
+    }
+    var playOnCreate by remember(url, isLiveStream) { mutableStateOf(isLiveStream) }
     var resumePositionMs by remember(url) { mutableLongStateOf(0L) }
     var exoPlayer by remember(url) { mutableStateOf<ExoPlayer?>(null) }
     val isFeedScrolling = LocalIsFeedScrolling.current
     val latestIsFeedScrolling by androidx.compose.runtime.rememberUpdatedState(isFeedScrolling)
     val latestAutoPlay by androidx.compose.runtime.rememberUpdatedState(
-        mediaSettings.videoAutoPlay && !mediaSettings.mobileDataSaving
+        isLiveStream || (mediaSettings.videoAutoPlay && !mediaSettings.mobileDataSaving)
     )
 
     LaunchedEffect(url, pipState?.url) {
@@ -2788,11 +2794,12 @@ internal fun InlineVideoPlayerWithFullscreen(
     // feed refreshes never spin up codecs or auto-play videos unexpectedly.
     // Set playOnCreate=true alongside playerWanted=true so newly prepared muted
     // players start immediately instead of waiting for another layout pass.
-    LaunchedEffect(url, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, mediaSettings.mobileDataSaving, userPaused) {
-        if (isNearViewport && !isFeedScrolling && mediaSettings.videoAutoPlay && !mediaSettings.mobileDataSaving && !userPaused) {
-            delay(250)
+    LaunchedEffect(url, isLiveStream, isNearViewport, isFeedScrolling, mediaSettings.videoAutoPlay, mediaSettings.mobileDataSaving, userPaused) {
+        val shouldAutoStart = isLiveStream || (mediaSettings.videoAutoPlay && !mediaSettings.mobileDataSaving)
+        if (isNearViewport && !isFeedScrolling && shouldAutoStart && !userPaused) {
+            if (!isLiveStream) delay(250)
             val current = activeVideoUrl.value
-            if (current == null || current == url) {
+            if (isLiveStream || current == null || current == url) {
                 playOnCreate = true
                 playerWanted = true
             }
@@ -3015,7 +3022,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                     // Only clear userPaused when the user actually scrolled away, not during
                     // a feed refresh layout shift.
                     isNearViewport = false
-                    if (playerWanted) {
+                    if (!isLiveStream && playerWanted) {
                         playerWanted = false
                         isMuted = true
                     }
@@ -3126,7 +3133,7 @@ internal fun InlineVideoPlayerWithFullscreen(
             qualityOptions = qualityOptions,
             selectedQualityHeight = selectedQualityHeight,
             streamError = streamError,
-            showInitialPlayButton = !mediaSettings.videoAutoPlay && !isPlaying,
+            showInitialPlayButton = !isLiveStream && !mediaSettings.videoAutoPlay && !isPlaying,
             onRetryStream = {
                 retryCount = 0
                 streamError = null
@@ -3134,7 +3141,7 @@ internal fun InlineVideoPlayerWithFullscreen(
                 player.play()
             },
             onTogglePlayPause = {
-                if (player.isPlaying) {
+                if (player.isPlaying || player.playWhenReady) {
                     userPaused = true
                     player.pause()
                 } else {

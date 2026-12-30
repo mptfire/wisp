@@ -135,8 +135,8 @@ import com.wisp.app.repo.ProfileRepository
 import com.wisp.app.repo.PowPreferences
 import com.wisp.app.R
 import com.wisp.app.ui.component.EmojiShortcodePopup
+import com.wisp.app.ui.component.InlineEmotePickerTray
 import com.wisp.app.ui.component.LiveBlockHeightClock
-import com.wisp.app.ui.component.StandardLiveChatEmotePopup
 import com.wisp.app.ui.component.AltTextEditorDialog
 import com.wisp.app.ui.component.EmojiVisualTransformation
 import com.wisp.app.ui.component.MentionOutputTransformation
@@ -461,34 +461,16 @@ fun ComposeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box {
-                            IconButton(
-                                onClick = { showGalleryEmotePicker = true },
-                                enabled = countdownSeconds == null
-                            ) {
-                                Icon(
-                                    Icons.Outlined.SentimentSatisfied,
-                                    contentDescription = stringResource(R.string.cd_insert_emoji),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (showGalleryEmotePicker) {
-                                StandardLiveChatEmotePopup(
-                                    resolvedEmojis = resolvedEmojis,
-                                    onSelect = { emoji ->
-                                        val text = content.text
-                                        val start = content.selection.start.coerceIn(0, text.length)
-                                        val end = content.selection.end.coerceIn(start, text.length)
-                                        val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
-                                        val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
-                                        val updated = text.substring(0, start) + insert + text.substring(end)
-                                        val nextCursor = start + insert.length
-                                        viewModel.updateContent(TextFieldValue(updated, androidx.compose.ui.text.TextRange(nextCursor)))
-                                        showGalleryEmotePicker = false
-                                    },
-                                    onDismiss = { showGalleryEmotePicker = false }
-                                )
-                            }
+                        IconButton(
+                            onClick = { showGalleryEmotePicker = !showGalleryEmotePicker },
+                            enabled = countdownSeconds == null
+                        ) {
+                            Icon(
+                                Icons.Outlined.SentimentSatisfied,
+                                contentDescription = stringResource(R.string.cd_insert_emoji),
+                                tint = if (showGalleryEmotePicker) MaterialTheme.colorScheme.primary
+                                       else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         IconButton(onClick = {
@@ -521,6 +503,30 @@ fun ComposeScreen(
                         }
 
                         Spacer(Modifier.weight(1f))
+                    }
+
+                    AnimatedVisibility(
+                        visible = showGalleryEmotePicker,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        InlineEmotePickerTray(
+                            resolvedEmojis = resolvedEmojis,
+                            onSelect = { emoji ->
+                                val text = content.text
+                                val start = content.selection.start.coerceIn(0, text.length)
+                                val end = content.selection.end.coerceIn(start, text.length)
+                                val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
+                                val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
+                                val updated = text.substring(0, start) + insert + text.substring(end)
+                                val nextCursor = start + insert.length
+                                viewModel.updateContent(TextFieldValue(updated, androidx.compose.ui.text.TextRange(nextCursor)))
+                                showGalleryEmotePicker = false
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        )
                     }
 
                     // NSFW feedback banner
@@ -664,13 +670,30 @@ fun ComposeScreen(
                                 }
                                 if (it.content.isNotBlank()) {
                                     Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = if (replyExpanded) it.content
-                                            else it.content.take(140) + if (it.content.length > 140) "..." else "",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = if (replyExpanded) Int.MAX_VALUE else 2
-                                    )
+                                    if (replyExpanded && eventRepo != null) {
+                                        RichContent(
+                                            content = it.content,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            emojiMap = remember(it.id) { com.wisp.app.nostr.Nip30.parseEmojiTags(it) },
+                                            eventRepo = eventRepo,
+                                            quoteDepth = 1
+                                        )
+                                    } else {
+                                        val cleanReplyPreview = remember(it.id, it.content) {
+                                            it.content
+                                                .replace(Regex("nostr:[a-z0-9]+", RegexOption.IGNORE_CASE), "[quoted note]")
+                                                .replace(Regex("\\s+"), " ")
+                                                .trim()
+                                        }
+                                        Text(
+                                            text = cleanReplyPreview.take(140) + if (cleanReplyPreview.length > 140) "..." else "",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -857,34 +880,16 @@ fun ComposeScreen(
                             )
                         }
 
-                        Box {
-                            IconButton(
-                                onClick = { showComposeEmotePicker = true },
-                                enabled = countdownSeconds == null
-                            ) {
-                                Icon(
-                                    Icons.Outlined.SentimentSatisfied,
-                                    contentDescription = stringResource(R.string.cd_insert_emoji),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (showComposeEmotePicker) {
-                                StandardLiveChatEmotePopup(
-                                    resolvedEmojis = resolvedEmojis,
-                                    onSelect = { emoji ->
-                                        val text = content.text
-                                        val start = content.selection.start.coerceIn(0, text.length)
-                                        val end = content.selection.end.coerceIn(start, text.length)
-                                        val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
-                                        val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
-                                        val updated = text.substring(0, start) + insert + text.substring(end)
-                                        val nextCursor = start + insert.length
-                                        viewModel.updateContent(TextFieldValue(updated, androidx.compose.ui.text.TextRange(nextCursor)))
-                                        showComposeEmotePicker = false
-                                    },
-                                    onDismiss = { showComposeEmotePicker = false }
-                                )
-                            }
+                        IconButton(
+                            onClick = { showComposeEmotePicker = !showComposeEmotePicker },
+                            enabled = countdownSeconds == null
+                        ) {
+                            Icon(
+                                Icons.Outlined.SentimentSatisfied,
+                                contentDescription = stringResource(R.string.cd_insert_emoji),
+                                tint = if (showComposeEmotePicker) MaterialTheme.colorScheme.primary
+                                       else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         IconButton(onClick = {
@@ -944,6 +949,31 @@ fun ComposeScreen(
                         }
 
                         Spacer(Modifier.weight(1f))
+                    }
+
+                    // Non-blocking inline emote tray directly beneath the toolbar
+                    AnimatedVisibility(
+                        visible = showComposeEmotePicker,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        InlineEmotePickerTray(
+                            resolvedEmojis = resolvedEmojis,
+                            onSelect = { emoji ->
+                                val text = content.text
+                                val start = content.selection.start.coerceIn(0, text.length)
+                                val end = content.selection.end.coerceIn(start, text.length)
+                                val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
+                                val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
+                                val updated = text.substring(0, start) + insert + text.substring(end)
+                                val nextCursor = start + insert.length
+                                viewModel.updateContent(TextFieldValue(updated, androidx.compose.ui.text.TextRange(nextCursor)))
+                                showComposeEmotePicker = false
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        )
                     }
 
                     // Uploading indicator on its own line as a capsule pill, so
@@ -1235,9 +1265,13 @@ fun ComposeScreen(
                         previewTopOffsetPx = coords.positionInParent().y.toInt()
                     })
 
-                    // Live preview
+                    // Live preview (visible once user enters content/poll options; also visible
+                    // while keyboard is open when custom :shortcode: emotes or nostr: refs are present)
+                    val hasRichPreviewContent = content.text.contains(':') || content.text.contains("nostr:") || content.text.contains("http")
                     AnimatedVisibility(
-                        visible = !imeVisible && (content.text.isNotBlank() || (pollEnabled && pollOptions.any { it.isNotBlank() })) && eventRepo != null
+                        visible = (content.text.isNotBlank() || (pollEnabled && pollOptions.any { it.isNotBlank() })) &&
+                            (!imeVisible || hasRichPreviewContent) &&
+                            eventRepo != null
                     ) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),

@@ -257,9 +257,11 @@ object HttpClientFactory {
     fun getShortTimeoutClient(): OkHttpClient {
         shortTimeoutClient?.let { return it }
         return synchronized(this) {
+            val tor = isTorActive()
             shortTimeoutClient ?: createHttpClient(
-                connectTimeoutSeconds = 5,
-                readTimeoutSeconds = 5
+                connectTimeoutSeconds = if (tor) 12 else 5,
+                readTimeoutSeconds = if (tor) 12 else 5,
+                callTimeoutSeconds = if (tor) 16 else 8
             ).also { shortTimeoutClient = it }
         }
     }
@@ -270,9 +272,11 @@ object HttpClientFactory {
     fun getNip05Client(): OkHttpClient {
         nip05Client?.let { return it }
         return synchronized(this) {
+            val tor = isTorActive()
             nip05Client ?: createHttpClient(
-                connectTimeoutSeconds = if (isTorActive()) 12 else 5,
-                readTimeoutSeconds = if (isTorActive()) 15 else 10
+                connectTimeoutSeconds = if (tor) 12 else 5,
+                readTimeoutSeconds = if (tor) 15 else 8,
+                callTimeoutSeconds = if (tor) 16 else 9
             ).also { nip05Client = it }
         }
     }
@@ -399,6 +403,7 @@ object HttpClientFactory {
         connectTimeoutSeconds: Long = 10,
         readTimeoutSeconds: Long = 10,
         writeTimeoutSeconds: Long = 0,
+        callTimeoutSeconds: Long = 0,
         followRedirects: Boolean = true
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
@@ -409,6 +414,9 @@ object HttpClientFactory {
 
         if (writeTimeoutSeconds > 0) {
             builder.writeTimeout(writeTimeoutSeconds, TimeUnit.SECONDS)
+        }
+        if (callTimeoutSeconds > 0) {
+            builder.callTimeout(callTimeoutSeconds, TimeUnit.SECONDS)
         }
 
         return track(builder.build())

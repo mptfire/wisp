@@ -79,8 +79,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     }
     private val pendingAvailabilityIds = mutableSetOf<String>()
     private val pendingAvailabilityAddresses = mutableSetOf<String>()
-    private val eventObservations = KeyedObservation<String, NostrEvent?>(this, ::peekEvent)
-    private val addressObservations = KeyedObservation<String, NostrEvent?>(this, ::addressSnapshot)
+    private val eventObservations = KeyedObservation<String, NostrEvent?>(Any(), ::peekEvent)
+    private val rawEventObservations = KeyedObservation<String, NostrEvent?>(Any(), ::peekRawEvent)
+    private val addressObservations = KeyedObservation<String, NostrEvent?>(Any(), ::addressSnapshot)
+    private val userStatusObservations = KeyedObservation<String, String?>(Any(), ::getUserStatus)
+    private val pendingZapReceiptsByRecipient = ConcurrentHashMap<String, MutableList<NostrEvent>>()
+    @Volatile var showRepliesInFeed: Boolean = false
     @Volatile private var closed = false
     private val seenEventIds = ConcurrentHashMap.newKeySet<String>()  // thread-safe dedup that doesn't evict
 
@@ -173,7 +177,18 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             userStatusCache.remove(event.pubkey)
         }
         userStatusTimestamps[event.pubkey] = event.created_at
+        userStatusObservations.publish(event.pubkey)
         _statusVersion.value++
+    }
+
+    /** Per-pubkey NIP-38 user status stream (avoids global statusVersion recomposition storms). */
+    fun statusFlow(pubkey: String): Flow<String?> = userStatusObservations.observe(pubkey)
+
+    fun applyShowRepliesInFeed(enabled: Boolean) {
+        if (showRepliesInFeed == enabled) return
+        showRepliesInFeed = enabled
+        resetFeedDisplay()
+        rebuildFeedFromCache()
     }
 
     private val feedList = mutableListOf<NostrEvent>()
@@ -327,9 +342,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     // visible card. Flushed in the same 50ms window as the global category counters —
     // only events actually touched by the window are bumped.
     private var observationVersion = 1
-    private val eventVersionFlows = KeyedObservation<String, Int>(this) { observationVersion }
+    private val eventVersionFlows = KeyedObservation<String, Int>(Any()) { observationVersion }
     private val pendingEventVersionIds = ConcurrentHashMap.newKeySet<String>()
-    private val profileVersionFlows = KeyedObservation<String, Int>(this) { observationVersion }
+    private val profileVersionFlows = KeyedObservation<String, Int>(Any()) { observationVersion }
     private val pendingProfileVersionKeys = ConcurrentHashMap.newKeySet<String>()
 
     fun currentObservationVersion(): Int = observationVersion
@@ -381,7 +396,11 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         return authors.any { isTrustedReposter(it) }
     }
 
-    /** Returns the moderation/filter reason for [event], or null if it should display normally. */
+    /**
+     * Returns the moderation/filter reason for [event], or null if it should display normally.
+     * Fast-path safe for UI composition: uses cached spam verdicts + deterministic rules
+     * without running synchronous ML inference on the main thread.
+     */
     fun getContentFilterReason(event: NostrEvent): FilteredContentReason? {
         if (event.pubkey == currentUserPubkey) return null
         if (muteRepo?.isBlocked(event.pubkey) == true) return FilteredContentReason.BLOCKED
@@ -389,9 +408,26 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (isWotFiltered(event.pubkey, event.kind)) return FilteredContentReason.WOT
         if ((event.kind == 1 || event.kind == 20 || event.kind == 21 || event.kind == 22 ||
                 event.kind == 30023 || event.kind == Nip88.KIND_POLL || event.kind == Nip69.KIND_ZAP_POLL) &&
-            isFeedAuthorSpamFiltered(event)
+            isFeedAuthorSpamFilteredFast(event)
         ) return FilteredContentReason.SPAM
         return null
+    }
+
+    /** Non-blocking spam check for UI composition (deterministic heuristics + cached ML score only). */
+    private fun isFeedAuthorSpamFilteredFast(event: NostrEvent, threshold: Float = 0.7f): Boolean {
+        if (safetyPrefs?.spamFilterEnabled?.value != true) return false
+        if (event.pubkey == currentUserPubkey) return false
+        if (contactRepo?.isFollowing(event.pubkey) == true) return false
+        if (safetyPrefs?.isSpamSafelisted(event.pubkey) == true) return false
+        val deterministic = com.wisp.app.ml.DeterministicSpamFilter.evaluate(
+            event = event,
+            myPubkey = currentUserPubkey,
+            isFollowing = { contactRepo?.isFollowing(it) == true },
+            seenContentAuthors = spamSeenContentAuthors
+        )
+        if (deterministic.isSpam) return true
+        val cached = spamAuthorCache?.get(event.pubkey, 0) ?: return false
+        return cached >= threshold
     }
 
     /**
@@ -401,34 +437,23 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
      */
     fun observeEvent(id: String): Flow<NostrEvent?> = eventObservations.observe(id)
 
+    /** Reactive raw-event observation bypassing block/mute visibility (for QuotedNote shields). */
+    fun observeRawEvent(id: String): Flow<NostrEvent?> = rawEventObservations.observe(id)
+
     /** Reactive addressable-event observation keyed by kind:author:d-tag. */
     fun observeAddressableEvent(kind: Int, author: String, dTag: String): Flow<NostrEvent?> =
         addressObservations.observe(addressKey(kind, author, dTag))
 
-    /** Newest visible event for [key], from the capped index or still in [eventCache]. */
+    /** Newest visible event for [key] from the capped O(1) index (never scans eventCache under lock). */
     private fun addressSnapshot(key: String): NostrEvent? {
-        addressIndex[key]?.takeIf(::isVisible)?.let { return it }
-        val parts = key.split(":", limit = 3)
-        if (parts.size < 3) return null
-        val kind = parts[0].toIntOrNull() ?: return null
-        val author = parts[1]
-        if (muteRepo?.isBlocked(author) == true) return null
-        val dTag = parts[2]
-        var best: NostrEvent? = null
-        for (event in eventCache.values) {
-            if (event.kind != kind || event.pubkey != author || !isVisible(event)) continue
-            val eventDTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "d" }?.get(1) ?: ""
-            if (eventDTag != dTag) continue
-            if (best == null || best.created_at <= event.created_at) best = event
-        }
-        return best
+        return synchronized(this) { addressIndex[key] }?.takeIf(::isVisible)
     }
 
-    /** Index the newest event per address (capped) and wake collectors. Takes the repository lock. */
+    /** Index the newest event per address (capped) and wake collectors. */
     private fun trackIncoming(event: NostrEvent) {
         var dirty = false
         synchronized(this) {
-            if (eventObservations.hasCollectors(event.id)) {
+            if (eventObservations.hasCollectors(event.id) || rawEventObservations.hasCollectors(event.id)) {
                 pendingAvailabilityIds.add(event.id)
                 dirty = true
             }
@@ -454,7 +479,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (pendingAvailabilityIds.isNotEmpty()) {
             val drained = pendingAvailabilityIds.toSet()
             pendingAvailabilityIds.clear()
-            for (id in drained) eventObservations.publish(id)
+            for (id in drained) {
+                eventObservations.publish(id)
+                rawEventObservations.publish(id)
+            }
         }
         if (pendingAvailabilityAddresses.isNotEmpty()) {
             val drained = pendingAvailabilityAddresses.toSet()
@@ -466,7 +494,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     /** Publish current (post-change) snapshots to all availability observers. */
     private fun republishAvailability() = synchronized(this) {
         eventObservations.publishAll()
+        rawEventObservations.publishAll()
         addressObservations.publishAll()
+        userStatusObservations.publishAll()
     }
 
     /** Cancel internal emission jobs and complete all observation Flows. */
@@ -475,7 +505,9 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         closed = true
         scope.cancel()
         eventObservations.close()
+        rawEventObservations.close()
         addressObservations.close()
+        userStatusObservations.close()
         eventVersionFlows.close()
         profileVersionFlows.close()
     }
@@ -682,12 +714,13 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                     profileDirty = true
                     markProfileVersionDirty(event.pubkey)
                     updateAccountRegistryIfKnownAccount(event.pubkey, updated)
+                    drainPendingZapReceiptsFor(event.pubkey)
                 }
             }
             1 -> {
-                // Only show root notes in feed, not replies
+                // Respect user's Feed Replies setting (default off).
                 val isReply = Nip10.isReply(event)
-                if (!isReply) {
+                if (!isReply || showRepliesInFeed) {
                     if (event.pubkey == currentUserPubkey || contactRepo?.isFollowing(event.pubkey) == true) {
                         tagForYouSource(event.id, ForYouSource.FOLLOWS)
                     }
@@ -728,7 +761,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                             eventCache[inner.id] = inner
                             trackIncoming(inner)
                         }
-                        if (!isReply) {
+                        if (!isReply || showRepliesInFeed) {
                             val wasVisibleInFiltered = synchronized(feedList) { inner.id in filteredFeedIds }
                             val alreadyInFeed = synchronized(feedList) { inner.id in feedIds }
                             if (reposterIsTrusted) {
@@ -796,8 +829,15 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             7 -> addReaction(event)
             30315 -> processUserStatus(event)
             9735 -> {
-                val cachedExpected = expectedZapAuthorCachedOrSchedule(event) ?: return
-                processVerifiedZapReceipt(event, cachedExpected)
+                val cachedExpected = expectedZapAuthorCachedOrSchedule(event)
+                if (cachedExpected != null) {
+                    processVerifiedZapReceipt(event, cachedExpected)
+                } else {
+                    val recipient = event.tags.firstOrNull { it.size >= 2 && it[0] == "p" }?.get(1)
+                    if (recipient != null && getProfileData(recipient) == null) {
+                        queuePendingZapReceipt(recipient, event)
+                    }
+                }
             }
             com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG -> {
                 val updated = profileRepo?.updateScrupleConfigFromEvent(event)
@@ -1071,12 +1111,15 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 }
                 return  // already in feed (O(1) dedup before author cap check)
             }
-            // Option 1: Cap unfollowed authors (including 2nd-degree WoT) to at most 2 notes
+            // Cap unfollowed authors (including 2nd-degree WoT) to at most 2 notes
             // in the rolling feed so chatterboxes cannot flood Extended / For You feeds.
-            // Self and direct follows remain uncapped.
+            // Self, direct follows, active NIP-51 list members, and trusted reposts remain uncapped.
             val isDirectFollowOrSelf = event.pubkey == currentUserPubkey ||
                 contactRepo?.isFollowing(event.pubkey) == true
-            if (fromFeed && contactRepo != null && !isDirectFollowOrSelf) {
+            val isActiveListMember = _authorFilter.value?.let { event.pubkey in it } == true
+            if (fromFeed && contactRepo != null && !isDirectFollowOrSelf && !isActiveListMember &&
+                !isTrustedReposterPresent(event.id)
+            ) {
                 if (feedList.count { it.pubkey == event.pubkey } >= MAX_UNFOLLOWED_NOTES_PER_FEED) {
                     return
                 }
@@ -1130,13 +1173,14 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     }
 
     /**
-     * Returns the user's own open (or recently closed within [includeRecentlyClosedSec])
-     * NIP-88 / NIP-69 polls sorted newest-first for the Notifications pinned poll card.
+     * Returns the user's own currently-active NIP-88 / NIP-69 polls sorted newest-first
+     * for the Notifications pinned poll section (capped to 2 cards so notifications stay visible).
+     * Timed polls stay pinned strictly while active (nowSec < endsAt); undated polls pin for at most 24h.
      */
     fun getOwnRecentPolls(
         pubkey: String,
         nowSec: Long = System.currentTimeMillis() / 1000L,
-        includeRecentlyClosedSec: Long = 24 * 3600L
+        undatedMaxAgeSec: Long = 24 * 3600L
     ): List<NostrEvent> {
         return eventCache.values
             .asSequence()
@@ -1146,17 +1190,17 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 when (ev.kind) {
                     Nip88.KIND_POLL -> {
                         val endsAt = Nip88.parseEndsAt(ev)
-                        endsAt == null || endsAt >= nowSec - includeRecentlyClosedSec
+                        if (endsAt != null) nowSec < endsAt else ev.created_at >= nowSec - undatedMaxAgeSec
                     }
                     Nip69.KIND_ZAP_POLL -> {
                         val closedAt = Nip69.parseClosedAt(ev)
-                        closedAt == null || closedAt >= nowSec - includeRecentlyClosedSec
+                        if (closedAt != null) nowSec < closedAt else ev.created_at >= nowSec - undatedMaxAgeSec
                     }
                     else -> false
                 }
             }
             .sortedByDescending { it.created_at }
-            .take(5)
+            .take(2)
             .toList()
     }
 
@@ -1209,11 +1253,36 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 profileDirty = true
                 markProfileVersionDirty(event.pubkey)
                 updateAccountRegistryIfKnownAccount(event.pubkey, updated)
+                drainPendingZapReceiptsFor(event.pubkey)
             }
         }
         // NIP-38: process user status in cacheEvent path too (addEvent dedup may skip it)
         if (event.kind == 30315) processUserStatus(event)
-        _quotedEventVersion.value++
+        if (event.kind == Nip88.KIND_POLL || event.kind == Nip69.KIND_ZAP_POLL) {
+            _quotedEventVersion.value++
+        }
+    }
+
+    private fun queuePendingZapReceipt(recipient: String, receipt: NostrEvent) {
+        if (pendingZapReceiptsByRecipient.size >= 500 && !pendingZapReceiptsByRecipient.containsKey(recipient)) return
+        val list = pendingZapReceiptsByRecipient.computeIfAbsent(recipient) {
+            java.util.Collections.synchronizedList(mutableListOf())
+        }
+        synchronized(list) {
+            if (list.size < 20 && list.none { it.id == receipt.id }) {
+                list.add(receipt)
+            }
+        }
+    }
+
+    private fun drainPendingZapReceiptsFor(pubkey: String) {
+        val queued = pendingZapReceiptsByRecipient.remove(pubkey) ?: return
+        val snapshot = synchronized(queued) { queued.toList() }
+        if (snapshot.isEmpty()) return
+        for (receipt in snapshot) {
+            val expected = expectedZapAuthorCachedOrSchedule(receipt)
+            if (expected != null) processVerifiedZapReceipt(receipt, expected)
+        }
     }
 
     fun removeEvent(eventId: String) {
@@ -1245,7 +1314,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         }
         var dirty = false
         synchronized(this) {
-            if (eventObservations.hasCollectors(eventId)) {
+            if (eventObservations.hasCollectors(eventId) || rawEventObservations.hasCollectors(eventId)) {
                 pendingAvailabilityIds.add(eventId)
                 dirty = true
             }
@@ -2120,6 +2189,12 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         return flushed
     }
 
+    /** Synchronously drain the new-notes buffer and force a feed publish (deterministic hook for tests and pull-to-refresh). */
+    fun flushFeedSync() {
+        flushPendingFeed()
+        publishFeed()
+    }
+
     fun resetNewNoteCount() {
         flushPendingFeed()
     }
@@ -2260,7 +2335,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             val threadRoot = Nip10.getRootId(event) ?: Nip10.getReplyTarget(event) ?: event.id
             if (muteRepo?.isThreadMuted(threadRoot) == true) continue
             val isReply = Nip10.isReply(event)
-            if (isReply) continue
+            if (isReply && !showRepliesInFeed) continue
             val sortTime = feedSortTime.get(event.id) ?: event.created_at
             binaryInsert(event, sortTime = sortTime)
             inserted++
@@ -2437,6 +2512,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             val iter = feedList.iterator()
             while (iter.hasNext()) {
                 val e = iter.next()
+                if (isTrustedReposterPresent(e.id)) continue
                 if (isEventHiddenByMute(e, repo)) {
                     removed.add(e.id)
                     iter.remove()
@@ -2462,6 +2538,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             }
         }
         for ((id, ev) in eventCache) {
+            if (isTrustedReposterPresent(id)) continue
             if (isEventHiddenByMute(ev, repo)) {
                 eventCache.remove(id)
                 seenEventIds.remove(id)
@@ -2486,7 +2563,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (muteRepo?.isBlocked(event.pubkey) == true) return
         if (deletedEventsRepo?.isDeleted(event.id) == true) return
         if (isWotFiltered(event.pubkey, event.kind)) return
-        if (event.kind != 6) {
+        if (event.kind != 6 && event.kind != 16) {
             if (muteRepo?.isEventMuted(event) == true) return
             if (isRelayEventSpamOrWotFiltered(event)) return
         }
@@ -2496,7 +2573,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 val threadRoot = Nip10.getRootId(event) ?: Nip10.getReplyTarget(event) ?: event.id
                 if (muteRepo?.isThreadMuted(threadRoot) == true) return
                 val isReply = Nip10.isReply(event)
-                if (!isReply) {
+                if (!isReply || showRepliesInFeed) {
                     eventCache[event.id] = event
                     relayHintStore?.extractHintsFromTags(event)
                     relayFeedBinaryInsert(event)
@@ -2517,7 +2594,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 relayHintStore?.extractHintsFromTags(event)
                 relayFeedBinaryInsert(event)
             }
-            6 -> {
+            6, 16 -> {
                 if (event.content.isNotBlank()) {
                     try {
                         val inner = NostrEvent.fromJson(event.content)
@@ -2529,7 +2606,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                         // Track repost metadata for badges
                         recordRepost(event, inner)
                         val isReply = Nip10.isReply(inner)
-                        if (!isReply) {
+                        if (!isReply || showRepliesInFeed) {
                             eventCache[inner.id] = inner
                             relayHintStore?.extractHintsFromTags(inner)
                             feedSortTime.put(inner.id, event.created_at)
@@ -2546,7 +2623,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         if (muteRepo?.isBlocked(event.pubkey) == true) return
         if (deletedEventsRepo?.isDeleted(event.id) == true) return
         if (isWotFiltered(event.pubkey, event.kind)) return
-        if (event.kind != 6) {
+        if (event.kind != 6 && event.kind != 16) {
             if (muteRepo?.isEventMuted(event) == true) return
             if (event.tags.count { it.size >= 2 && it[0] == "t" } > 5) return
             val outOfWot = extendedNetworkRepo?.let {
@@ -2560,7 +2637,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 val threadRoot = Nip10.getRootId(event) ?: Nip10.getReplyTarget(event) ?: event.id
                 if (muteRepo?.isThreadMuted(threadRoot) == true) return
                 val isReply = Nip10.isReply(event)
-                if (!isReply) {
+                if (!isReply || showRepliesInFeed) {
                     eventCache[event.id] = event
                     relayHintStore?.extractHintsFromTags(event)
                     trendingFeedAppend(event)
@@ -2581,7 +2658,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 relayHintStore?.extractHintsFromTags(event)
                 trendingFeedAppend(event)
             }
-            6 -> {
+            6, 16 -> {
                 if (event.content.isNotBlank()) {
                     try {
                         val inner = NostrEvent.fromJson(event.content)
@@ -2595,7 +2672,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                         if (isFeedAuthorSpamFiltered(inner, threshold = if (innerOutOfWot) 0.5f else 0.7f)) return
                         recordRepost(event, inner)
                         val isReply = Nip10.isReply(inner)
-                        if (!isReply) {
+                        if (!isReply || showRepliesInFeed) {
                             eventCache[inner.id] = inner
                             relayHintStore?.extractHintsFromTags(inner)
                             feedSortTime.put(inner.id, event.created_at)

@@ -95,7 +95,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import com.wisp.app.ui.component.DmBubble
 import com.wisp.app.ui.component.EmojiShortcodePopup
 import com.wisp.app.ui.component.EmojiVisualTransformation
-import com.wisp.app.ui.component.StandardLiveChatEmotePopup
+import com.wisp.app.ui.component.InlineEmotePickerTray
 import com.wisp.app.ui.component.detectEmojiAutocomplete
 import com.wisp.app.ui.component.insertEmojiShortcode
 import com.wisp.app.ui.component.ProfilePicture
@@ -539,6 +539,7 @@ fun DmConversationScreen(
                                 modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp)
                             )
                         }
+                        var showDmEmotePicker by remember { mutableStateOf(false) }
                         Row(
                             verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -584,42 +585,27 @@ fun DmConversationScreen(
                                     }
                                 }
                             }
-                            var showDmEmotePicker by remember { mutableStateOf(false) }
                             Box {
                                 Surface(
-                                    onClick = { showDmEmotePicker = true },
+                                    onClick = { showDmEmotePicker = !showDmEmotePicker },
                                     enabled = uploadProgress == null && !sending,
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                    color = if (showDmEmotePicker) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                           else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
                                     modifier = Modifier.size(32.dp)
                                 ) {
                                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                         Icon(
                                             Icons.Outlined.SentimentSatisfied,
                                             contentDescription = "Insert emote",
-                                            tint = if (uploadProgress == null && !sending) MaterialTheme.colorScheme.onSurfaceVariant
-                                                   else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                                            tint = when {
+                                                showDmEmotePicker -> MaterialTheme.colorScheme.primary
+                                                uploadProgress == null && !sending -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                            },
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                }
-                                if (showDmEmotePicker) {
-                                    StandardLiveChatEmotePopup(
-                                        resolvedEmojis = resolvedEmojis,
-                                        onSelect = { emoji ->
-                                            val text = dmTfv.text
-                                            val start = dmTfv.selection.start.coerceIn(0, text.length)
-                                            val end = dmTfv.selection.end.coerceIn(start, text.length)
-                                            val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
-                                            val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
-                                            val updated = text.substring(0, start) + insert + text.substring(end)
-                                            val nextCursor = start + insert.length
-                                            dmTfv = TextFieldValue(updated, TextRange(nextCursor))
-                                            viewModel.updateMessageText(updated)
-                                            showDmEmotePicker = false
-                                        },
-                                        onDismiss = { showDmEmotePicker = false }
-                                    )
                                 }
                             }
                             androidx.compose.foundation.text.BasicTextField(
@@ -694,6 +680,26 @@ fun DmConversationScreen(
                                     )
                                 }
                             }
+                        }
+                        if (showDmEmotePicker) {
+                            InlineEmotePickerTray(
+                                resolvedEmojis = resolvedEmojis,
+                                onSelect = { emoji ->
+                                    val text = dmTfv.text
+                                    val start = dmTfv.selection.start.coerceIn(0, text.length)
+                                    val end = dmTfv.selection.end.coerceIn(start, text.length)
+                                    val needsLeadingSpace = start > 0 && !text[start - 1].isWhitespace()
+                                    val insert = (if (needsLeadingSpace) " " else "") + emoji + " "
+                                    val updated = text.substring(0, start) + insert + text.substring(end)
+                                    val nextCursor = start + insert.length
+                                    dmTfv = TextFieldValue(updated, TextRange(nextCursor))
+                                    viewModel.updateMessageText(updated)
+                                    showDmEmotePicker = false
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                            )
                         }
                     }
                 }

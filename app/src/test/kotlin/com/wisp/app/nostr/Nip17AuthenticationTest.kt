@@ -222,9 +222,12 @@ class Nip17AuthenticationTest {
 
     @Test fun rejectsMissingRequiredRumorFields() {
         val json = Nip17.rumorToJson(rumor())
-        for (field in listOf("id", "pubkey", "created_at", "kind", "tags", "content")) {
+        // NIP-17 interop: rumor id is optional (unsigned rumors from other clients may omit it),
+        // so absence alone must not reject — but a PRESENT id must still verify against content.
+        for (field in listOf("pubkey", "created_at", "kind", "tags", "content")) {
             assertRejected(giftWrap(withField(json, field, null)))
         }
+        assertRejected(giftWrap(withField(json, "id", JsonPrimitive("deadbeef".repeat(8)))))
     }
 
     @Test fun rejectsNonStringRumorContentEvenWithMatchingId() {

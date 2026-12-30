@@ -230,7 +230,7 @@ class MainActivity : FragmentActivity() {
             val pipActive by PipController.pipState.collectAsState()
             val isInSystemPip by PipController.isInSystemPip.collectAsState()
             val isPipMuted by PipController.globalMuted.collectAsState()
-            val mobileDataSaving by InterfacePreferences.mobileDataSavingFlow(this@MainActivity).collectAsState()
+            val mobileDataSaving by InterfacePreferences.effectiveMobileDataSavingFlow(this@MainActivity).collectAsState()
             var isPipPlaying by remember(pipActive?.player) {
                 mutableStateOf(pipActive?.player?.isPlaying == true)
             }

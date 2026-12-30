@@ -192,7 +192,7 @@ object DeterministicSpamFilter {
             reasons.add("many mentions")
         }
 
-        // 3. Hashtag stuffing (>5 stranger hashtags)
+        // 3. Hashtag stuffing (aligned with Web: 6-9 hashtags = +35, 10+ = +70)
         val hashtags = event.tags.mapNotNull { tag ->
             if (tag.size >= 2 && tag[0] == "t" && tag[1].isNotBlank()) tag[1].trim() else null
         }
@@ -200,8 +200,8 @@ object DeterministicSpamFilter {
             score += 70
             reasons.add("hashtag stuffing")
         } else if (hashtags.size > 5) {
-            score += 60
-            reasons.add("stranger hashtag flood")
+            score += 35
+            reasons.add("many hashtags")
         }
 
         // 4. Mixed-script homoglyphs + scam phrases/hashtags
@@ -289,6 +289,14 @@ object DeterministicSpamFilter {
                     reasons.add("duplicate copy-paste flood")
                 }
             }
+        }
+
+        // 10. NIP-13 Proof-of-Work credit (aligned with Web: -25 at 12+ bits, -45 at 16+ bits)
+        val powBits = com.wisp.app.nostr.Nip13.verifyDifficulty(event)
+        if (powBits >= 16) {
+            score = (score - 45).coerceAtLeast(0)
+        } else if (powBits >= 12) {
+            score = (score - 25).coerceAtLeast(0)
         }
 
         return Result(isSpam = score >= 60, score = score, reasons = reasons)

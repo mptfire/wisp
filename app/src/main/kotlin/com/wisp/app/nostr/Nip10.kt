@@ -9,10 +9,15 @@ object Nip10 {
      */
     /**
      * Returns true if the event is a reply to another event.
-     * E-tags with the "mention" marker (used for quote posts) are not considered replies.
+     * E-tags with the "mention" or "quote" marker and standalone quote posts (q-tag without
+     * marked root/reply e-tags) are not considered replies.
      */
-    fun isReply(event: NostrEvent): Boolean =
-        event.tags.any { it.size >= 2 && it[0] == "e" && it.getOrNull(3) != "mention" }
+    fun isReply(event: NostrEvent): Boolean {
+        if (isStandaloneQuote(event)) return false
+        return event.tags.any {
+            it.size >= 2 && it[0] == "e" && it.getOrNull(3) != "mention" && it.getOrNull(3) != "quote"
+        }
+    }
 
     /**
      * Returns the event ID this event directly replies to.

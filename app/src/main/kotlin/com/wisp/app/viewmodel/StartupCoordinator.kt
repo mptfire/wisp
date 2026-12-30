@@ -119,6 +119,7 @@ class StartupCoordinator(
     private var relayListRefreshJob: Job? = null
     private var followWatcherJob: Job? = null
     private var authCompletedJob: Job? = null
+    private var dmClosedRecoveryJob: Job? = null
     private var notifRefreshJob: Job? = null
     private var startupJob: Job? = null
     private var healthSnapshotJob: Job? = null
@@ -138,6 +139,7 @@ class StartupCoordinator(
         relayListRefreshJob?.cancel()
         followWatcherJob?.cancel()
         authCompletedJob?.cancel()
+        dmClosedRecoveryJob?.cancel()
         notifRefreshJob?.cancel()
         startupJob?.cancel()
         healthSnapshotJob?.cancel()
@@ -220,6 +222,12 @@ class StartupCoordinator(
         initJob?.cancel()
         initJob = scope.launch {
             awaitPreload()
+            // Paint cached ObjectBox feed immediately before awaiting Tor bootstrap so warm starts
+            // render notes in <100ms instead of blocking behind Tor circuit creation.
+            val cachedFollowPubkeys = contactRepo.getFollowList().map { it.pubkey }
+            if (cachedFollowPubkeys.isNotEmpty() && eventRepo.feed.value.isEmpty()) {
+                seedFeedFromObjectBox(cachedFollowPubkeys)
+            }
             if (TorPreferences.isEnabled()) {
                 // Process restarted with Tor on: relays must not attempt connections until
                 // the daemon is bootstrapped — the fail-closed proxy would refuse every
@@ -239,25 +247,30 @@ class StartupCoordinator(
     fun setTorEnabled(enabled: Boolean) {
         scope.launch {
             torSwitchMutex.withLock {
+                val reconnectNwc = nwcRepo.hasConnection()
                 if (enabled) {
                     TorPreferences.setEnabled(true)
                     // Fail-closed from this instant: future clients hit a dead SOCKS
                     // port until bootstrap completes; existing clients are cancelled
                     // and their keep-alive pools evicted.
                     HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Pending)
+                    if (reconnectNwc) nwcRepo.disconnect()
                     relayPool.suspendForTorSwitch()
                     val port = TorManager.start()
                     if (port != null) {
                         HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Ready(port))
                         relayPool.resumeAfterTorSwitch()
+                        if (reconnectNwc) nwcRepo.connect()
                     }
                     // port == null -> stay fail-closed; TorManager.state shows Error
                     // and the user can retry or toggle off.
                 } else {
                     TorPreferences.setEnabled(false)
                     HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Off)
+                    if (reconnectNwc) nwcRepo.disconnect()
                     relayPool.suspendForTorSwitch()
                     relayPool.resumeAfterTorSwitch()
+                    if (reconnectNwc) nwcRepo.connect()
                     TorManager.stop()
                 }
             }
@@ -518,6 +531,20 @@ class StartupCoordinator(
                         subId == "notif-replies-etag" ||
                         subId == "notif-quotes-qtag" ||
                         subId == activeFeedSub
+                }
+            }
+        }
+
+        // Recover "dms" when a relay responds CLOSED with auth-required before AUTH OK settled.
+        dmClosedRecoveryJob = scope.launch {
+            relayPool.subscriptionClosed.collect { (relayUrl, subId, reason) ->
+                if (subId != "dms") return@collect
+                if (!reason.contains("auth-required", ignoreCase = true)) return@collect
+                val myPubkey = getUserPubkey() ?: return@collect
+                if (relayPool.isAuthenticated(relayUrl)) {
+                    delay(300L)
+                    val dmFilter = Filter(kinds = listOf(1059), pTags = listOf(myPubkey))
+                    relayPool.sendToRelay(relayUrl, ClientMessage.req("dms", dmFilter))
                 }
             }
         }

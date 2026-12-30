@@ -164,6 +164,7 @@ fun InterfaceScreen(
     var linkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isLinkPreviewsEnabled()) }
     var dmLinkPreviewsEnabled by remember { mutableStateOf(interfacePrefs.isDmLinkPreviewsEnabled()) }
     var videoAutoPlay by remember { mutableStateOf(interfacePrefs.isVideoAutoPlay()) }
+    var showFeedReplies by remember { mutableStateOf(interfacePrefs.isShowFeedReplies()) }
     var videoLoop by remember { mutableStateOf(interfacePrefs.isVideoLoop()) }
     val mobileDataSaving by InterfacePreferences.mobileDataSavingFlow(application).collectAsState()
     var mediaLayout by remember { mutableStateOf(interfacePrefs.getMediaLayoutStyle()) }
@@ -939,6 +940,17 @@ fun InterfaceScreen(
                                     onCheckedChange = {
                                         videoAutoPlay = it
                                         interfacePrefs.setVideoAutoPlay(it)
+                                        onChanged()
+                                    }
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                SettingsSwitchRow(
+                                    title = stringResource(R.string.settings_feed_replies),
+                                    subtitle = stringResource(R.string.settings_feed_replies_desc),
+                                    checked = showFeedReplies,
+                                    onCheckedChange = {
+                                        showFeedReplies = it
+                                        interfacePrefs.setShowFeedReplies(it)
                                         onChanged()
                                     }
                                 )

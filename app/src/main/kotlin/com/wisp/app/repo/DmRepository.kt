@@ -599,10 +599,20 @@ class DmRepository(
         }
     }
 
-    /** Pop a single pending gift wrap for decryption. Returns null when empty. */
+    /** Pop the newest pending gift wrap for decryption so latest messages appear first. */
     fun takeNextPendingGiftWrap(): PendingGiftWrap? {
         return synchronized(pendingLock) {
-            val wrap = pendingGiftWraps.removeFirstOrNull()
+            if (pendingGiftWraps.isEmpty()) return null
+            var bestIdx = 0
+            var bestTs = pendingGiftWraps[0].event.created_at
+            for (i in 1 until pendingGiftWraps.size) {
+                val ts = pendingGiftWraps[i].event.created_at
+                if (ts > bestTs) {
+                    bestTs = ts
+                    bestIdx = i
+                }
+            }
+            val wrap = pendingGiftWraps.removeAt(bestIdx)
             _pendingDecryptCount.value = pendingGiftWraps.size
             wrap
         }

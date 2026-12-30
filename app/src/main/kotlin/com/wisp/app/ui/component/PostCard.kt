@@ -66,6 +66,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -263,17 +268,34 @@ fun PostCard(
     val cardGraphicsLayer = rememberGraphicsLayer()
     val cardScope = rememberCoroutineScope()
     val cardCaptureBg = MaterialTheme.colorScheme.surface
+    var captureShareRequested by remember { mutableStateOf(false) }
+    val shareContext = LocalContext.current
+    LaunchedEffect(captureShareRequested) {
+        if (!captureShareRequested) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching {
+            val bitmap = cardGraphicsLayer.toImageBitmap().asAndroidBitmap()
+            NoteImageSharer.shareBitmapAsPng(shareContext, bitmap, event.id)
+        }
+        captureShareRequested = false
+    }
     Column(modifier = modifier.fillMaxWidth()) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .drawWithContent {
-                cardGraphicsLayer.record {
-                    drawRect(cardCaptureBg)
-                    this@drawWithContent.drawContent()
+            .then(
+                if (captureShareRequested) {
+                    Modifier.drawWithContent {
+                        cardGraphicsLayer.record {
+                            drawRect(cardCaptureBg)
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(cardGraphicsLayer)
+                    }
+                } else {
+                    Modifier
                 }
-                drawLayer(cardGraphicsLayer)
-            }
+            )
             .then(if (noteClick != null) Modifier.pointerInput(Unit) {
                 awaitEachGesture {
                     // Observe DOWN without consuming so children can still process it
@@ -459,15 +481,15 @@ fun PostCard(
                         }
                     }
                 }
-                // NIP-38: user status (hide on replies to reduce clutter)
-                if (!Nip10.isReply(event)) {
-                    val statusVersion by eventRepo?.statusVersion?.collectAsState() ?: remember { mutableIntStateOf(0) }
-                    val userStatus = remember(statusVersion, event.pubkey) {
-                        eventRepo?.getUserStatus(event.pubkey)
-                    }
-                    if (userStatus != null) {
+                // NIP-38: user status (hide on replies and nested quotes to reduce clutter)
+                if (quoteDepth == 0 && !Nip10.isReply(event)) {
+                    val userStatus by remember(eventRepo, event.pubkey) {
+                        eventRepo?.statusFlow(event.pubkey) ?: kotlinx.coroutines.flow.flowOf(null)
+                    }.collectAsState(initial = eventRepo?.getUserStatus(event.pubkey))
+                    val statusText = userStatus
+                    if (statusText != null) {
                         Text(
-                            text = userStatus,
+                            text = statusText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             maxLines = 1,
@@ -502,8 +524,10 @@ fun PostCard(
                     softWrap = false
                 )
             }
-            val powBits = remember(event.id) { Nip13.verifyDifficulty(event) }
-            if (powBits >= 16) {
+            val powBits = remember(event.id, quoteDepth) {
+                if (quoteDepth > 0) 0 else Nip13.verifyDifficulty(event)
+            }
+            if (quoteDepth == 0 && powBits >= 16) {
                 Spacer(Modifier.width(4.dp))
                     Surface(
                     shape = RoundedCornerShape(4.dp),
@@ -517,7 +541,7 @@ fun PostCard(
                     )
                 }
             }
-            if (!isOwnEvent && canSign && favoriteActions.onToggleFavorite != null) {
+            if (quoteDepth == 0 && !isOwnEvent && canSign && favoriteActions.onToggleFavorite != null) {
                 Spacer(Modifier.width(4.dp))
                 IconButton(
                     onClick = { favoriteActions.onToggleFavorite.invoke(event.pubkey) },
@@ -534,7 +558,7 @@ fun PostCard(
                     )
                 }
             }
-            Box {
+            if (quoteDepth == 0) Box {
                 var menuExpanded by remember { mutableStateOf(false) }
                 var showDeleteConfirm by remember { mutableStateOf(false) }
                 val context = LocalContext.current
@@ -622,12 +646,7 @@ fun PostCard(
                         text = { Text(stringResource(R.string.btn_share_as_image)) },
                         onClick = {
                             menuExpanded = false
-                            cardScope.launch {
-                                runCatching {
-                                    val bitmap = cardGraphicsLayer.toImageBitmap().asAndroidBitmap()
-                                    NoteImageSharer.shareBitmapAsPng(context, bitmap, event.id)
-                                }
-                            }
+                            captureShareRequested = true
                         }
                     )
                     DropdownMenuItem(
@@ -844,10 +863,10 @@ fun PostCard(
                                 if (!contentExpanded) Modifier.heightIn(max = collapsedMaxHeight) else Modifier
                             )
                             .clipToBounds()
-                            .onGloballyPositioned { coordinates ->
+                            .onSizeChanged { size ->
                                 if (!contentExpanded) {
                                     val maxPx = with(density) { collapsedMaxHeight.toPx() }
-                                    contentExceedsMax = coordinates.size.height >= maxPx.toInt()
+                                    contentExceedsMax = size.height >= maxPx.toInt()
                                 }
                             },
                         contentAlignment = Alignment.TopStart
@@ -1196,13 +1215,25 @@ fun PostCard(
             val targetLang = remember(translationSettings.targetLanguage, translationRepo) {
                 translationRepo.resolvedTargetLanguage()
             }
-            val detectedLang = remember(event.id, event.content) {
-                OfflineLanguageDetector.detect(event.content)
+            val detectedLang by produceState<String?>(
+                initialValue = null,
+                event.id,
+                event.content,
+                installedPairIds
+            ) {
+                if (installedPairIds.isEmpty()) {
+                    value = null
+                } else {
+                    value = withContext(Dispatchers.Default) {
+                        OfflineLanguageDetector.detect(event.content)
+                    }
+                }
             }
-            val hasInstalledPair = remember(detectedLang, targetLang, installedPairIds) {
-                detectedLang != null &&
-                    detectedLang != targetLang &&
-                    translationRepo.manifest.resolvePlan(detectedLang, targetLang)
+            val lang = detectedLang
+            val hasInstalledPair = remember(lang, targetLang, installedPairIds) {
+                lang != null &&
+                    lang != targetLang &&
+                    translationRepo.manifest.resolvePlan(lang, targetLang)
                         ?.entries?.all { it.pair in installedPairIds } == true
             }
             val showQuickTranslate = translationState.status == TranslationStatus.IDLE && hasInstalledPair
@@ -1804,10 +1835,9 @@ internal fun Nip05Badge(
     LaunchedEffect(nip05Repo, pubkey, nip05) {
         nip05Repo?.checkOrFetch(pubkey, nip05)
     }
-    val version = nip05Repo?.version?.collectAsState()
-    // Read .value to ensure Compose tracks this state
-    val v = version?.value ?: 0
-    val status = if (v >= 0) nip05Repo?.getStatus(pubkey) else null
+    val status by remember(nip05Repo, pubkey) {
+        nip05Repo?.statusFlow(pubkey) ?: kotlinx.coroutines.flow.flowOf(Nip05Status.UNKNOWN)
+    }.collectAsState(initial = nip05Repo?.getStatus(pubkey) ?: Nip05Status.UNKNOWN)
     val isImpersonator = status == Nip05Status.IMPERSONATOR
     val isError = status == Nip05Status.ERROR
     val textColor = when {

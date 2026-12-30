@@ -20,3 +20,7 @@ app/temp/
 dist/*.apk
 dist/SHA256SUMS
 dist/staging/
+
+# host-side test artifacts / editor droppings — never commit
+app/libobjectbox*.so
+.directory

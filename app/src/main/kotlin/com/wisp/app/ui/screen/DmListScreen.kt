@@ -197,11 +197,8 @@ fun DmListScreen(
                                 .padding(horizontal = 8.dp)
                         )
                         val dmCtx = androidx.compose.ui.platform.LocalContext.current
-                        val dmDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(dmCtx).collectAsState()
-                        com.wisp.app.ui.component.DataSaverToggleButton(
-                            enabled = dmDataSaving,
-                            onToggle = { com.wisp.app.repo.InterfacePreferences(dmCtx).setMobileDataSaving(!dmDataSaving) }
-                        )
+                        val dmDataSaving by com.wisp.app.repo.InterfacePreferences.effectiveMobileDataSavingFlow(dmCtx).collectAsState()
+                        com.wisp.app.ui.component.DataSaverStatusIndicator(active = dmDataSaving)
                         SearchActionButton(
                             active = searchExpanded,
                             onClick = {
@@ -322,6 +319,7 @@ fun DmListScreen(
                 0 -> DmListContent(
                     conversations = filteredConversations,
                     unreadConversationKeys = unreadConversationKeys,
+                    userPubkey = userPubkey,
                     eventRepo = eventRepo,
                     listState = dmListState,
                     onConversation = onConversation,
@@ -480,6 +478,7 @@ fun DmListScreen(
 private fun DmListContent(
     conversations: List<DmConversation>,
     unreadConversationKeys: Set<String>,
+    userPubkey: String? = null,
     eventRepo: EventRepository,
     listState: LazyListState,
     onConversation: (DmConversation) -> Unit,
@@ -505,7 +504,11 @@ private fun DmListContent(
             )
         }
     } else {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 84.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
             items(items = conversations, key = { it.conversationKey }, contentType = { "conversation" }) { convo ->
                 val isUnread = convo.conversationKey in unreadConversationKeys
                 val dismissState = rememberSwipeToDismissBoxState(
@@ -546,6 +549,7 @@ private fun DmListContent(
                     ConversationRow(
                         convo = convo,
                         isUnread = isUnread,
+                        userPubkey = userPubkey,
                         eventRepo = eventRepo,
                         onClick = { onConversation(convo) }
                     )
@@ -586,7 +590,11 @@ private fun GroupListContent(
             )
         }
     } else {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 84.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
             items(items = groups, key = { "${it.relayUrl}|${it.groupId}" }) { room ->
                 val key = "${room.relayUrl}|${room.groupId}"
                 GroupRoomRow(
@@ -838,6 +846,7 @@ private fun GroupFlagSwitch(
 private fun ConversationRow(
     convo: DmConversation,
     isUnread: Boolean = false,
+    userPubkey: String? = null,
     eventRepo: EventRepository,
     onClick: () -> Unit
 ) {
@@ -902,9 +911,10 @@ private fun ConversationRow(
                 overflow = TextOverflow.Ellipsis
             )
             lastMsg?.let {
-                val previewText = it.encryptedFileMetadata?.let { meta ->
-                    if (meta.mimeType.startsWith("image/", ignoreCase = true)) "Photo" else "Encrypted file"
-                } ?: it.content
+                val previewText = formatDmListPreview(
+                    message = it,
+                    isSelf = userPubkey != null && it.senderPubkey.equals(userPubkey, ignoreCase = true)
+                )
                 Text(
                     text = previewText,
                     style = MaterialTheme.typography.bodySmall,
@@ -923,6 +933,25 @@ private fun ConversationRow(
             color = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+private val DM_NOTE_URI_REGEX = Regex("^nostr:(nevent1|note1|naddr1)[a-z0-9]+$", RegexOption.IGNORE_CASE)
+private val DM_IMAGE_URL_REGEX = Regex("^https?://\\S+\\.(png|jpe?g|gif|webp)(\\?\\S*)?$", RegexOption.IGNORE_CASE)
+private val DM_VIDEO_URL_REGEX = Regex("^https?://\\S+\\.(mp4|mov|webm|m3u8)(\\?\\S*)?$", RegexOption.IGNORE_CASE)
+
+internal fun formatDmListPreview(message: com.wisp.app.nostr.DmMessage, isSelf: Boolean): String {
+    val body = message.encryptedFileMetadata?.let { meta ->
+        if (meta.mimeType.startsWith("image/", ignoreCase = true)) "Sent an image" else "Sent an encrypted file"
+    } ?: run {
+        val trimmed = message.content.trim()
+        when {
+            DM_NOTE_URI_REGEX.matches(trimmed) -> "Shared a note"
+            DM_IMAGE_URL_REGEX.matches(trimmed) -> "Sent an image"
+            DM_VIDEO_URL_REGEX.matches(trimmed) -> "Sent a video"
+            else -> trimmed.replace(Regex("nostr:(nevent1|note1|naddr1|nprofile1|npub1)[a-z0-9]+", RegexOption.IGNORE_CASE), "[nostr]")
+        }
+    }
+    return if (isSelf) "You: $body" else body
 }
 
 @Composable

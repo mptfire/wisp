@@ -502,7 +502,7 @@ class FeedSubscriptionManager(
             prefs.getLong(timestampKey, 0L).coerceIn(0L, nowSeconds)
         } else 0L
         val hasCachedEvents = eventRepo.getNewestFeedEventTimestamp() != null
-        val catchupOverlapSeconds = if (forceFullCatchup) 6 * 3600L else 2 * 3600L
+        val catchupOverlapSeconds = if (forceFullCatchup) 24 * 3600L else 12 * 3600L
         val sinceTimestamp = computeFeedSinceTimestamp(
             nowSeconds = nowSeconds,
             defaultWindowSeconds = defaultWindowSeconds,
@@ -617,7 +617,15 @@ class FeedSubscriptionManager(
             _initLoadingState.value = InitLoadingState.Done
             onRelayFeedEose()
 
-            eventRepo.enableNewNoteCounting()
+            // Give slower relays a brief 5s backfill grace window so their initial catch-up notes
+            // merge cleanly into the timeline instead of getting trapped behind "New notes".
+            val currentSubId = feedSubId
+            scope.launch {
+                delay(5_000L)
+                if (feedSubId == currentSubId) {
+                    eventRepo.enableNewNoteCounting()
+                }
+            }
             subscribeEngagementForFeed()
             subscribeNotifEngagement()
 

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
@@ -518,11 +519,8 @@ fun UserProfileScreen(
                     },
                     actions = {
                         val profileCtx = LocalContext.current
-                        val profileDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(profileCtx).collectAsState()
-                        com.wisp.app.ui.component.DataSaverToggleButton(
-                            enabled = profileDataSaving,
-                            onToggle = { com.wisp.app.repo.InterfacePreferences(profileCtx).setMobileDataSaving(!profileDataSaving) }
-                        )
+                        val profileDataSaving by com.wisp.app.repo.InterfacePreferences.effectiveMobileDataSavingFlow(profileCtx).collectAsState()
+                        com.wisp.app.ui.component.DataSaverStatusIndicator(active = profileDataSaving)
                         if (onSearch != null || onSearchQuery != null) {
                             SearchActionButton(
                                 active = profileSearchExpanded,
@@ -1697,12 +1695,36 @@ private fun ProfileStreamCard(
                     }
                 }
                 Text(
-                    text = activity.title?.takeIf { it.isNotBlank() } ?: "Stream",
+                    text = activity.title?.takeIf { it.isNotBlank() }
+                        ?: if (activity.isAudioSpace) "Audio Space" else "Live Stream",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val ts = activity.starts ?: activity.createdAt
+                val dateLabel = remember(ts) {
+                    if (ts > 0L) {
+                        java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault())
+                            .format(java.util.Date(ts * 1000L))
+                    } else null
+                }
+                val viewers = activity.currentParticipants ?: activity.totalParticipants
+                val metaLine = buildList {
+                    if (dateLabel != null) add(dateLabel)
+                    if (viewers != null && viewers > 0) add("$viewers ${if (isLive) "watching" else "viewers"}")
+                    if (activity.hashtags.isNotEmpty()) add(activity.hashtags.take(2).joinToString(" ") { "#$it" })
+                }.joinToString(" \u00B7 ")
+                if (metaLine.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 val summary = activity.summary?.takeIf { it.isNotBlank() }
                 if (summary != null) {
                     Spacer(Modifier.height(6.dp))
@@ -2032,6 +2054,36 @@ private fun ProfileHeader(
                 nip05Repo = nip05Repo,
                 verifiedTint = Color(0xFFFF8C00),
                 iconLeading = true
+            )
+        }
+
+        // Quick 1-tap npub copy row
+        val npubFull = remember(pubkey) { pubkey.toNpub() }
+        val npubClip = androidx.compose.ui.platform.LocalClipboardManager.current
+        val npubCtx = LocalContext.current
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable {
+                    npubClip.setText(androidx.compose.ui.text.AnnotatedString(npubFull))
+                    android.widget.Toast.makeText(npubCtx, "Copied npub", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                .padding(vertical = 2.dp, horizontal = 2.dp)
+        ) {
+            Text(
+                text = "${npubFull.take(14)}...${npubFull.takeLast(6)}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy npub",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(13.dp)
             )
         }
 

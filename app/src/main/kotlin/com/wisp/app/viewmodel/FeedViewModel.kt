@@ -409,7 +409,15 @@ class FeedViewModel(
     val zapSender = ZapSender(keyRepo, { activeWalletProvider }, relayPool, relayListRepo, { HttpClientFactory.getGeneralClient() }, interfacePrefs)
     val powManager = PowManager(powPrefs::getNoteDifficulty, { eventRepo.notePublisher })
 
-    init { startPublications() }
+    init {
+        eventRepo.showRepliesInFeed = interfacePrefs.isShowFeedReplies()
+        viewModelScope.launch {
+            com.wisp.app.repo.InterfacePreferences.showFeedRepliesFlow(app).collect { enabled ->
+                eventRepo.applyShowRepliesInFeed(enabled)
+            }
+        }
+        startPublications()
+    }
 
     // -- Manager classes --
     val feedSub: FeedSubscriptionManager = FeedSubscriptionManager(
@@ -734,7 +742,7 @@ class FeedViewModel(
         val follows = contactRepo.getFollowList()
         if (follows.isEmpty()) return
         val refreshed = extendedNetworkRepo.maybeAutoRefreshInBackground(
-            isDataSaver = interfacePrefs.isMobileDataSaving(),
+            isDataSaver = com.wisp.app.repo.InterfacePreferences.isMobileDataSavingCached(),
             hasFollows = follows.isNotEmpty()
         )
         if (refreshed && !_accountSwitching.value) {
@@ -770,7 +778,7 @@ class FeedViewModel(
     fun onViewportChanged(visibleEventIds: List<String>) {
         feedSub.onViewportChanged(visibleEventIds)
         if (visibleEventIds.isNotEmpty()) {
-            val authors = visibleEventIds.mapNotNull { eventRepo.getEvent(it)?.pubkey }.distinct()
+            val authors = visibleEventIds.mapNotNull { eventRepo.peekEvent(it)?.pubkey }.distinct()
             if (authors.isNotEmpty()) metadataFetcher.requestScrupleConfigs(authors)
         }
     }

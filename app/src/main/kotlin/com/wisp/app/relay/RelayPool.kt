@@ -182,9 +182,11 @@ class RelayPool(
     var healthTracker: RelayHealthTracker? = null
 
     companion object {
-        const val MAX_PERSISTENT = 30
+        const val MAX_PERSISTENT = 18
         const val MAX_DM_RELAYS = 10
-        const val MAX_EPHEMERAL = 50
+        const val MAX_EPHEMERAL = 18
+        const val MAX_PERSISTENT_TOR = 10
+        const val MAX_EPHEMERAL_TOR = 8
         const val COOLDOWN_DOWN_MS = 10 * 60 * 1000L    // 10 min — 5xx, connection failures (ephemeral only)
         const val COOLDOWN_REJECTED_MS = 1 * 60 * 1000L // 1 min — 4xx like 401/403/429
         const val COOLDOWN_NETWORK_MS = 5_000L           // 5s — DNS/network failures on persistent relays
@@ -241,6 +243,14 @@ class RelayPool(
     private var authSigner: (suspend (relayUrl: String, challenge: String) -> NostrEvent)? = null
     private val authSessions = mutableMapOf<String, PendingAuthRequest>()
     private val authenticatedRelays = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pendingAuthEventIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val dmTemplateSubs = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun effectiveMaxPersistent(): Int =
+        if (HttpClientFactory.isTorActive()) MAX_PERSISTENT_TOR else MAX_PERSISTENT
+
+    private fun effectiveMaxEphemeral(): Int =
+        if (HttpClientFactory.isTorActive()) MAX_EPHEMERAL_TOR else MAX_EPHEMERAL
 
     /**
      * Register a signer for NIP-42 AUTH challenges.
@@ -274,6 +284,7 @@ class RelayPool(
         synchronized(authLock) {
             authSessions.clear()
             authenticatedRelays.clear()
+            pendingAuthEventIds.clear()
             _pendingAuthRequest.value = null
         }
     }
@@ -282,6 +293,7 @@ class RelayPool(
         synchronized(authLock) {
             authSessions.remove(url)
             authenticatedRelays.remove(url)
+            pendingAuthEventIds.entries.removeIf { it.value == url }
             if (_pendingAuthRequest.value?.relayUrl == url) _pendingAuthRequest.value = null
         }
     }
@@ -298,13 +310,25 @@ class RelayPool(
                     relayIndex[request.relayUrl] === relay && relay.isConnected
             }
             if (!stillValid) return
+            pendingAuthEventIds[event.id] = request.relayUrl
             val sent = relay.send(ClientMessage.auth(event))
-            if (!sent) return
-            synchronized(authLock) {
-                if (authSigner !== signer || authSessions[request.relayUrl] !== request ||
-                    relayIndex[request.relayUrl] !== relay || !relay.isConnected) return
-                authenticatedRelays.add(request.relayUrl)
-                _authCompleted.tryEmit(request.relayUrl)
+            if (!sent) {
+                pendingAuthEventIds.remove(event.id)
+                return
+            }
+            // Wait for relay OK before firing _authCompleted, with a 1500ms fallback for relays that omit OK on AUTH.
+            scope.launch {
+                kotlinx.coroutines.delay(1_500L)
+                val matchedUrl = pendingAuthEventIds.remove(event.id) ?: return@launch
+                val emitNow = synchronized(authLock) {
+                    if (authSigner === signer && authSessions[matchedUrl] === request &&
+                        relayIndex[matchedUrl] === relay && relay.isConnected
+                    ) {
+                        authenticatedRelays.add(matchedUrl)
+                        true
+                    } else false
+                }
+                if (emitNow) _authCompleted.tryEmit(matchedUrl)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -408,29 +432,38 @@ class RelayPool(
         val badRelays = healthTracker?.getBadRelays() ?: emptySet()
         val filtered = configs.filter {
             it.url !in blockedUrls && it.url !in badRelays && RelayConfig.isValidUrl(it.url)
-        }.take(MAX_PERSISTENT)
+        }.take(effectiveMaxPersistent())
 
-        // Disconnect removed relays
+        // Disconnect removed relays unless still needed as an active DM relay
         val currentUrls = filtered.map { it.url }.toSet()
         val toRemove = relays.filter { it.config.url !in currentUrls }
         toRemove.forEach {
-            it.disconnect()
             relays.remove(it)
-            relayIndex.remove(it.config.url)
-            subscriptionTracker.untrackRelay(it.config.url)
-            cancelRelayJobs(it.config.url)
+            val stillInDm = dmRelays.any { dm -> dm.config.url == it.config.url }
+            if (!stillInDm) {
+                it.disconnect()
+                relayIndex.remove(it.config.url)
+                subscriptionTracker.untrackRelay(it.config.url)
+                cancelRelayJobs(it.config.url)
+            }
         }
 
-        // Add new relays
+        // Add new relays, reusing an existing DM relay instance if the URL overlaps
         val existingUrls = relays.map { it.config.url }.toSet()
         for (config in filtered) {
             if (config.url !in existingUrls) {
-                val relay = Relay(config, clientProvider, scope)
-                wireByteTracking(relay)
-                relays.add(relay)
-                relayIndex[config.url] = relay
-                collectMessages(relay)
-                relay.connect()
+                val sharedDm = dmRelays.firstOrNull { it.config.url == config.url }
+                if (sharedDm != null) {
+                    relays.add(sharedDm)
+                    relayIndex[config.url] = sharedDm
+                } else {
+                    val relay = Relay(config, clientProvider, scope)
+                    wireByteTracking(relay)
+                    relays.add(relay)
+                    relayIndex[config.url] = relay
+                    collectMessages(relay)
+                    relay.connect()
+                }
             }
         }
     }
@@ -438,30 +471,48 @@ class RelayPool(
     fun updateDmRelays(urls: List<String>) {
         val filtered = urls.filter { it !in blockedUrls && RelayConfig.isValidUrl(it) }.take(MAX_DM_RELAYS)
         val currentUrls = filtered.toSet()
+        // Snapshot DM template subs before removing old DM relays so new kind:10050 relays
+        // always receive the active "dms" subscription immediately upon connect.
+        val templateSubs = buildMap {
+            putAll(dmTemplateSubs)
+            dmRelays.firstOrNull()?.config?.url?.let { activeSubscriptions[it]?.let { putAll(it) } }
+        }
         dmRelays.filter { it.config.url !in currentUrls }.forEach {
-            it.disconnect()
             dmRelays.remove(it)
-            relayIndex.remove(it.config.url)
-            subscriptionTracker.untrackRelay(it.config.url)
-            cancelRelayJobs(it.config.url)
+            val stillInGeneral = relays.any { r -> r.config.url == it.config.url }
+            if (!stillInGeneral) {
+                it.disconnect()
+                relayIndex.remove(it.config.url)
+                subscriptionTracker.untrackRelay(it.config.url)
+                cancelRelayJobs(it.config.url)
+            }
         }
 
         val existingUrls = dmRelays.map { it.config.url }.toSet()
-        // Bootstrap subscriptions for new relays from an existing DM relay so that
-        // resyncSubscriptions() sends the "dms" subscription when the relay connects.
-        val templateSubs = dmRelays.firstOrNull()?.config?.url?.let { activeSubscriptions[it] }
         for (url in filtered) {
             if (url !in existingUrls) {
-                if (!templateSubs.isNullOrEmpty()) {
+                if (templateSubs.isNotEmpty()) {
                     activeSubscriptions.getOrPut(url) { java.util.concurrent.ConcurrentHashMap() }
                         .putAll(templateSubs)
                 }
-                val relay = Relay(RelayConfig(url, read = true, write = true), clientProvider, scope)
-                wireByteTracking(relay)
-                dmRelays.add(relay)
-                relayIndex[url] = relay
-                collectMessages(relay)
-                relay.connect()
+                val sharedGeneral = relays.firstOrNull { it.config.url == url }
+                if (sharedGeneral != null) {
+                    dmRelays.add(sharedGeneral)
+                    relayIndex[url] = sharedGeneral
+                    if (templateSubs.isNotEmpty()) {
+                        for ((subId, msg) in templateSubs) {
+                            serverClosedSubscriptions[url]?.remove(subId)
+                            sharedGeneral.send(msg)
+                        }
+                    }
+                } else {
+                    val relay = Relay(RelayConfig(url, read = true, write = true), clientProvider, scope)
+                    wireByteTracking(relay)
+                    dmRelays.add(relay)
+                    relayIndex[url] = relay
+                    collectMessages(relay)
+                    relay.connect()
+                }
             }
         }
     }
@@ -501,6 +552,9 @@ class RelayPool(
 
     fun sendToDmRelays(message: String) {
         val subId = extractSubId(message)
+        if (subId != null) {
+            dmTemplateSubs[subId] = message
+        }
         for (relay in dmRelays) {
             if (subId != null) trackSubscription(relay.config.url, subId, message)
             relay.send(message)
@@ -541,17 +595,31 @@ class RelayPool(
             relay.messages.collect { msg ->
                 when (msg) {
                     is RelayMessage.EventMsg -> {
-                        // Validate independently of delivery dedup, including bypass subscriptions.
-                        // Awaiting admission/results also preserves EVENT-before-EOSE ordering.
-                        if (!signatureVerifier.verify(msg.event)) {
-                            Log.w("RelayPool", "Invalid signature: id=${msg.event.id.take(12)} kind=${msg.event.kind} relay=${relay.config.url}")
-                            return@collect
-                        }
                         // Some subscriptions bypass dedup since events may already
                         // have been seen during feed loading
                         val bypassDedup = dedupBypassPrefixes.any {
                             if (it.endsWith("-")) msg.subscriptionId.startsWith(it)
                             else msg.subscriptionId == it || msg.subscriptionId.startsWith(it)
+                        }
+                        // Fast-path dedup before Schnorr signature verification for already-verified
+                        // non-bypass events so 15+ relays delivering duplicates don't saturate verifier workers.
+                        // Never write to seenEvents before signatureVerifier.verify() succeeds.
+                        if (!bypassDedup && synchronized(seenLock) { seenEvents.get(msg.event.id) != null }) {
+                            if (msg.subscriptionId.startsWith("feed")) {
+                                val count = ++feedEventDedupCounter
+                                if (count == 1 || count % 50 == 0) {
+                                    Log.d("RLC", "[Pool] feed event DEDUPED #$count: kind=${msg.event.kind} from=${msg.event.pubkey.take(8)}")
+                                }
+                            }
+                            if (appIsActive) healthTracker?.onEventReceived(relay.config.url, 0)
+                            unsupportedCounts.remove(relay.config.url)
+                            return@collect
+                        }
+                        // Validate independently of delivery dedup, including bypass subscriptions.
+                        // Awaiting admission/results also preserves EVENT-before-EOSE ordering.
+                        if (!signatureVerifier.verify(msg.event)) {
+                            Log.w("RelayPool", "Invalid signature: id=${msg.event.id.take(12)} kind=${msg.event.kind} relay=${relay.config.url}")
+                            return@collect
                         }
                         val shouldEmit = if (bypassDedup) {
                             true
@@ -602,6 +670,13 @@ class RelayPool(
                         unsupportedCounts.remove(relay.config.url) // Relay works, clear counter
                     }
                     is RelayMessage.Ok -> {
+                        val pendingAuthUrl = pendingAuthEventIds.remove(msg.eventId)
+                        if (pendingAuthUrl == relay.config.url) {
+                            if (msg.accepted) {
+                                synchronized(authLock) { authenticatedRelays.add(relay.config.url) }
+                                _authCompleted.tryEmit(relay.config.url)
+                            }
+                        }
                         _publishResults.tryEmit(PublishResult(
                             relayUrl = relay.config.url,
                             eventId = msg.eventId,
@@ -1045,7 +1120,7 @@ class RelayPool(
         if (url in blockedUrls) return
         if (!RelayConfig.isValidUrl(url) && !RelayConfig.isLocalRelayUrl(url)) return
         if (ephemeralRelays.containsKey(url) || relayIndex.containsKey(url)) return
-        if (ephemeralRelays.size >= MAX_EPHEMERAL) return
+        if (ephemeralRelays.size >= effectiveMaxEphemeral()) return
         ephemeralRelays.computeIfAbsent(url) {
             val relay = Relay(RelayConfig(url, read = true, write = false), clientProviderFor(url), scope)
             relay.autoReconnect = false
@@ -1122,7 +1197,8 @@ class RelayPool(
 
         // Cap ephemeral relays to prevent connection explosion.
         // Evict the least-recently-used non-autoReconnect ephemeral relay to make room.
-        if (!ephemeralRelays.containsKey(url) && ephemeralRelays.size >= MAX_EPHEMERAL) {
+        val epCap = effectiveMaxEphemeral()
+        if (!ephemeralRelays.containsKey(url) && ephemeralRelays.size >= epCap) {
             val lruEntry = ephemeralLastUsed
                 .filter { (candidateUrl, _) -> ephemeralRelays[candidateUrl]?.autoReconnect != true }
                 .minByOrNull { it.value }
@@ -1506,6 +1582,7 @@ class RelayPool(
             feedEventDedupCounter = 0
         }
         subscriptionTracker.untrackAll(subscriptionId)
+        dmTemplateSubs.remove(subscriptionId)
         subEventCounts.remove(subscriptionId)
         subStartTimes.remove(subscriptionId)
         for (relayMap in activeSubscriptions.values) {
@@ -1542,6 +1619,7 @@ class RelayPool(
     /** Close [subscriptionId] only on specific [urls] (used by bounded one-shot queries). */
     fun closeOnRelays(urls: Collection<String>, subscriptionId: String) {
         subscriptionTracker.untrackAll(subscriptionId)
+        dmTemplateSubs.remove(subscriptionId)
         subEventCounts.remove(subscriptionId)
         subStartTimes.remove(subscriptionId)
         val msg = ClientMessage.close(subscriptionId)
@@ -1688,7 +1766,7 @@ class RelayPool(
         relayIndex[url]?.let { return it }
         if (url in blockedUrls) return null
         if (!RelayConfig.isValidUrl(url) && !RelayConfig.isLocalRelayUrl(url)) return null
-        if (ephemeralRelays.size >= MAX_EPHEMERAL) {
+        if (ephemeralRelays.size >= effectiveMaxEphemeral()) {
             val lruEntry = ephemeralLastUsed
                 .filter { (candidateUrl, _) -> ephemeralRelays[candidateUrl]?.autoReconnect != true }
                 .minByOrNull { it.value }
@@ -1725,7 +1803,7 @@ class RelayPool(
         if (url in blockedUrls) return
         if (!RelayConfig.isValidUrl(url) && !RelayConfig.isLocalRelayUrl(url)) return
         if (ephemeralRelays.containsKey(url) || relayIndex.containsKey(url)) return
-        if (ephemeralRelays.size >= MAX_EPHEMERAL) return
+        if (ephemeralRelays.size >= effectiveMaxEphemeral()) return
         val relay = Relay(RelayConfig(url, read = true, write = false), clientProviderFor(url), scope)
         relay.autoReconnect = false
         wireByteTracking(relay)

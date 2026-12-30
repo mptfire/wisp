@@ -1034,12 +1034,14 @@ fun WispNavHost(
                 val walletState by walletViewModel.walletState.collectAsState()
                 val showWalletInBar by com.wisp.app.repo.InterfacePreferences.walletInBottomBarFlow(appContext).collectAsState()
 
+                val drawerFollows by feedViewModel.contactRepo.followList.collectAsState()
                 WispDrawerContent(
                     profile = drawerProfile,
                     pubkey = drawerPubkey,
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = onToggleTheme,
                     accounts = accounts,
+                    followingCount = drawerFollows.size,
                     onSwitchAccount = { pubkeyHex ->
                         rootScope.launch { rootDrawerState.snapTo(DrawerValue.Closed) }
                         onSwitchAccount(pubkeyHex)
@@ -3093,7 +3095,7 @@ fun WispNavHost(
 
         composable(Routes.LIVE_STREAMS) {
             val streams by feedViewModel.allLiveStreams.collectAsState()
-            val mobileDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(context).collectAsState()
+            val mobileDataSaving by com.wisp.app.repo.InterfacePreferences.effectiveMobileDataSavingFlow(context).collectAsState()
             val liveOwnLists by feedViewModel.listRepo.ownLists.collectAsState()
             com.wisp.app.ui.screen.LiveStreamsScreen(
                 streams = streams,
@@ -3103,7 +3105,6 @@ fun WispNavHost(
                 pendingScrollToTop = pendingLiveScrollToTop,
                 onScrollToTopConsumed = { pendingLiveScrollToTop = false },
                 onOpenDrawer = openDrawer,
-                onToggleDataSaver = { feedViewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) },
                 onSearchQuery = navigateToSearchQuery,
                 isFollowing = { pk -> feedViewModel.contactRepo.isFollowing(pk) },
                 isInExtended = { pk -> feedViewModel.extendedNetworkRepo.isInQualifiedNetwork(pk) },

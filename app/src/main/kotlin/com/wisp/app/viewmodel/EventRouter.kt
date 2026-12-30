@@ -742,7 +742,7 @@ class EventRouter(
                         metadataFetcher.addToPendingProfiles(event.pubkey)
                     }
                 }
-                if (event.kind == 6 && event.content.isNotBlank()) {
+                if ((event.kind == 6 || event.kind == 16) && event.content.isNotBlank()) {
                     try {
                         val inner = NostrEvent.fromJson(event.content)
                         if (eventRepo.getProfileData(inner.pubkey) == null) {
@@ -763,7 +763,7 @@ class EventRouter(
                         metadataFetcher.addToPendingProfiles(event.pubkey)
                     }
                 }
-                if (event.kind == 6 && event.content.isNotBlank()) {
+                if ((event.kind == 6 || event.kind == 16) && event.content.isNotBlank()) {
                     try {
                         val inner = NostrEvent.fromJson(event.content)
                         if (eventRepo.getProfileData(inner.pubkey) == null) {

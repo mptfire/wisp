@@ -141,8 +141,11 @@ class NwcRepository(private val context: Context, private val relayPool: RelayPo
         val newScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scope = newScope
 
-        val client = Relay.createClient()
-        val r = Relay(RelayConfig(conn.relayUrl), client, scope = newScope)
+        val r = Relay(
+            RelayConfig(conn.relayUrl),
+            clientProvider = { com.wisp.app.relay.HttpClientFactory.getRelayClient() },
+            scope = newScope
+        )
         relay = r
 
         emitStatus("Connecting to relay ${conn.relayUrl}...")

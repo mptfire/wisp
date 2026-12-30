@@ -144,6 +144,7 @@ import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -441,7 +442,7 @@ fun NotificationsScreen(
                             }
                         }
                         val notifCtx = LocalContext.current
-                        val notifDataSaving by InterfacePreferences.mobileDataSavingFlow(notifCtx).collectAsState()
+                        val notifDataSaving by InterfacePreferences.effectiveMobileDataSavingFlow(notifCtx).collectAsState()
                         val isLightTheme = MaterialTheme.colorScheme.isLight
                         val groupActiveDotColor = if (isLightTheme) Color(0xFF047857) else Color(0xFF22C55E)
                         val isCompactMode = feedStyle == InterfacePreferences.NotificationFeedStyle.COMPACT
@@ -497,10 +498,7 @@ fun NotificationsScreen(
                                 }
                             }
                         }
-                        com.wisp.app.ui.component.DataSaverToggleButton(
-                            enabled = notifDataSaving,
-                            onToggle = { InterfacePreferences(notifCtx).setMobileDataSaving(!notifDataSaving) }
-                        )
+                        com.wisp.app.ui.component.DataSaverStatusIndicator(active = notifDataSaving)
                         SearchActionButton(
                             active = searchExpanded,
                             onClick = {
@@ -603,6 +601,13 @@ fun NotificationsScreen(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                DailySummaryBar(
+                    summary = summary,
+                    timeframe = timeframe,
+                    onTimeframeSelect = { viewModel.setTimeframe(it) },
+                    selectedFilters = selectedSummaryFilters,
+                    onFilterToggle = onSummaryFilterToggle
+                )
                 pinnedOwnPolls.forEach { poll ->
                     PinnedOwnPollCard(
                         poll = poll,
@@ -613,13 +618,6 @@ fun NotificationsScreen(
                         onDismiss = { viewModel.dismissPinnedPoll(poll.id) }
                     )
                 }
-                DailySummaryBar(
-                    summary = summary,
-                    timeframe = timeframe,
-                    onTimeframeSelect = { viewModel.setTimeframe(it) },
-                    selectedFilters = selectedSummaryFilters,
-                    onFilterToggle = onSummaryFilterToggle
-                )
                 AnimatedVisibility(
                     visible = showSummaryChart && orderedActiveFilters.isNotEmpty(),
                     enter = expandVertically() + fadeIn(),
@@ -658,10 +656,21 @@ fun NotificationsScreen(
                 )
             }
         } else {
+            val notifScrollScope = rememberCoroutineScope()
+            Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize()
             ) {
+                item(key = "summary_bar", contentType = "summary") {
+                    DailySummaryBar(
+                        summary = summary,
+                        timeframe = timeframe,
+                        onTimeframeSelect = { viewModel.setTimeframe(it) },
+                        selectedFilters = selectedSummaryFilters,
+                        onFilterToggle = onSummaryFilterToggle
+                    )
+                }
                 items(
                     items = pinnedOwnPolls,
                     key = { "pinned_poll_${it.id}" },
@@ -674,15 +683,6 @@ fun NotificationsScreen(
                         zapVersion = pollZapVer,
                         onOpenPoll = { postCardParams?.onNoteClick?.invoke(poll.id) },
                         onDismiss = { viewModel.dismissPinnedPoll(poll.id) }
-                    )
-                }
-                item(key = "summary_bar", contentType = "summary") {
-                    DailySummaryBar(
-                        summary = summary,
-                        timeframe = timeframe,
-                        onTimeframeSelect = { viewModel.setTimeframe(it) },
-                        selectedFilters = selectedSummaryFilters,
-                        onFilterToggle = onSummaryFilterToggle
                     )
                 }
                 item(key = "summary_chart", contentType = "summary_chart") {
@@ -728,7 +728,7 @@ fun NotificationsScreen(
                         }
                     }
                 ) { index, row ->
-                    val itemIndex = index + 3 // +1 summary, +1 chart, +1 block clock header
+                    val itemIndex = index + 3 + pinnedOwnPolls.size // +1 summary, +1 chart, +1 block clock, +pinned polls
                     when (row) {
                         is NotificationDisplayRow.Single -> {
                             val item = row.item
@@ -819,6 +819,37 @@ fun NotificationsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
                 }
             }
+            val showNotifScrollToTop by remember(listState) {
+                androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex >= 4 }
+            }
+            AnimatedVisibility(
+                visible = showNotifScrollToTop,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 18.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f),
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clickable { notifScrollScope.launch { listState.animateScrollToItem(0) } }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowUp,
+                            contentDescription = "Scroll to top",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+            } // Box
         }
         } // PullToRefreshBox
     }
@@ -933,9 +964,16 @@ private fun PinnedOwnPollCard(
                 }
             }
 
-            if (poll.content.isNotBlank()) {
+            val cleanTitle = remember(poll.id, poll.content) {
+                poll.content
+                    .replace(Regex("nostr:[a-z0-9]+", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("https?://\\S+", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
+            if (cleanTitle.isNotBlank()) {
                 Text(
-                    text = poll.content.trim(),
+                    text = cleanTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,

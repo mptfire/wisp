@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.wisp.app.repo.ContactRepository
 import com.wisp.app.repo.RelayListRepository
+import kotlinx.coroutines.launch
 
 data class ScoredRelay(val url: String, val coverCount: Int, val authors: Set<String>)
 
@@ -209,8 +210,25 @@ class RelayScoreBoard(
         }
         if (changed) {
             rebuildScoredRelays()
-            saveToPrefs()
+            scheduleDebouncedSave()
             Log.d(TAG, "addHintRelays: $pubkey → ${hints.joinToString()} (${hints.size} hints)")
+        }
+    }
+
+    @Volatile private var saveScheduled = false
+    private val saveScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
+    private fun scheduleDebouncedSave() {
+        if (saveScheduled) return
+        saveScheduled = true
+        saveScope.launch {
+            kotlinx.coroutines.delay(10_000L)
+            saveScheduled = false
+            synchronized(this@RelayScoreBoard) {
+                saveToPrefs()
+            }
         }
     }
 

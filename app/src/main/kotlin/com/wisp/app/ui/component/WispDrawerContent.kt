@@ -97,6 +97,7 @@ fun WispDrawerContent(
     onHome: () -> Unit = {},
     onLiveStreams: () -> Unit = {},
     liveStreamCount: Int = 0,
+    followingCount: Int = 0,
     onMessages: () -> Unit,
     onWallet: () -> Unit,
     onLists: () -> Unit = {},
@@ -226,6 +227,27 @@ fun WispDrawerContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            if (followingCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clickable { onProfile() }
+                ) {
+                    Text(
+                        text = "$followingCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Following",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             // User status — tap to edit

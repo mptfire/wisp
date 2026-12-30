@@ -63,7 +63,10 @@ class DmPersistence {
             fun flushBatch() {
                 if (batch.isEmpty()) return
                 try {
-                    val resolved = batch.map { entity ->
+                    // Deduplicate by unique key (keep last write) so two coalesced upserts
+                    // in the same 200ms window never trip ObjectBox UniqueViolationException.
+                    val deduped = batch.associateBy { it.ownerPlusGiftWrap }.values
+                    val resolved = deduped.map { entity ->
                         val existingId = box.query(DmMessageEntity_.ownerPlusGiftWrap.equal(entity.ownerPlusGiftWrap))
                             .build().use { it.findFirst()?.dbId ?: 0L }
                         entity.copy(dbId = existingId)

@@ -147,45 +147,57 @@ fun NonPillDropdownTrigger(
 }
 
 /**
- * Compact Mobile Data Saving icon + active status dot used on Home and Live Streams top bars.
+ * Automatic Mobile Data Saving status indicator shown on top bars ONLY when
+ * metered mobile data throttling is actively engaged. Replaces manual toggle buttons.
  */
 @Composable
-fun DataSaverToggleButton(
-    enabled: Boolean,
-    onToggle: () -> Unit,
+fun DataSaverStatusIndicator(
+    active: Boolean,
     modifier: Modifier = Modifier
 ) {
+    if (!active) return
+    val context = androidx.compose.ui.platform.LocalContext.current
     val isLightTheme = MaterialTheme.colorScheme.isLight
     val activeDotColor = if (isLightTheme) Color(0xFF047857) else Color(0xFF22C55E)
     IconButton(
-        onClick = onToggle,
-        modifier = modifier.size(44.dp)
+        onClick = {
+            android.widget.Toast.makeText(
+                context,
+                "Mobile Data Saver active on metered network (change in Settings)",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        },
+        modifier = modifier.size(40.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             Icon(
-                painter = painterResource(
-                    if (enabled) R.drawable.ic_nav_data_on else R.drawable.ic_nav_data_off
-                ),
+                painter = painterResource(R.drawable.ic_nav_data_on),
                 contentDescription = stringResource(R.string.cd_data_saver),
-                tint = if (enabled) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(3.dp))
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
-                    .background(
-                        if (enabled) activeDotColor
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                    )
+                    .background(activeDotColor)
             )
         }
     }
+}
+
+/** Compat wrapper delegating to [DataSaverStatusIndicator]. */
+@Composable
+fun DataSaverToggleButton(
+    enabled: Boolean,
+    onToggle: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    DataSaverStatusIndicator(active = enabled, modifier = modifier)
 }
 
 /**

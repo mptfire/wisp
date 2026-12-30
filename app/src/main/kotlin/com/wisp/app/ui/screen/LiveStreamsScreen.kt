@@ -61,7 +61,7 @@ import com.wisp.app.nostr.FollowSet
 import com.wisp.app.repo.EventRepository
 import com.wisp.app.repo.LiveProbeResult
 import com.wisp.app.repo.LiveStream
-import com.wisp.app.ui.component.DataSaverToggleButton
+import com.wisp.app.ui.component.DataSaverStatusIndicator
 import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.NonPillDropdownTrigger
 import com.wisp.app.ui.component.ProfilePicture
@@ -189,9 +189,11 @@ fun LiveStreamsScreen(
         val visible = if (showNsfw) baseFilteredStreams else baseFilteredStreams.filterNot { it.activity.isNsfw }
         visible.count { it.activity.isAudioSpace }
     }
-    val filteredStreams = remember(baseFilteredStreams, showNsfw, mediaFilter) {
+    val filteredStreams = remember(baseFilteredStreams, showNsfw, mediaFilter, searchQuery) {
         val nsfwFiltered = if (showNsfw) baseFilteredStreams else baseFilteredStreams.filterNot { it.activity.isNsfw }
-        when (mediaFilter) {
+        // When actively searching, search across all stream types even if Spaces or Video tab was selected.
+        if (searchQuery.isNotBlank()) nsfwFiltered
+        else when (mediaFilter) {
             LiveStreamMediaFilter.ALL -> nsfwFiltered
             LiveStreamMediaFilter.VIDEO -> nsfwFiltered.filterNot { it.activity.isAudioSpace }
             LiveStreamMediaFilter.SPACES -> nsfwFiltered.filter { it.activity.isAudioSpace }
@@ -261,10 +263,7 @@ fun LiveStreamsScreen(
                                 )
                             }
                         }
-                        DataSaverToggleButton(
-                            enabled = mobileDataSaving,
-                            onToggle = onToggleDataSaver
-                        )
+                        DataSaverStatusIndicator(active = mobileDataSaving)
                         SearchActionButton(
                             active = searchExpanded,
                             onClick = {

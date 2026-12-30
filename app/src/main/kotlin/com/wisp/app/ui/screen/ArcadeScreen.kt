@@ -301,12 +301,31 @@ private fun NappletFeedCard(
                     .clickable(onClick = onPlay),
                 contentAlignment = Alignment.Center
             ) {
+                var stageLoading by remember(game.id) { mutableStateOf(true) }
                 AsyncImage(
                     model = game.iconUrl,
                     contentDescription = "${game.title} preview",
                     contentScale = ContentScale.Crop,
+                    onSuccess = { stageLoading = false },
+                    onError = { stageLoading = false },
                     modifier = Modifier.fillMaxSize()
                 )
+                if (stageLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.TopEnd
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .padding(10.dp)
+                                .size(16.dp)
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

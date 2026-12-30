@@ -271,15 +271,16 @@ object Nip17 {
     /** Bind the unsigned rumor to the authenticated seal before callers route it. */
     private fun parseVerifiedRumor(rumorJson: String, sealPubkey: String): Rumor? {
         val rumorObj = json.parseToJsonElement(rumorJson).jsonObject
-        // Some clients serialize unsigned events with an empty sig rather than omitting it.
+        // Some clients serialize unsigned events with an empty or null sig rather than omitting it.
         val signature = rumorObj["sig"]
-        if (signature != null &&
+        if (signature != null && signature !is kotlinx.serialization.json.JsonNull &&
             (signature !is JsonPrimitive || !signature.isString || signature.content.isNotEmpty())) {
             return null
         }
 
-        val pubkey = rumorObj["pubkey"]?.jsonPrimitive?.takeIf { it.isString }?.content ?: return null
-        if (pubkey != sealPubkey) return null
+        val rawPubkey = rumorObj["pubkey"]?.jsonPrimitive?.takeIf { it.isString }?.content ?: return null
+        if (!rawPubkey.equals(sealPubkey, ignoreCase = true)) return null
+        val pubkey = rawPubkey.lowercase()
         val createdAt = rumorObj["created_at"]?.jsonPrimitive?.longOrNull ?: return null
         val kind = rumorObj["kind"]?.jsonPrimitive?.intOrNull ?: return null
         if (kind != 14 && kind != 7 && kind != 15 && kind != 1) return null
@@ -288,8 +289,11 @@ object Nip17 {
             tagArr.jsonArray.map { it.jsonPrimitive.takeIf { value -> value.isString }?.content ?: return null }
         } ?: return null
         val rumor = Rumor(pubkey, createdAt, kind, content, tags)
-        val id = rumorObj["id"]?.jsonPrimitive?.takeIf { it.isString }?.content ?: return null
-        return rumor.takeIf { id == computeRumorId(it) }
+        val rawId = rumorObj["id"]
+        if (rawId == null || rawId is kotlinx.serialization.json.JsonNull) return rumor
+        val id = (rawId as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        if (id.isEmpty()) return rumor
+        return rumor.takeIf { id.equals(computeRumorId(it), ignoreCase = true) }
     }
 
     /**

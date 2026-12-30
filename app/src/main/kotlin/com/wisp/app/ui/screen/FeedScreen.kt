@@ -111,7 +111,7 @@ import com.wisp.app.ui.component.ProfilePicture
 import com.wisp.app.ui.component.RelayIcon
 import com.wisp.app.ui.util.relayMatchesQuery
 import com.wisp.app.ui.util.relaySearchQuery
-import com.wisp.app.ui.component.DataSaverToggleButton
+import com.wisp.app.ui.component.DataSaverStatusIndicator
 import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.NonPillDropdownTrigger
 import com.wisp.app.ui.component.SearchActionButton
@@ -627,7 +627,7 @@ fun FeedScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             val topBarContext = LocalContext.current
-            val mobileDataSaving by com.wisp.app.repo.InterfacePreferences.mobileDataSavingFlow(topBarContext).collectAsState()
+            val mobileDataSaving by com.wisp.app.repo.InterfacePreferences.effectiveMobileDataSavingFlow(topBarContext).collectAsState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -695,10 +695,7 @@ fun FeedScreen(
                             }
                         }
 
-                        DataSaverToggleButton(
-                            enabled = mobileDataSaving,
-                            onToggle = { viewModel.interfacePrefs.setMobileDataSaving(!mobileDataSaving) }
-                        )
+                        DataSaverStatusIndicator(active = mobileDataSaving)
 
                         Spacer(Modifier.width(4.dp))
 
@@ -1108,14 +1105,15 @@ fun FeedScreen(
                         }
                         } // CompositionLocalProvider
 
-                        // Keys exclude headers/loaders and stay correct when the displayed feed changes.
+                        // Keys exclude headers/loaders and avoid cancelling/restarting on every feed emission.
+                        val latestFeed by androidx.compose.runtime.rememberUpdatedState(feed)
                         LaunchedEffect(
-                            listState, viewModel, feed, feedType,
+                            listState, viewModel, feedType,
                             selectedList, selectedRelay, selectedRelaySet,
                             trendingMetric, trendingTimeframe, trendingMode
                         ) {
-                            val eventIds = feed.mapTo(HashSet()) { it.id }
                             snapshotFlow {
+                                val eventIds = latestFeed.mapTo(HashSet(latestFeed.size)) { it.id }
                                 val layout = listState.layoutInfo
                                 layout.visibleItemsInfo.mapNotNull { item ->
                                     (item.key as? String)?.takeIf {
@@ -1129,6 +1127,42 @@ fun FeedScreen(
                         }
                         DisposableEffect(listState, viewModel) {
                             onDispose { viewModel.onViewportChanged(emptyList()) }
+                        }
+
+                        val showScrollToTop by remember(listState) {
+                            androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex >= 4 }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showScrollToTop,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 16.dp, bottom = 18.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f),
+                                shadowElevation = 4.dp,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clickable {
+                                        scope.launch { listState.animateScrollToItem(0) }
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowUp,
+                                        contentDescription = "Scroll to top",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
 
                         NewNotesButton(

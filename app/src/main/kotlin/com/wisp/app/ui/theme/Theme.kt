@@ -175,9 +175,15 @@ fun WispTheme(
             paidColor = Color(0xFFFFD54F)
         )
     } else {
+        // Ensure bright yellow/orange accents maintain strong contrast on Ember Light cream surfaces.
+        val lightZapColor = if (accentOption == InterfacePreferences.AccentOption.BITCOIN_ORANGE) {
+            Color(0xFFC26D00)
+        } else {
+            darkenColor(accentColor, 0.18f)
+        }
         WispColors(
             backgroundColor = Color(0xFFFAF6F0),
-            zapColor = accentColor,
+            zapColor = lightZapColor,
             repostColor = Color(0xFF2E7D32),
             bookmarkColor = accentColor,
             paidColor = Color(0xFFB58900)

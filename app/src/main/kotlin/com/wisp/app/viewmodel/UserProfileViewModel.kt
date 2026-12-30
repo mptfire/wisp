@@ -414,15 +414,16 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             Filter(kinds = listOf(com.wisp.app.nostr.NipScrupleTips.KIND_CONFIG), authors = listOf(pubkey), limit = 1)
         )
         val profileReqMsg = ClientMessage.req("userprofile", profileFilters)
-        val postsFilter = Filter(kinds = listOf(1, Nip22.KIND_COMMENT, 5, 6, 1068, 6969, 30023, 20, 21, 22), authors = listOf(pubkey), limit = 50)
+        val postsFilter = Filter(kinds = listOf(1, Nip22.KIND_COMMENT, 5, 6, 16, 1068, 6969, 30023, 20, 21, 22), authors = listOf(pubkey), limit = 50)
         // Gallery posts can be old and curated — fetch separately with no since filter, higher limit
         val galleryFilter = Filter(kinds = listOf(20, 21, 22), authors = listOf(pubkey), limit = 100)
         val followFilter = Filter(kinds = listOf(3), authors = listOf(pubkey), limit = 1)
         val relayFilter = Filter(kinds = listOf(10002), authors = listOf(pubkey), limit = 1)
         val pinFilter = Filter(kinds = listOf(10001), authors = listOf(pubkey), limit = 1)
         val groupsFilter = Filter(kinds = listOf(Nip51.KIND_SIMPLE_GROUPS), authors = listOf(pubkey), limit = 1)
-        val streamAuthorsFilter = Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), authors = listOf(pubkey), limit = 30)
-        val streamTaggedFilter = Filter(kinds = listOf(Nip53.KIND_LIVE_ACTIVITY), pTags = listOf(pubkey), limit = 30)
+        val streamKinds = listOf(Nip53.KIND_LIVE_ACTIVITY, Nip53.KIND_AUDIO_SPACE)
+        val streamAuthorsFilter = Filter(kinds = streamKinds, authors = listOf(pubkey), limit = 30)
+        val streamTaggedFilter = Filter(kinds = streamKinds, pTags = listOf(pubkey), limit = 30)
         val streamMsg = ClientMessage.req("userstreams", listOf(streamAuthorsFilter, streamTaggedFilter))
 
         if (outboxRouter != null) {
@@ -444,8 +445,8 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
             relayPool.sendToAll(ClientMessage.req("usergroups", groupsFilter))
             relayPool.sendToAll(streamMsg)
         }
-        // Also query live discovery relays so streamer/co-host streams resolve cleanly
-        for (url in Nip53.LIVE_DISCOVERY_RELAYS) {
+        // Also query live discovery relays + canonical Fire Wisp relay so streamer/co-host streams resolve cleanly
+        for (url in (Nip53.LIVE_DISCOVERY_RELAYS + listOf(RelayConfig.CANONICAL_FIREWISP_RELAY)).distinct()) {
             relayPool.sendToRelayOrEphemeral(url, streamMsg)
         }
         // Also query top scored relays + known author relay hints as safety net
@@ -511,7 +512,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                     return@collect
                 }
 
-                if (event.kind == Nip53.KIND_LIVE_ACTIVITY) {
+                if (event.kind == Nip53.KIND_LIVE_ACTIVITY || event.kind == Nip53.KIND_AUDIO_SPACE) {
                     val activity = Nip53.parseLiveActivity(event)
                     if (activity != null && (
                         activity.hostPubkey.equals(pubkey, ignoreCase = true) ||
@@ -650,7 +651,7 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                                 rebuildFeedEntries()
                             }
                         }
-                        6 -> {
+                        6, 16 -> {
                             if (event.id in _deletedRepostEventIds) return@collect
                             eventRepo.addEvent(event)
                             if (event.created_at < oldestNoteTimestamp) oldestNoteTimestamp = event.created_at
@@ -1089,8 +1090,76 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadFollowers() {
+        val pubkey = targetPubkey
+        if (pubkey.isBlank()) {
+            _followersLoading.value = false
+            return
+        }
+        val pool = relayPoolRef ?: run {
+            _followersLoading.value = false
+            return
+        }
+        val repo = eventRepoRef
         profileFollowersJob?.cancel()
-        _followersLoading.value = false
+        profileFollowersJob = viewModelScope.launch {
+            _followersLoading.value = true
+            val seenPubkeys = LinkedHashSet<String>()
+            // Seed immediately from already-known network followers so the tab is instant.
+            seenPubkeys.addAll(_followedBy.value)
+            fun emitFollowers() {
+                val list = seenPubkeys.map { pk ->
+                    repo?.getProfileData(pk) ?: ProfileData(
+                        pubkey = pk,
+                        name = null,
+                        displayName = null,
+                        about = null,
+                        picture = null,
+                        banner = null,
+                        nip05 = null,
+                        lud16 = null,
+                        updatedAt = 0L
+                    )
+                }
+                _followers.value = list
+            }
+            if (seenPubkeys.isNotEmpty()) emitFollowers()
+
+            try {
+                val queryRelays = (
+                    pool.getRelayUrls().take(6) +
+                        RelayConfig.DEFAULT_INDEXER_RELAYS +
+                        listOf(RelayConfig.CANONICAL_FIREWISP_RELAY)
+                    ).distinct().take(10)
+                pool.queryRelays(
+                    urls = queryRelays,
+                    subId = "userfollowers-${pubkey.take(8)}",
+                    filters = listOf(Filter(kinds = listOf(3), pTags = listOf(pubkey), limit = 300)),
+                    timeoutMs = 5_000L
+                ) { relayEv ->
+                    val ev = relayEv.event
+                    if (ev.kind == 3 && !ev.pubkey.equals(pubkey, ignoreCase = true) &&
+                        ev.tags.any { it.size >= 2 && it[0] == "p" && it[1].equals(pubkey, ignoreCase = true) }
+                    ) {
+                        seenPubkeys.add(ev.pubkey)
+                    }
+                }
+                emitFollowers()
+                val missing = seenPubkeys.filter { repo?.getProfileData(it) == null }.take(80)
+                if (missing.isNotEmpty()) {
+                    val profileReq = ClientMessage.req(
+                        "followprofiles-followers",
+                        Filter(kinds = listOf(0), authors = missing, limit = missing.size)
+                    )
+                    pool.sendToAll(profileReq)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep whatever local followers we already surfaced
+            } finally {
+                _followersLoading.value = false
+            }
+        }
     }
 
     private fun subscribeProfileRelayFeed(url: String, isReplies: Boolean) {

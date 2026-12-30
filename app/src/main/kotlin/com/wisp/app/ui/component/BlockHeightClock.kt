@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,19 +26,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.app.repo.BlockClockRepository
+import com.wisp.app.ui.theme.isLight
 
 /**
- * Splits an integer block height into 7 single-character tiles (left-padded with spaces),
- * so indices 4..6 are always the thousands-grouped lower 3 digits.
+ * Splits an integer block height into single-character tiles sized to actual digit count
+ * (no blank leading slot; expands cleanly from 6 to 7 digits at block 1,000,000).
  */
 internal fun formatBlockTiles(height: Long): List<Char> {
-    val s = height.coerceAtLeast(0L).toString().padStart(7, ' ')
-    val tail = if (s.length > 7) s.takeLast(7) else s
-    return tail.toList()
+    return height.coerceAtLeast(0L).toString().toList()
 }
 
 /**
- * Matte dark e-ink 7-tile Bitcoin block height clock matching Fire Wisp Web (`BlockClock.tsx`).
+ * Theme-aware mechanical e-ink Bitcoin block height clock matching Fire Wisp Web (`BlockClock.tsx`).
  * Pure display (no hover wheel).
  */
 @Composable
@@ -47,25 +47,32 @@ fun BlockHeightClock(
 ) {
     if (height == null) return
     val tiles = formatBlockTiles(height)
+    val isLight = MaterialTheme.colorScheme.isLight
+    val frameBg = if (isLight) Color(0xFFEFE6D8) else Color(0xFF0B0B0E)
+    val frameBorder = if (isLight) Color(0xFFD2C3AD) else Color(0xFF232530)
+    val tileBg = if (isLight) Color(0xFFFAF6F0) else Color(0xFF16171F)
+    val tileBorder = if (isLight) Color(0xFFCBBBA3) else Color(0xFF2A2C38).copy(alpha = 0.85f)
+    val digitColor = if (isLight) Color(0xFF2B231D) else Color(0xFFF4F1EA)
+    val thousandsBreakIndex = (tiles.size - 3).coerceAtLeast(1)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier
             .semantics { contentDescription = "Bitcoin block height $height" }
-            .background(Color(0xFF0B0B0E), RoundedCornerShape(5.dp))
-            .border(1.dp, Color(0xFF232530), RoundedCornerShape(5.dp))
+            .background(frameBg, RoundedCornerShape(5.dp))
+            .border(1.dp, frameBorder, RoundedCornerShape(5.dp))
             .padding(horizontal = 4.dp, vertical = 3.dp)
     ) {
         tiles.forEachIndexed { index, ch ->
-            if (index == 4) {
-                Spacer(Modifier.width(1.5.dp))
+            if (tiles.size > 3 && index == thousandsBreakIndex) {
+                Spacer(Modifier.width(2.dp))
             }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(width = 17.dp, height = 18.dp)
-                    .background(Color(0xFF16171F), RoundedCornerShape(2.5.dp))
-                    .border(1.dp, Color(0xFF2A2C38).copy(alpha = 0.85f), RoundedCornerShape(2.5.dp))
+                    .background(tileBg, RoundedCornerShape(2.5.dp))
+                    .border(1.dp, tileBorder, RoundedCornerShape(2.5.dp))
             ) {
                 Text(
                     text = ch.toString(),
@@ -73,7 +80,7 @@ fun BlockHeightClock(
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
                     lineHeight = 12.sp,
-                    color = Color(0xFFF4F1EA),
+                    color = digitColor,
                     maxLines = 1
                 )
             }
