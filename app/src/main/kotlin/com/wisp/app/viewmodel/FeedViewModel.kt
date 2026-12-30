@@ -285,12 +285,16 @@ class FeedViewModel(
             if (myPubkey != null) startup.subscribeDmsAndNotifications(myPubkey)
             if (force) {
                 startup.fetchRelayListsForFollows()
-                // After a long pause, NIP-51 lists (bookmarks, hashtag sets, media servers, etc.)
-                // may be stale. Re-fetch self-data so they're up to date.
+                // After a long pause or transport/Tor recovery, NIP-51 lists and
+                // ephemeral live-discovery relays need fresh subscriptions.
                 startup.refreshSelfData()
+                if (!interfacePrefs.isLiveStreamsHidden()) {
+                    refreshLiveStreams()
+                }
             }
             onGroupReconnect?.invoke()
-        }
+        },
+        onPrepareNetworkChange = { startup.recoverTorForNetworkChange() }
     )
     val safetyPrefs = SafetyPreferences(app, pubkeyHex)
     val nip85Repo = com.wisp.app.repo.Nip85Repository()

@@ -442,7 +442,8 @@ fun WispDrawerContent(
             badge = {
                 when (val s = torState) {
                     is TorManager.State.Starting -> Text(
-                        stringResource(R.string.tor_status_connecting, s.bootstrapPercent),
+                        if (s.reconnecting) stringResource(R.string.tor_status_reconnecting)
+                        else stringResource(R.string.tor_status_connecting, s.bootstrapPercent),
                         style = MaterialTheme.typography.labelMedium,
                         color = androidx.compose.ui.graphics.Color(0xFFFFB74D)
                     )

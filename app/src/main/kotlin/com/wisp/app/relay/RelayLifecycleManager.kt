@@ -2,8 +2,10 @@ package com.wisp.app.relay
 
 import android.content.Context
 import android.util.Log
+import com.wisp.app.repo.TorPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.ensureActive
@@ -24,7 +26,11 @@ class RelayLifecycleManager(
     private val context: Context,
     private val relayPool: RelayPool,
     private val scope: CoroutineScope,
-    private val onReconnected: (force: Boolean, refreshFeed: Boolean) -> Unit
+    private val onReconnected: (force: Boolean, refreshFeed: Boolean) -> Unit,
+    private val onPrepareNetworkChange: (suspend () -> Boolean)? = null,
+    private val isTorEnabled: () -> Boolean = { TorPreferences.isEnabled() },
+    private val isTorErrored: () -> Boolean = { TorManager.state.value is TorManager.State.Error },
+    private val connectivityFlowProvider: () -> Flow<ConnectivityStatus> = { ConnectivityFlow.observe(context) }
 ) {
     private var connectivityJob: Job? = null
     private var reconnectJob: Job? = null
@@ -32,6 +38,7 @@ class RelayLifecycleManager(
     @Volatile private var lastReconnectMs = 0L
     @Volatile private var lastReconnectForce = false
     @Volatile private var lastReconnectRefresh = false
+    @Volatile private var lastReconnectNetworkChanged = false
 
     /** Suppress network-change reconnects until this time (prevents double reconnect after resume). */
     @Volatile private var resumeReconnectUntilMs = 0L
@@ -57,7 +64,7 @@ class RelayLifecycleManager(
         connectivityJob = scope.launch {
             var lastNetworkId: Long? = null
             var initialEmission = true
-            ConnectivityFlow.observe(context).collect { status ->
+            connectivityFlowProvider().collect { status ->
                 when (status) {
                     is ConnectivityStatus.Active -> {
                         Relay.isNetworkAvailable = true
@@ -68,22 +75,24 @@ class RelayLifecycleManager(
                             lastNetworkId = status.networkId
                             initialEmission = false
                         } else if (lastNetworkId != null && lastNetworkId != status.networkId) {
-                            // Suppress network-change reconnects shortly after resume —
-                            // ConnectivityFlow often fires 2-5s after resume, causing a
-                            // second reconnect that tears down connections just established.
+                            // A transport handoff (Wi-Fi <-> 5G) invalidates Tor's entry-guard
+                            // TCP sockets immediately. Never suppress recovery when Tor is enabled,
+                            // even right after onAppResume (e.g. toggling Wi-Fi in Quick Settings).
                             val now = System.currentTimeMillis()
-                            if (now < resumeReconnectUntilMs) {
+                            val torOn = isTorEnabled()
+                            if (!torOn && now < resumeReconnectUntilMs) {
                                 Log.d(TAG, "Network changed ($lastNetworkId → ${status.networkId}), suppressed (within resume window)")
                                 lastNetworkId = status.networkId
                             } else {
-                                Log.d(TAG, "Network changed ($lastNetworkId → ${status.networkId}), requesting reconnect")
+                                Log.d(TAG, "Network changed ($lastNetworkId → ${status.networkId}), requesting reconnect (tor=$torOn)")
                                 lastNetworkId = status.networkId
-                                reconnect(force = true)
+                                reconnect(force = true, networkChanged = true)
                             }
                         } else if (lastNetworkId == null) {
-                            Log.d(TAG, "Network restored, requesting reconnect")
+                            val torOn = isTorEnabled()
+                            Log.d(TAG, "Network restored, requesting reconnect (tor=$torOn)")
                             lastNetworkId = status.networkId
-                            reconnect(force = false)
+                            reconnect(force = torOn, networkChanged = true)
                         }
                     }
                     is ConnectivityStatus.Off -> {
@@ -116,13 +125,14 @@ class RelayLifecycleManager(
     fun onAppResume(pausedMs: Long) {
         if (!started) return
         relayPool.resumeLocalRelay()
-        val force = pausedMs >= FORCE_THRESHOLD_MS
+        val torErrored = isTorEnabled() && isTorErrored()
+        val force = pausedMs >= FORCE_THRESHOLD_MS || torErrored
         val refreshFeed = pausedMs >= FEED_STALE_MS
-        Log.d("RLC", "[Lifecycle] onAppResume — paused ${pausedMs/1000}s, force=$force, connectedCount=${relayPool.connectedCount.value}")
+        Log.d("RLC", "[Lifecycle] onAppResume — paused ${pausedMs/1000}s, force=$force, torErrored=$torErrored, connectedCount=${relayPool.connectedCount.value}")
         // Set suppression window to prevent network-change reconnects from
         // firing shortly after this resume and causing a double reconnect.
         resumeReconnectUntilMs = System.currentTimeMillis() + RESUME_SUPPRESSION_MS
-        reconnect(force = force, refreshFeed = refreshFeed)
+        reconnect(force = force, refreshFeed = refreshFeed, networkChanged = torErrored)
     }
 
     /**
@@ -133,15 +143,17 @@ class RelayLifecycleManager(
      * Owns appIsActive lifecycle: sets false before reconnect, restores true
      * in finally block to guarantee it's restored even on cancellation.
      */
-    private fun reconnect(force: Boolean, refreshFeed: Boolean = false) {
+    private fun reconnect(force: Boolean, refreshFeed: Boolean = false, networkChanged: Boolean = false) {
         if (!started) return
         val now = System.currentTimeMillis()
         if (now - lastReconnectMs < DEBOUNCE_MS) {
-            // Allow force to upgrade a debounced non-force reconnect.
-            // If the in-flight reconnect was non-force and this one is force,
-            // cancel it and proceed with force. Otherwise, drop as before.
-            if ((force && !lastReconnectForce) || (refreshFeed && !lastReconnectRefresh)) {
-                Log.d("RLC", "[Lifecycle] upgrading debounced reconnect to force")
+            // Allow force, refreshFeed, or a genuine transport change (for Tor recovery)
+            // to upgrade a debounced reconnect.
+            val upgrades = (force && !lastReconnectForce) ||
+                (refreshFeed && !lastReconnectRefresh) ||
+                (networkChanged && !lastReconnectNetworkChanged)
+            if (upgrades) {
+                Log.d("RLC", "[Lifecycle] upgrading debounced reconnect (force=$force, networkChanged=$networkChanged)")
                 reconnectJob?.cancel()
             } else {
                 Log.d("RLC", "[Lifecycle] reconnect debounced (${now - lastReconnectMs}ms since last, force=$force, lastForce=$lastReconnectForce)")
@@ -151,9 +163,22 @@ class RelayLifecycleManager(
         lastReconnectMs = now
         lastReconnectForce = force
         lastReconnectRefresh = refreshFeed
+        lastReconnectNetworkChanged = networkChanged
 
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
+            val shouldRecoverTor = isTorEnabled() && (networkChanged || isTorErrored())
+            if (shouldRecoverTor && onPrepareNetworkChange != null) {
+                Log.d("RLC", "[Lifecycle] → recovering Tor before relay reconnect")
+                val ready = onPrepareNetworkChange.invoke()
+                currentCoroutineContext().ensureActive()
+                if (!started) return@launch
+                if (!ready) {
+                    Log.w("RLC", "[Lifecycle] Tor recovery failed — staying fail-closed, skipping relay reconnect")
+                    return@launch
+                }
+            }
+
             // Lifecycle manager owns appIsActive — set false before reconnect,
             // restore in finally to guarantee it's set even on cancellation.
             relayPool.appIsActive = false
@@ -171,8 +196,9 @@ class RelayLifecycleManager(
                     relayPool.reconnectAll()
                 }
                 val minCount = if (force) 3 else 1
-                Log.d("RLC", "[Lifecycle] awaiting $minCount relays...")
-                relayPool.awaitAnyConnected(minCount = minCount, timeoutMs = 5_000)
+                val awaitTimeoutMs = if (isTorEnabled()) 15_000L else 5_000L
+                Log.d("RLC", "[Lifecycle] awaiting $minCount relays (timeout=${awaitTimeoutMs}ms)...")
+                relayPool.awaitAnyConnected(minCount = minCount, timeoutMs = awaitTimeoutMs)
                 Log.d("RLC", "[Lifecycle] await done — setting appIsActive=true, connectedCount=${relayPool.connectedCount.value}")
             } finally {
                 if (started) relayPool.appIsActive = true
@@ -196,6 +222,7 @@ class RelayLifecycleManager(
         lastReconnectMs = 0L
         lastReconnectForce = false
         lastReconnectRefresh = false
+        lastReconnectNetworkChanged = false
         resumeReconnectUntilMs = 0L
     }
 

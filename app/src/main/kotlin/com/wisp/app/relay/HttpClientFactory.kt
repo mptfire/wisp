@@ -60,6 +60,18 @@ object HttpClientFactory {
 
     fun isTorActive(): Boolean = torSocks != TorSocks.Off
 
+    /**
+     * If clients are already configured for [TorSocks.Ready] and the Tor daemon's
+     * SOCKS listener rotated to a different port, update to the new port and evict
+     * stale clients. Does NOT alter [TorSocks.Off] or [TorSocks.Pending].
+     */
+    fun syncTorSocksPortIfReady(newPort: Int) {
+        val current = torSocks
+        if (current is TorSocks.Ready && current.port != newPort) {
+            setTorSocks(TorSocks.Ready(newPort))
+        }
+    }
+
     @Volatile private var imageClient: OkHttpClient? = null
     @Volatile private var generalClient: OkHttpClient? = null
     @Volatile private var shortTimeoutClient: OkHttpClient? = null

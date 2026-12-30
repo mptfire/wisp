@@ -15,6 +15,7 @@
     <string name="drawer_lists">Liste</string>
     <string name="drawer_tor">Tor</string>
     <string name="tor_status_connecting">Conectare %1$d%%</string>
+    <string name="tor_status_reconnecting">Reconectare…</string>
     <string name="tor_status_on">Activ</string>
     <string name="tor_status_error">Eroare — atinge pentru a reîncerca</string>
     <string name="cd_tor_toggle">Comută Tor</string>

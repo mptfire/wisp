@@ -15,6 +15,7 @@
     <string name="drawer_lists">Lists</string>
     <string name="drawer_tor">Tor</string>
     <string name="tor_status_connecting">Connecting %1$d%%</string>
+    <string name="tor_status_reconnecting">Reconnecting…</string>
     <string name="tor_status_on">Active</string>
     <string name="tor_status_error">Error — tap to retry</string>
     <string name="cd_tor_toggle">Toggle Tor</string>

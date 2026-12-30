@@ -245,6 +245,10 @@ class StartupCoordinator(
      * suspend/resume steps are no-ops and only the proxy state + daemon change.
      */
     fun setTorEnabled(enabled: Boolean) {
+        // Persist disable intent immediately and cancel any in-flight network recovery
+        // so turning Tor off never stalls behind a slow guard reconnect.
+        if (!enabled) TorPreferences.setEnabled(false)
+        TorManager.cancelRecovery()
         scope.launch {
             torSwitchMutex.withLock {
                 val reconnectNwc = nwcRepo.hasConnection()
@@ -273,6 +277,35 @@ class StartupCoordinator(
                     if (reconnectNwc) nwcRepo.connect()
                     TorManager.stop()
                 }
+            }
+        }
+    }
+
+    /**
+     * Rebuilds Tor circuits and rotates all proxied HTTP/WebSocket clients on an
+     * underlying Android network transition (Wi-Fi <-> 5G or offline -> online).
+     * Stays strictly fail-closed throughout; returns true when relays may reconnect.
+     */
+    suspend fun recoverTorForNetworkChange(): Boolean {
+        if (!TorPreferences.isEnabled()) return true
+        return torSwitchMutex.withLock {
+            if (!TorPreferences.isEnabled()) return@withLock false
+            val reconnectNwc = nwcRepo.hasConnection()
+            // Fail-closed immediately: cancel hung clearnet/SOCKS calls and evict pooled
+            // keep-alive sockets bound to dead circuits.
+            HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Pending)
+            if (reconnectNwc) nwcRepo.disconnect()
+            relayPool.suspendForTorSwitch()
+            val port = TorManager.recoverNetwork()
+            if (!TorPreferences.isEnabled()) return@withLock false
+            if (port != null) {
+                HttpClientFactory.setTorSocks(HttpClientFactory.TorSocks.Ready(port))
+                relayPool.resumeAfterTorSwitch()
+                if (reconnectNwc) nwcRepo.connect()
+                true
+            } else {
+                // Stay fail-closed; TorManager.state shows Error so the user can retry or turn off.
+                false
             }
         }
     }
