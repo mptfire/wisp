@@ -1529,8 +1529,13 @@ fun UserProfileScreen(
                         item { EmptyTabContent(stringResource(R.string.profile_no_followers)) }
                     } else {
                         items(items = followers, key = { it.pubkey }) { followerProfile ->
+                            // Resolve live from the repo so late kind-0s replace the seeded
+                            // placeholder (keyed on followProfileVersion — R3-5).
+                            val liveProfile = remember(followerProfile.pubkey, followProfileVersion) {
+                                eventRepo?.getProfileData(followerProfile.pubkey) ?: followerProfile
+                            }
                             FollowerRow(
-                                profile = followerProfile,
+                                profile = liveProfile,
                                 isFollowing = myFollowList.any { it.pubkey == followerProfile.pubkey },
                                 onToggleFollow = { onToggleFollow?.invoke(followerProfile.pubkey) },
                                 onClick = { onNavigateToProfile?.invoke(followerProfile.pubkey) }

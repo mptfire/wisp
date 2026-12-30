@@ -132,7 +132,9 @@ fun FullScreenVideoPlayer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember(context) { InterfacePreferences(context) }
-    val dataSaver = remember(prefs) { prefs.isMobileDataSaving() }
+    // Effective (metered-aware) data saver — the raw pref now means "auto" and defaults true,
+    // so reading it directly capped full-screen playback to 480p even on Wi-Fi (R3-4).
+    val dataSaver by InterfacePreferences.effectiveMobileDataSavingFlow(context).collectAsState()
     val ownsPlayer = existingPlayer == null
 
     val exoPlayer = remember(videoUrl, existingPlayer) {

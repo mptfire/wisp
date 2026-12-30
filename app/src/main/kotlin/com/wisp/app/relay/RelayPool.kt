@@ -246,6 +246,10 @@ class RelayPool(
     private val pendingAuthEventIds = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val dmTemplateSubs = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    /** General-pool URLs the user marked read-only. A shared DM relay instance carries
+     *  write=true in its own config, so getWriteRelayUrls() must exclude these (R3-6). */
+    private val generalReadOnlyUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private fun effectiveMaxPersistent(): Int =
         if (HttpClientFactory.isTorActive()) MAX_PERSISTENT_TOR else MAX_PERSISTENT
 
@@ -443,6 +447,7 @@ class RelayPool(
             if (!stillInDm) {
                 it.disconnect()
                 relayIndex.remove(it.config.url)
+                generalReadOnlyUrls.remove(it.config.url)
                 subscriptionTracker.untrackRelay(it.config.url)
                 cancelRelayJobs(it.config.url)
             }
@@ -456,7 +461,11 @@ class RelayPool(
                 if (sharedDm != null) {
                     relays.add(sharedDm)
                     relayIndex[config.url] = sharedDm
+                    // The shared instance carries the DM config's write=true; track the
+                    // general pool's own read-only intent so writes stay honest (R3-6).
+                    if (config.write) generalReadOnlyUrls.remove(config.url) else generalReadOnlyUrls.add(config.url)
                 } else {
+                    generalReadOnlyUrls.remove(config.url)
                     val relay = Relay(config, clientProvider, scope)
                     wireByteTracking(relay)
                     relays.add(relay)
@@ -473,10 +482,11 @@ class RelayPool(
         val currentUrls = filtered.toSet()
         // Snapshot DM template subs before removing old DM relays so new kind:10050 relays
         // always receive the active "dms" subscription immediately upon connect.
-        val templateSubs = buildMap {
-            putAll(dmTemplateSubs)
-            dmRelays.firstOrNull()?.config?.url?.let { activeSubscriptions[it]?.let { putAll(it) } }
-        }
+        // DM-only relays must never inherit feed/notif subscriptions: copying the first DM
+        // relay's full activeSubscriptions leaked feed REQs onto dedicated DM relays when that
+        // relay was shared with the general pool (R3-3). dmTemplateSubs carries the intended
+        // kind:10050 "dms" template only.
+        val templateSubs = buildMap { putAll(dmTemplateSubs) }
         dmRelays.filter { it.config.url !in currentUrls }.forEach {
             dmRelays.remove(it)
             val stillInGeneral = relays.any { r -> r.config.url == it.config.url }
@@ -864,7 +874,8 @@ class RelayPool(
 
     private fun updateConnectedCount() {
         val permanent = relays.count { it.isConnected }
-        val dm = dmRelays.count { it.isConnected }
+        // Shared relay instances live in both lists — count them once (R3-3).
+        val dm = dmRelays.count { it.isConnected && !relays.contains(it) }
         val group = groupRelays.values.count { it.isConnected }
         val ephemeral = ephemeralRelays.values.count { it.isConnected }
         val total = permanent + dm + group + ephemeral
@@ -1391,7 +1402,7 @@ class RelayPool(
      *  Call before starting/stopping the Tor daemon. */
     fun suspendForTorSwitch() {
         torSwitchInProgress = true
-        val all = relays + dmRelays + groupRelays.values + ephemeralRelays.values
+        val all = (relays + dmRelays + groupRelays.values + ephemeralRelays.values).distinctBy { it.config.url }
         for (relay in all) {
             relay.reconnectEnabled = false
             relay.forceDisconnect()
@@ -1435,6 +1446,7 @@ class RelayPool(
             relay.reconnectEnabled = true
         }
         for (relay in dmRelays) {
+            if (relays.contains(relay)) continue  // shared instance already reconnected above (R3-3)
             relay.resetBackoff()
             relay.disconnect()
             subscriptionTracker.untrackRelay(relay.config.url)
@@ -1518,6 +1530,7 @@ class RelayPool(
         }
         // Tear down and reconnect DM relays
         for (relay in dmRelays) {
+            if (relays.contains(relay)) continue  // shared instance already reconnected above (R3-3)
             relay.resetBackoff()
             relay.reconnectEnabled = false  // Suppress onFailure errors from disconnect()
             relay.disconnect()
@@ -1590,7 +1603,7 @@ class RelayPool(
         }
         val msg = ClientMessage.close(subscriptionId)
         for (relay in relays) relay.send(msg)
-        for (relay in dmRelays) relay.send(msg)
+        for (relay in dmRelays) if (!relays.contains(relay)) relay.send(msg)
         for (relay in groupRelays.values) relay.send(msg)
         for (relay in ephemeralRelays.values) relay.send(msg)
     }
@@ -1833,7 +1846,15 @@ class RelayPool(
 
     fun getReadRelayUrls(): List<String> = relays.filter { it.config.read }.map { it.config.url }
 
-    fun getWriteRelayUrls(): List<String> = relays.filter { it.config.write }.map { it.config.url }
+    fun getWriteRelayUrls(): List<String> =
+        relays.filter { it.config.write && it.config.url !in generalReadOnlyUrls }.map { it.config.url }
+
+    /** Test hooks (R3-3 regression coverage) — mirror setPendingAuthForTest pattern. */
+    internal fun registerSubForTest(url: String, subId: String, messageJson: String) {
+        activeSubscriptions.getOrPut(url) { java.util.concurrent.ConcurrentHashMap() }[subId] = messageJson
+    }
+
+    internal fun activeSubsForTest(url: String): Map<String, String>? = activeSubscriptions[url]?.toMap()
 
     fun getEphemeralCount(): Int = ephemeralRelays.size
 

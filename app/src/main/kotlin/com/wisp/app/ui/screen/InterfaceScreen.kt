@@ -167,6 +167,8 @@ fun InterfaceScreen(
     var showFeedReplies by remember { mutableStateOf(interfacePrefs.isShowFeedReplies()) }
     var videoLoop by remember { mutableStateOf(interfacePrefs.isVideoLoop()) }
     val mobileDataSaving by InterfacePreferences.mobileDataSavingFlow(application).collectAsState()
+    // Metered-aware data saver for probe/playback decisions (raw pref = "auto", default true — R3-4).
+    val effectiveDataSaving by InterfacePreferences.effectiveMobileDataSavingFlow(application).collectAsState()
     var mediaLayout by remember { mutableStateOf(interfacePrefs.getMediaLayoutStyle()) }
     var liveStreamsHidden by remember { mutableStateOf(interfacePrefs.isLiveStreamsHidden()) }
     var notifFeedStyle by remember { mutableStateOf(interfacePrefs.getNotificationFeedStyle()) }
@@ -1283,7 +1285,7 @@ fun InterfaceScreen(
                                                 try {
                                                     onRefreshLiveStreams()
                                                     hlsProbe.clearCache()
-                                                    val results = hlsProbe.probeAll(liveStreams, headOnly = mobileDataSaving)
+                                                    val results = hlsProbe.probeAll(liveStreams, headOnly = effectiveDataSaving)
                                                     onLiveProbeResultsUpdated(results)
                                                     val liveCount = results.values.count { it == LiveProbeResult.LIVE }
                                                     val deadCount = results.values.count {

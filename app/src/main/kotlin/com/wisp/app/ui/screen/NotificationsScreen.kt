@@ -70,6 +70,7 @@ import com.wisp.app.ui.component.EmojiReactionPopup
 import com.wisp.app.ui.component.EmojiShortcodePopup
 import com.wisp.app.ui.component.StandardLiveChatEmotePopup
 import com.wisp.app.ui.component.BlockHeightClock
+import com.wisp.app.ui.component.rememberObservedEvent
 import com.wisp.app.ui.component.InlineSearchAccordionBar
 import com.wisp.app.ui.component.NonPillDropdownTrigger
 import com.wisp.app.ui.component.SearchActionButton
@@ -1067,10 +1068,7 @@ private fun GroupedNoteActivityRow(
     onProfileClick: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val quotedVersion = eventRepo?.quotedEventVersion?.collectAsState()?.value ?: 0
-    val referencedEvent = remember(group.referencedEventId, quotedVersion) {
-        eventRepo?.getEvent(group.referencedEventId)
-    }
+    val referencedEvent = rememberObservedEvent(eventRepo, group.referencedEventId)
     LaunchedEffect(eventRepo, group.referencedEventId) {
         if (eventRepo != null && eventRepo.getEvent(group.referencedEventId) == null) {
             eventRepo.requestQuotedEvent(group.referencedEventId)
@@ -1887,8 +1885,7 @@ private fun CompactNotificationPreview(
         else -> item.referencedEventId
     }.takeIf { it.isNotBlank() } ?: return
 
-    val quotedVersion by repo.quotedEventVersion.collectAsState()
-    val event = remember(eventId, quotedVersion) { repo.getEvent(eventId) }
+    val event = rememberObservedEvent(repo, eventId)
 
     LaunchedEffect(repo, eventId) {
         if (repo.getEvent(eventId) == null) {
@@ -2219,8 +2216,7 @@ private fun ReferencedNotePostCard(
 ) {
     val eventRepo = params.eventRepo ?: return
 
-    val version by eventRepo.quotedEventVersion.collectAsState()
-    val event = remember(eventId, version) { eventRepo.getEvent(eventId) }
+    val event = rememberObservedEvent(eventRepo, eventId)
 
     LaunchedEffect(eventId) {
         if (eventRepo.getEvent(eventId) == null) {

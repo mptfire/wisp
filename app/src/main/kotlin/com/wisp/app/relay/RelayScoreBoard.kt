@@ -216,14 +216,26 @@ class RelayScoreBoard(
     }
 
     @Volatile private var saveScheduled = false
+    private var saveJob: kotlinx.coroutines.Job? = null
     private val saveScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
 
+    /** Test-visible: true while a debounced save is still pending. */
+    internal fun pendingSaveActive(): Boolean = saveJob?.isActive == true
+
+    /** Cancel any pending debounced save so it cannot fire after clear()/reload()
+     *  (logout / account switch must never rewrite prefs afterwards — R3-7). */
+    private fun cancelPendingSave() {
+        saveJob?.cancel()
+        saveJob = null
+        saveScheduled = false
+    }
+
     private fun scheduleDebouncedSave() {
         if (saveScheduled) return
         saveScheduled = true
-        saveScope.launch {
+        saveJob = saveScope.launch {
             kotlinx.coroutines.delay(10_000L)
             saveScheduled = false
             synchronized(this@RelayScoreBoard) {
@@ -281,6 +293,7 @@ class RelayScoreBoard(
     @Synchronized fun hasScoredRelays(): Boolean = scoredRelays.isNotEmpty()
 
     @Synchronized fun clear(clearPersisted: Boolean = true) {
+        cancelPendingSave()
         scoredRelays = emptyList()
         scoredRelayUrls = emptySet()
         relayAuthorsMap = mutableMapOf()
@@ -292,6 +305,7 @@ class RelayScoreBoard(
     }
 
     @Synchronized fun reload(pubkeyHex: String?) {
+        cancelPendingSave()
         clear(clearPersisted = false)
         prefs = context.getSharedPreferences(prefsName(pubkeyHex), Context.MODE_PRIVATE)
         loaded = false

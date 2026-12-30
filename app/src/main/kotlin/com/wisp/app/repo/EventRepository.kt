@@ -68,7 +68,10 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     // Insertion-ordered (not access-ordered, so reads never mutate) and capped: live-stream/
     // emoji-pack spam (kinds 10k/30k) would otherwise grow this forever on long sessions.
     // Evicted addresses still resolve via the eventCache fallback in addressSnapshot().
-    // addressIdIndex maps event id -> address for O(1) removal. Guarded by `synchronized(this)`.
+    // addressIdIndex maps event id -> address for O(1) removal. Guarded by `addressIndexLock`,
+    // NOT the repository monitor: snapshot callbacks run while holding observation locks, and
+    // taking the repo monitor there deadlocks against ingest paths that hold it (R3-1 AB-BA).
+    private val addressIndexLock = Any()
     private val addressIdIndex = HashMap<String, String>()
     private val addressIndex = object : LinkedHashMap<String, NostrEvent>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NostrEvent>): Boolean {
@@ -155,6 +158,8 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         else userStatusCache[pubkey] = status
         // Advance the timestamp so relay re-fetches of older events can't overwrite this
         userStatusTimestamps[pubkey] = System.currentTimeMillis() / 1000
+        // Wake statusFlow collectors immediately for optimistic own-status edits (R3-8).
+        userStatusObservations.publish(pubkey)
         _statusVersion.value++
     }
 
@@ -341,7 +346,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     // version so a reaction/zap/reply/repost on one post no longer recomposes every
     // visible card. Flushed in the same 50ms window as the global category counters —
     // only events actually touched by the window are bumped.
-    private var observationVersion = 1
+    @Volatile private var observationVersion = 1
     private val eventVersionFlows = KeyedObservation<String, Int>(Any()) { observationVersion }
     private val pendingEventVersionIds = ConcurrentHashMap.newKeySet<String>()
     private val profileVersionFlows = KeyedObservation<String, Int>(Any()) { observationVersion }
@@ -446,7 +451,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
 
     /** Newest visible event for [key] from the capped O(1) index (never scans eventCache under lock). */
     private fun addressSnapshot(key: String): NostrEvent? {
-        return synchronized(this) { addressIndex[key] }?.takeIf(::isVisible)
+        return synchronized(addressIndexLock) { addressIndex[key] }?.takeIf(::isVisible)
     }
 
     /** Index the newest event per address (capped) and wake collectors. */
@@ -459,15 +464,21 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
             }
             val key = addressableKey(event)
             if (key != null) {
-                val existing = addressIndex[key]
-                if (existing == null || existing.created_at <= event.created_at) {
-                    if (existing != null && existing.id != event.id) addressIdIndex.remove(existing.id)
-                    addressIndex[key] = event
-                    addressIdIndex[event.id] = key
-                    if (existing?.id != event.id && addressObservations.hasCollectors(key)) {
-                        pendingAvailabilityAddresses.add(key)
-                        dirty = true
+                var wakeAddress = false
+                synchronized(addressIndexLock) {
+                    val existing = addressIndex[key]
+                    if (existing == null || existing.created_at <= event.created_at) {
+                        if (existing != null && existing.id != event.id) addressIdIndex.remove(existing.id)
+                        addressIndex[key] = event
+                        addressIdIndex[event.id] = key
+                        wakeAddress = existing?.id != event.id
                     }
+                }
+                // Observation-lock acquisition stays OUTSIDE addressIndexLock so the lock chain
+                // stays strictly one-way: this → observation locks → addressIndexLock.
+                if (wakeAddress && addressObservations.hasCollectors(key)) {
+                    pendingAvailabilityAddresses.add(key)
+                    dirty = true
                 }
             }
         }
@@ -699,7 +710,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         // side effects (counts, details, etc.) — skip eventCache to avoid evicting the
         // kind 0/1 events that screens actually navigate to.
         // Zap receipts (9735) are cached for the zap inspector debug feature.
-        if (event.kind != 7 && event.kind != 6 && event.kind != Nip88.KIND_POLL_RESPONSE) {
+        if (event.kind != 7 && event.kind != 6 && event.kind != 16 && event.kind != Nip88.KIND_POLL_RESPONSE) {
             eventCache[event.id] = event
             trackIncoming(event)
             recordAuthorRecentNote(event)
@@ -1318,11 +1329,17 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 pendingAvailabilityIds.add(eventId)
                 dirty = true
             }
-            val key = addressIdIndex.remove(eventId)
-            if (key != null && addressIndex[key]?.id == eventId) {
-                addressIndex.remove(key)
-                if (addressObservations.hasCollectors(key)) {
-                    pendingAvailabilityAddresses.add(key)
+            var wakeAddress = false
+            val removedKey = synchronized(addressIndexLock) {
+                val k = addressIdIndex.remove(eventId)
+                if (k != null && addressIndex[k]?.id == eventId) {
+                    addressIndex.remove(k)
+                    k
+                } else null
+            }
+            if (removedKey != null) {
+                if (addressObservations.hasCollectors(removedKey)) {
+                    pendingAvailabilityAddresses.add(removedKey)
                     dirty = true
                 }
             } else {
@@ -1363,7 +1380,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
     fun findAddressableEvent(kind: Int, author: String, dTag: String): NostrEvent? {
         if (muteRepo?.isBlocked(author) == true) return null
         val key = addressKey(kind, author, dTag)
-        synchronized(this) { addressIndex[key] }?.let { return it }
+        synchronized(addressIndexLock) { addressIndex[key] }?.let { return it }
         return eventCache.values.firstOrNull { event ->
             event.kind == kind && event.pubkey == author &&
                 event.tags.any { it.size >= 2 && it[0] == "d" && it[1] == dTag }
@@ -2236,7 +2253,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
                 seenEventIds.remove(id)  // allow re-entry if later unblocked
             }
         }
-        synchronized(this) {
+        synchronized(addressIndexLock) {
             addressIndex.entries.removeIf { entry ->
                 if (entry.value.pubkey != pubkey) return@removeIf false
                 addressIdIndex.remove(entry.value.id)
@@ -2769,7 +2786,7 @@ class EventRepository(val profileRepo: ProfileRepository? = null, val muteRepo: 
         privateEventIds.clear()
         forYouEventSources.clear()
         spamSeenContentAuthors.clear()
-        synchronized(this) {
+        synchronized(addressIndexLock) {
             addressIndex.clear()
             addressIdIndex.clear()
             pendingAvailabilityIds.clear()

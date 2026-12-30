@@ -1150,7 +1150,16 @@ class UserProfileViewModel(app: Application) : AndroidViewModel(app) {
                         "followprofiles-followers",
                         Filter(kinds = listOf(0), authors = missing, limit = missing.size)
                     )
+                    // Track + bound the subscription so it closes on screen exit (via
+                    // activeFollowProfileSubIds) and after a timeout — it previously leaked
+                    // forever and closeAllSubs() never removed it (R3-5).
+                    activeFollowProfileSubIds.add("followprofiles-followers")
                     pool.sendToAll(profileReq)
+                    viewModelScope.launch {
+                        kotlinx.coroutines.delay(15_000L)
+                        pool.closeOnAllRelays("followprofiles-followers")
+                        activeFollowProfileSubIds.remove("followprofiles-followers")
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
