@@ -1,3 +1,22 @@
+## Fire Wisp 1.3.20 (versionCode 111)
+
+- **Automatic Mobile Data Saver & Media Recovery**:
+  - Replaced top-bar manual data-saver toggles with **Auto Mobile Data Saver** (engages automatically on metered mobile data and turns off on unmetered Wi-Fi, displaying a live top-bar status indicator only while actively throttling and a live status line in Settings).
+  - Images and carousels that fail during a metered window now auto-retry when unmetered connectivity returns, inline feed videos auto-load muted on unmetered networks, full-screen video respects effective metered state, and live streams start unmuted with instant single-tap controls.
+  - *Upgrade note:* Auto Mobile Data Saver replaces the manual toggle, and a new **Show replies in feed** toggle has been added (off by default); video autoplay and data-saver preferences reset once on upgrade.
+- **Tor Network-Transition Auto-Recovery**:
+  - Added automatic Tor circuit recovery (`DisableNetwork` cycle + `ACTIVE` / `CLEARDNSCACHE` with daemon restart fallback) and fail-closed client rotation when switching between Wi-Fi and cellular networks, with an amber **`Reconnecting…`** drawer status and immediate cancellation when toggling Tor off.
+- **Feed Speed, Generic Reposts (`kind: 16`), Trusted Shields & Relay Hardening**:
+  - Added **Show replies in feed** setting (default off), `kind: 16` generic repost ingestion across feeds and profiles, trusted-repost tap-to-reveal shields for muted/blocked/spam-filtered notes, non-blocking zap receipt verification with profile-arrival queueing, and per-key observation streams for smoother scrolling.
+  - Hardened relay pool isolation (keeping feed subscriptions off dedicated DM relays, honoring read-only general relay flags, Tor-aware connection caps, NIP-42 wait-for-OK authentication, dead-relay eviction, and concurrent NIP-05 rate limiting).
+- **Scruple eCash SDK v0.2.0 & Tips (`kind: 10022` / `kind: 9322`)**:
+  - Upgraded the opt-in Scruple eCash wallet SDK to v0.2.0 with encrypted bearer outbox tracking, offline tip verification, QR claim scanning, `kind: 9322` tip notifications, TTL retry for `kind: 10022` discovery, and relay backup/restore parity fixes.
+- **DMs, Notifications, Profile & Navigation Polish**:
+  - Improved NIP-17 DM interoperability (optional unsigned rumor `id` verified when present, newest-first pending decrypt, ObjectBox upsert deduplication, cleaner DM list previews, and 2-tab swipe UX).
+  - Capped pinned own polls in Notifications to 2 active polls, fixed cold-boot notification preview hydration, added live Followers resolution and 1-tap `npub` copy on profiles, moved custom emotes to a non-blocking inline tray in composers, added scroll-to-top buttons, and removed duplicate Live Streams, Messages, and Wallet rows from the side drawer.
+
+---
+
 ## Fire Wisp 1.3.19 (versionCode 110)
 
 - **Safe Cross-Client Follow List Sync (`kind: 3`)**:
