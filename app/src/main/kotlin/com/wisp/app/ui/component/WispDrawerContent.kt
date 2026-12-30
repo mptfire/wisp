@@ -1,13 +1,5 @@
 package com.wisp.app.ui.component
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
@@ -30,10 +22,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.ui.res.painterResource
 import com.wisp.app.R
-import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
@@ -79,7 +69,6 @@ import com.wisp.app.nostr.ProfileData
 import com.wisp.app.nostr.toNpub
 import com.wisp.app.relay.TorManager
 import com.wisp.app.repo.AccountInfo
-import com.wisp.app.ui.util.AmountFormatter
 import com.wisp.app.ui.util.LocalCanSign
 
 
@@ -367,37 +356,6 @@ fun WispDrawerContent(
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
         NavigationDrawerItem(
-            icon = { Icon(Icons.Outlined.LiveTv, contentDescription = null) },
-            label = { Text(stringResource(R.string.nav_live_streams)) },
-            badge = {
-                if (liveStreamCount > 0) {
-                    androidx.compose.material3.Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = androidx.compose.ui.graphics.Color(0xFFE53935).copy(alpha = 0.2f)
-                    ) {
-                        Text(
-                            text = liveStreamCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = androidx.compose.ui.graphics.Color(0xFFEF5350),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                        )
-                    }
-                }
-            },
-            selected = false,
-            onClick = onLiveStreams,
-            modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
-        )
-        if (canSign) {
-            NavigationDrawerItem(
-                icon = { Icon(Icons.Outlined.Email, contentDescription = null) },
-                label = { Text(stringResource(R.string.nav_messages)) },
-                selected = false,
-                onClick = onMessages,
-                modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
-            )
-        }
-        NavigationDrawerItem(
             icon = { Icon(Icons.Outlined.FormatListBulleted, contentDescription = null) },
             label = { Text(stringResource(R.string.drawer_lists)) },
             selected = false,
@@ -465,17 +423,6 @@ fun WispDrawerContent(
             onClick = onToggleTor,
             modifier = Modifier.height(48.dp).padding(horizontal = 12.dp)
         )
-        // Mini-wallet stripe — live-balance card or "Set up wallet" CTA placed right above Settings.
-        // Skipped for watch-only accounts.
-        if (!isWatchOnly) {
-            Spacer(modifier = Modifier.height(4.dp))
-            DrawerMiniWalletRow(
-                walletConfigured = walletConfigured,
-                balanceMsats = walletBalanceMsats,
-                onOpenWallet = onWallet
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-        }
         NavigationDrawerItem(
             icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
             label = { Text(stringResource(R.string.drawer_settings)) },
@@ -579,75 +526,6 @@ fun WispDrawerContent(
                 text = "Fire Wisp v$versionName",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-            )
-        }
-    }
-}
-
-// ── Mini wallet widget ─────────────────────────────────────────────────────
-
-/**
- * Compact live-balance stripe replacing the Wallet row in the drawer menu.
- * Shows the active wallet's balance in sats, or a "Set up wallet" call-to-action
- * when no wallet is configured. Tapping the stripe opens the wallet tab.
- */
-@Composable
-private fun DrawerMiniWalletRow(
-    walletConfigured: Boolean,
-    balanceMsats: Long?,
-    onOpenWallet: () -> Unit
-) {
-    val balanceText = when {
-        !walletConfigured -> stringResource(R.string.drawer_set_up_wallet)
-        balanceMsats == null -> "\u2026"
-        else -> {
-            val sats = balanceMsats / 1000
-            val number = if (sats >= 1_000_000) AmountFormatter.formatSatsShort(sats)
-            else AmountFormatter.formatSatsOnly(sats)
-            stringResource(R.string.amount_sats_format, number)
-        }
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            .clickable(onClick = onOpenWallet)
-            .padding(start = 28.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_wallet_outlined),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
-        )
-        Spacer(Modifier.width(12.dp))
-        // One Text so TalkBack reads the figure as a unit.
-        AnimatedContent(
-            targetState = balanceText,
-            transitionSpec = {
-                (slideInVertically(tween(250)) { it / 4 } + fadeIn(tween(250))) togetherWith
-                    (slideOutVertically(tween(250)) { -it / 4 } + fadeOut(tween(250)))
-            },
-            label = "miniWalletBalance"
-        ) { text ->
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        if (!walletConfigured) {
-            Icon(
-                Icons.Outlined.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
             )
         }
     }
