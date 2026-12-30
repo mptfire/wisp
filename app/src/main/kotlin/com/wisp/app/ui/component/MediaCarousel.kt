@@ -28,6 +28,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import com.wisp.app.repo.InterfacePreferences
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -117,6 +119,19 @@ private fun CarouselTile(
     val clientGen by HttpClientFactory.clientGeneration.collectAsState()
     var retryKey by remember(meta.url) { mutableIntStateOf(0) }
     var hasError by remember(meta.url, retryKey) { mutableStateOf(false) }
+
+    // Auto-retry failed loads when the effective data saver turns off (network recovered:
+    // metered → Wi-Fi) instead of leaving tiles stuck on "Tap to retry".
+    val effectiveDataSaving by InterfacePreferences.effectiveMobileDataSavingFlow(LocalContext.current).collectAsState()
+    var saverWasActive by remember { mutableStateOf(false) }
+    LaunchedEffect(effectiveDataSaving) {
+        val was = saverWasActive
+        saverWasActive = effectiveDataSaving
+        if (was && !effectiveDataSaving && hasError) {
+            hasError = false
+            retryKey++
+        }
+    }
 
     LaunchedEffect(clientGen) {
         if (hasError) {

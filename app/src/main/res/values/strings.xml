@@ -1125,6 +1125,8 @@
     <string name="settings_dm_link_previews_desc">Allows automatic link previews inside private messages (off by default to prevent IP/DNS leaks)</string>
     <string name="settings_mobile_data_saving">Auto Mobile Data Saver</string>
     <string name="settings_mobile_data_saving_desc">Automatically pauses auto-loading images, videos &amp; link previews on metered mobile data (full speed on Wi-Fi)</string>
+    <string name="data_saver_status_active">Data saver active right now — media paused on metered connection</string>
+    <string name="data_saver_status_inactive">Full speed right now — unmetered network</string>
     <string name="settings_feed_replies">Show replies in feed</string>
     <string name="settings_feed_replies_desc">Include replies alongside top-level notes in your timeline (off by default)</string>
     <string name="settings_block_timestamp">Bitcoin Block Timestamp</string>

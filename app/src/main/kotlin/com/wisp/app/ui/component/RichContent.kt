@@ -3735,6 +3735,20 @@ private fun LoadingAsyncImage(
         }
     }
 
+    // Auto-retry images that failed while the effective data saver was active once it turns
+    // off (network recovered: metered → Wi-Fi) instead of leaving them on "Tap to retry".
+    val effectiveDataSaving by InterfacePreferences.effectiveMobileDataSavingFlow(context).collectAsState()
+    var saverWasActive by remember(model) { mutableStateOf(false) }
+    LaunchedEffect(effectiveDataSaving) {
+        val was = saverWasActive
+        saverWasActive = effectiveDataSaving
+        if (was && !effectiveDataSaving && hasError) {
+            hasError = false
+            isLoading = true
+            retryKey++
+        }
+    }
+
     LaunchedEffect(isLoading) {
         if (isLoading) {
             delay(120)

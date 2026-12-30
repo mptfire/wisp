@@ -912,6 +912,15 @@ fun InterfaceScreen(
                                         onChanged()
                                     }
                                 )
+                                Text(
+                                    text = if (effectiveDataSaving)
+                                        stringResource(R.string.data_saver_status_active)
+                                    else
+                                        stringResource(R.string.data_saver_status_inactive),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                                )
                                 Spacer(Modifier.height(12.dp))
                                 SettingsSwitchRow(
                                     title = stringResource(R.string.settings_feed_link_previews),
